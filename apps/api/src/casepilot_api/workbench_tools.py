@@ -478,7 +478,7 @@ class WorkbenchTools:
                                                "reference_binding": self.reference_binding}
         return resolved
 
-    def initial_observation(self):
+    def initial_observation(self, *, compact=False):
         """IDs only, per authorized turn; not a receipt or authority to write."""
         from casepilot_api.workbench_selection import (
             _resolve_sources,
@@ -504,12 +504,21 @@ class WorkbenchTools:
                   "explicit_request" if sources else
                   "unresolved_request" if not concrete else "none")
         confirmed = self.confirmed_collection_receipt()
-        from casepilot_api.collection_references import reference_context
+        from casepilot_api.collection_references import capture_reference_binding, reference_context
 
-        references = reference_context(self.db, self.account, self.conversation, payload)
+        if compact:
+            binding = capture_reference_binding(self.db, self.conversation, payload)
+            references = {
+                "source_count": len(binding["sources"]),
+                "may_conflict": len(binding["sources"]) > 1,
+                "selected_snapshots": "use query_assets or query_candidates on demand",
+                "attachment_content": "use read_attachment_evidence on demand",
+            }
+        else:
+            references = reference_context(self.db, self.account, self.conversation, payload)
         from casepilot_api.workbench_skills import catalog
         data = {
-            "skill_catalog": catalog(),
+            **({} if compact else {"skill_catalog": catalog()}),
             "loaded_skills": dict(self.loaded_skills),
             "kind": "authorized_workspace_observation",
             "reference_context": references,
@@ -534,7 +543,7 @@ class WorkbenchTools:
             "Symbolic targets need resolution. "
             "Confirmed creation does not select it. Use select_collection for navigation. "
             "All tools revalidate authorization and CAS; refresh context on conflict.\n"
-            + json.dumps(data, separators=(",", ":"))
+            + json.dumps(data, ensure_ascii=not compact, separators=(",", ":"))
         )}
 
     def context(self, _args):
@@ -1248,7 +1257,7 @@ class WorkbenchTools:
 
 def run_workbench_turn(db, account, conversation, payload, settings, *,
                        durable_run=None, continuation_observation=None,
-                       reserve=None, cancel_check=None):
+                       reserve=None, cancel_check=None, attachment_request=None):
     from casepilot_api import conversations as service
     from casepilot_api.models import ConversationMessage, ConversationOperation
     from casepilot_api.schemas import ConversationTurnView
@@ -1280,6 +1289,24 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                     "tool_calls": settings.workbench_agent_max_tool_calls * 8,
                     "reserved_sdk_requests": settings.workbench_agent_max_turns * 8})
         db.refresh(conversation, with_for_update=True)
+        if attachment_request is not None:
+            payload = service._resolve_turn_attachments(
+                db, conversation, attachment_request, codex=True,
+            )
+            # Remember validated chat attachments even when attached through the turn API.
+            # Do not store collection-derived IDs or treat inherit=false as a detach.
+            context = dict(conversation.context)
+            for field, values, excludes in (
+                ("document_ids", payload.document_ids, "excluded_document_ids"),
+                ("knowledge_source_ids", payload.knowledge_source_ids, "excluded_source_ids"),
+            ):
+                effective = list(map(str, values))
+                if effective:
+                    context[field] = list(dict.fromkeys([*context.get(field, []), *effective]))
+                    context[excludes] = [
+                        item for item in context.get(excludes, []) if str(item) not in effective
+                    ]
+            conversation.context = context
         root_message = ConversationMessage(
             conversation_id=conversation.id, role="user", content=payload.content,
             intent="KNOWLEDGE_QA", intent_confidence=1.0, status="completed",
@@ -1341,47 +1368,58 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                     return True
         return False
 
-    try:
-        provider = make_provider(settings, payload.model_id)
-    except AgentProviderError as error:
-        # No run has started or receipt committed. HTTP 503 is authoritative;
-        # publishing a terminal here would poison same-request retries.
-        raise HTTPException(503, detail=error.code) from error
+    codex_action = None
     tool_specs = bridge.specs()
-    try:
-        result = WorkbenchAgent(
-            provider,
-            tool_specs,
-            max_turns=settings.workbench_agent_max_turns,
-            max_tool_calls=settings.workbench_agent_max_tool_calls,
-        ).run(
-            [
-                *[item for item in service._agent_conversation_memory(db, conversation.id)
-                  if item.get("role") != "user" or item.get("content") != payload.content],
-                bridge.initial_observation(),
-                user_input_message(db, account, conversation, bridge.current_payload(), settings),
-                *([{"role": "developer", "content": continuation_observation}]
-                  if continuation_observation else []),
-            ],
-            INSTRUCTIONS,
-            on_event=record,
-            is_cancelled=cancelled,
-            reserve_budget=reserve,
-            on_tool_result=bridge.observe_tool_result,
-            current_action_fulfilled=bridge.current_query_fulfilled,
-            completion_state=bridge.completion_state,
-            # Recheck a zero-tool answer only in an already materialized selection.
-            # Empty-workspace chat keeps its existing one-response path.
-            verify_no_effect_answer=bool(
-                dict((conversation.context or {}).get("workbench_selection") or {}).get("items")),
-            current_action=lambda: (
-                durable_run.plan["steps"][durable_run.cursor]["action"]
-                if durable_run.cursor < len(durable_run.plan.get("steps", [])) else None),
+    if getattr(settings, "workbench_agent_runtime", "agents_sdk") == "codex_app_server":
+        from casepilot_api.codex_workbench_entry import execute_codex_turn
+
+        result, codex_action = execute_codex_turn(
+            bridge, settings, service, continuation_observation, cancelled, record,
         )
-    finally:
-        close = getattr(provider, "close", None)
-        if close:
-            close()
+    else:
+        try:
+            provider = make_provider(settings, payload.model_id)
+        except AgentProviderError as error:
+            # No run has started or receipt committed. HTTP 503 is authoritative;
+            # publishing a terminal here would poison same-request retries.
+            raise HTTPException(503, detail=error.code) from error
+        try:
+            result = WorkbenchAgent(
+                provider,
+                tool_specs,
+                max_turns=settings.workbench_agent_max_turns,
+                max_tool_calls=settings.workbench_agent_max_tool_calls,
+            ).run(
+                [
+                    *[item for item in service._agent_conversation_memory(db, conversation.id)
+                      if item.get("role") != "user" or item.get("content") != payload.content],
+                    bridge.initial_observation(),
+                    user_input_message(
+                        db, account, conversation, bridge.current_payload(), settings,
+                    ),
+                    *([{"role": "developer", "content": continuation_observation}]
+                      if continuation_observation else []),
+                ],
+                INSTRUCTIONS,
+                on_event=record,
+                is_cancelled=cancelled,
+                reserve_budget=reserve,
+                on_tool_result=bridge.observe_tool_result,
+                current_action_fulfilled=bridge.current_query_fulfilled,
+                completion_state=bridge.completion_state,
+                # Recheck a zero-tool answer only in an already materialized selection.
+                # Empty-workspace chat keeps its existing one-response path.
+                verify_no_effect_answer=bool(
+                    ((conversation.context or {}).get("workbench_selection") or {}).get("items")
+                ),
+                current_action=lambda: (
+                    durable_run.plan["steps"][durable_run.cursor]["action"]
+                    if durable_run.cursor < len(durable_run.plan.get("steps", [])) else None),
+            )
+        finally:
+            close = getattr(provider, "close", None)
+            if close:
+                close()
     if initial:
         from casepilot_api.models import WorkbenchReservation
         reservation = db.get(WorkbenchReservation,
@@ -1390,6 +1428,9 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         if reservation is not None and reservation.cancelled_at is not None:
             result.status, result.error_code, result.final = "cancelled", "agent_cancelled", None
             result.completion_diagnostic = {"completion_code": "cancelled"}
+    if result.status == "cancelled" and codex_action:
+        # The outer request transaction rolls back drafts on a late cancellation.
+        raise HTTPException(409, "agent_cancelled")
     if result.status == "cancelled" and bridge.prepared_turn:
         turn = bridge.prepared_turn
         if turn.action.get("job_id"):
@@ -1519,6 +1560,25 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             f"请确认{label}："
             f"{proposal['name']}。确认前不会更改正式集合。"
         )
+    elif codex_action and codex_action["type"] == "execution_proposal":
+        label = "Playlist" if codex_action["kind"] == "playlist" else "执行任务"
+        content = f"已准备{label}方案。请确认后创建；不会启动执行。"
+    elif codex_action and codex_action["type"] == "generation":
+        content = f"已生成 {codex_action['candidate_count']} 条候选用例，可在工作区审阅。尚未入库。"
+        if phase_review := codex_action.get("phase_review"):
+            content += "\n\n独立模型审阅已运行，仍需人工确认。"
+            if phase_review.get("findings"):
+                content += "\n" + "\n".join(f"- {note}" for note in phase_review["findings"])
+        if codex_action["review_notes"]:
+            open_items = "\n".join(f"- {note}" for note in codex_action["review_notes"])
+            content += "\n\n待人工核对：\n" + open_items
+    elif any(item["result"].get("error_code") == "codex_generation_review_blocked"
+             for item in result.tool_results):
+        blocked = next(item["result"] for item in result.tool_results
+                       if item["result"].get("error_code") == "codex_generation_review_blocked")
+        content = "独立模型审阅发现需要补核的问题，本轮没有保存待审草稿。"
+        if blocked.get("review_notes"):
+            content += "\n" + "\n".join(f"- {note}" for note in blocked["review_notes"][:4])
     elif result.status == "failed":
         content = ("未能建立完整任务计划，尚未创建任务或提案。可以重试；如目标有变化再补充。"
                    if any(item["result"].get("error_code") == "plan_required"
@@ -1539,6 +1599,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         metadata={
             "workbench_agent": state,
             "workbench_collection_proposal": bridge.collection_proposal,
+            **({"codex_execution_proposal": codex_action}
+               if codex_action and codex_action["type"] == "execution_proposal" else {}),
         },
     )
     db.add(assistant)
@@ -1557,7 +1619,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         action=(
             {"type": "collection_proposal", "proposal": bridge.collection_proposal}
             if bridge.collection_proposal
-            else {"type": "workbench_agent", "status": result.status}
+            else codex_action or {"type": "workbench_agent", "status": result.status}
         ),
         operation_plan=None,
     )

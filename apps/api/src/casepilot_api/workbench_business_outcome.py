@@ -29,6 +29,7 @@ def business_outcome(run_id, tool_results, completion=None):
         activity = "workspace_updated"
     elif any(item["receipt"]["effect"] == "read" and item["tool"] not in {
         "get_workspace_context", "read_attachment_evidence", "load_workbench_skill",
+        "search_internal_knowledge", "load_voice_design_skill",
     } for item in records):
         activity = "read_completed"
     elif any(item["receipt"]["effect"] == "plan" for item in records):
@@ -52,7 +53,7 @@ def unexecuted_answer_notice(result, outcome):
     if (result.status == "completed"
             and outcome.activity in {"not_executed", "context_observed", "planned"}
             and any(event.get("error_code") == "agent_execution_unverified"
-                    or event.get("type") == "tool_rejected"
+                    or event.get("type") in {"tool_rejected", "tool_failed"}
                     for event in result.events)):
         return "执行记录：本轮未启动任务或生成差异。以下仅为对话答复，不是执行成功凭据。\n\n"
     return ""
@@ -91,10 +92,11 @@ def answer_sections(run_id, tool_results, status, *, receipt_namespace=None):
                         "effect": effect, "state": state})
         if effect == "read" and item["tool"] in {
             "query_assets", "query_candidates", "query_uploaded_cases", "query_collections",
+            "search_case_assets", "get_case_asset",
         }:
             # This already-authorized, bounded result is business data, not a claim.
             key = "collections" if item["tool"] == "query_collections" else "cases"
-            rows = data.get(key)
+            rows = [data["case"]] if item["tool"] == "get_case_asset" else data.get(key)
             if isinstance(rows, list):
                 reads.append({"receipt_id": receipt["id"], "kind": key, "rows": rows,
                               "truncated": data.get("truncated") is True,

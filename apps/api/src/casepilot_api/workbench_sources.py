@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.models import (
     CaseCollection,
     CollectionCaseMembership,
@@ -142,7 +143,10 @@ class WorkbenchSources:
         latest = {}
         rows = self.db.scalars(
             select(WorkspaceCandidate)
-            .where(WorkspaceCandidate.conversation_id == self.conversation.id)
+            .where(
+                WorkspaceCandidate.conversation_id == self.conversation.id,
+                active_candidate_scope(self.conversation.collection_id),
+            )
             .order_by(WorkspaceCandidate.ref, WorkspaceCandidate.version.desc())
             .limit(1001)
         )

@@ -387,7 +387,7 @@ def get_reference_context(conversation_id: UUID, account: CurrentAccount, db: Db
 
     conversation = _ensure_conversation(db, account.id, conversation_id)
     payload = _resolve_turn_attachments(
-        db, conversation, ConversationMessageCreate(content="Context")
+        db, conversation, ConversationMessageCreate(content="Context"), for_model=False
     )
     return reference_context(db, account, conversation, payload)
 

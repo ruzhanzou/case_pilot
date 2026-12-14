@@ -3,6 +3,8 @@ import { defineConfig } from "@playwright/test";
 const apiUrl =
   process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000";
 
+const executablePath = process.env.CASEPILOT_E2E_CHROMIUM_PATH;
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 120_000,
@@ -12,7 +14,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL: process.env.CASEPILOT_E2E_BASE_URL ?? "http://localhost:3000",
-    channel: "chrome",
+    ...(executablePath ? { launchOptions: { executablePath } } : { channel: "chrome" as const }),
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video:

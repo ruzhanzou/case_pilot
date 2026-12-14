@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated
@@ -8,11 +9,14 @@ from uuid import UUID
 from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
+from kombu.exceptions import OperationalError
 from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from casepilot_api.auth import CurrentAccount, require_space_membership
+from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
 from casepilot_api.knowledge_access import source_access_filter
@@ -49,8 +53,31 @@ task_client = Celery(
 
 
 @router.get("/generation-models")
-def list_generation_models(account: CurrentAccount) -> dict[str, object]:
-    del account
+def list_generation_models(
+    account: CurrentAccount, db: DbSession, space_id: UUID | None = None,
+) -> dict[str, object]:
+    if settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server":
+        from casepilot_api.codex_knowledge_mcp import KnowledgeEndpoint
+
+        available = False
+        if space_id is not None:
+            require_space_membership(db, account.id, space_id)
+            try:
+                endpoint = KnowledgeEndpoint.load(settings)
+            except ValueError:
+                endpoint = None
+            available = endpoint is not None and space_id in endpoint.space_ids
+        model = settings.codex_app_server_model.strip()
+        return {
+            "default_model_id": "auto",
+            "knowledge_search_available": available,
+            "models": [{
+                "id": "auto",
+                "label": f"Codex App Server · {model}" if model else "Codex App Server",
+                "provider": "Codex App Server",
+                "supports_images": settings.codex_image_enabled,
+            }],
+        }
     if settings.ai_mode == "mock" or settings.agent_provider == "mock":
         return {
             "default_model_id": "auto",
@@ -437,6 +464,30 @@ def cancel_generation(
         if status == "cancelled":
             return job_view(db, job)
         raise HTTPException(status_code=409, detail="generation_job_already_terminal")
+    raw_conversation_id = job.input_payload.get("conversation_id")
+    try:
+        conversation_id = UUID(str(raw_conversation_id)) if raw_conversation_id else None
+    except ValueError:
+        raise HTTPException(409, "generation_job_conversation_changed") from None
+    if conversation_id is None:
+        # Older jobs can have an operation link without an embedded conversation ID.
+        conversation_id = db.scalar(
+            select(ConversationOperation.conversation_id)
+            .where(ConversationOperation.related_job_id == job.id)
+            .limit(1)
+        )
+    conversation = None
+    if conversation_id is not None:
+        conversation = db.scalar(
+            select(Conversation)
+            .where(Conversation.id == conversation_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if conversation is not None and (
+            conversation.account_id != account.id or conversation.space_id != job.space_id
+        ):
+            raise HTTPException(404, "generation_job_not_found")
     cancelled_id = db.scalar(
         update(GenerationJob)
         .where(
@@ -466,11 +517,10 @@ def cancel_generation(
             message_metadata=ConversationMessage.message_metadata.op("||")({"cancelled": True}),
         )
     )
-    operation = db.scalar(
-        select(ConversationOperation).where(
-            ConversationOperation.related_job_id == job.id,
-        )
-    )
+    operation = db.scalar(select(ConversationOperation).where(
+        ConversationOperation.related_job_id == job.id,
+        ConversationOperation.conversation_id == conversation.id,
+    )) if conversation is not None else None
     if operation is not None:
         operation.status = "cancelled"
         operation.completed_at = datetime.now(UTC)
@@ -492,11 +542,14 @@ def cancel_generation(
             )
             .values(status="cancelled", completed_at=datetime.now(UTC))
         )
-    conversation_id = job.input_payload.get("conversation_id")
-    if conversation_id:
-        conversation = db.get(Conversation, UUID(str(conversation_id)))
-        if conversation is not None:
-            context = dict(conversation.context)
+    if conversation is not None:
+        context = dict(conversation.context)
+        active_job = context.get("active_job_id")
+        owns_workspace = str(active_job) == str(job.id) or (
+            active_job is None and operation is not None
+            and str(context.get("active_operation_id")) == str(operation.id)
+        )
+        if owns_workspace:
             restored_source = False
             phase = "brief_review" if context.get("confirmed_brief_version") else "idle"
             if operation is not None and operation.intent == "CASE_MODIFY":
@@ -506,6 +559,7 @@ def cancel_generation(
                         select(WorkspaceCandidate.id)
                         .where(
                             WorkspaceCandidate.conversation_id == conversation.id,
+                            active_candidate_scope(conversation.collection_id),
                             WorkspaceCandidate.status == "candidate",
                         )
                         .limit(1)
@@ -534,22 +588,31 @@ def cancel_generation(
                 _finish_mutation_task(db, operation, discard=True)
                 if not conversation.context.get("active_mutation_task_id"):
                     conversation.context = {**dict(conversation.context), "selected_targets": []}
+        conversation.updated_at = max(conversation.updated_at, datetime.now(UTC))
     db.commit()
 
     def notify_cancelled():
-        task_client.control.revoke(str(job.id), terminate=False)
-        Redis.from_url(settings.redis_url, decode_responses=True).rpush(
-            f"casepilot:generation:{job.id}:events",
-            json.dumps(
-                {
-                    "event": "generation.cancelled",
-                    "job_id": str(job.id),
-                    "status": "cancelled",
-                    "progress": 100,
-                },
-                ensure_ascii=False,
-            ),
-        )
+        # Cancellation is already committed. Broker hints and the stream are
+        # independent; neither may turn the durable receipt into an API error.
+        try:
+            task_client.control.revoke(str(job.id), terminate=False)
+        except (OperationalError, RedisError, OSError):
+            logging.getLogger(__name__).warning("generation_cancel_revoke_unavailable")
+        try:
+            Redis.from_url(settings.redis_url, decode_responses=True).rpush(
+                f"casepilot:generation:{job.id}:events",
+                json.dumps(
+                    {
+                        "event": "generation.cancelled",
+                        "job_id": str(job.id),
+                        "status": "cancelled",
+                        "progress": 100,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except (RedisError, OSError):
+            logging.getLogger(__name__).warning("generation_cancel_stream_unavailable")
 
     after_commit(db, notify_cancelled)
     db.refresh(job)

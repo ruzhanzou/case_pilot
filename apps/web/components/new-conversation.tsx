@@ -1,11 +1,14 @@
 "use client";
 
+import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
 import { CollectionProposalConfirmation } from "@/components/collection-proposal-confirmation";
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
+import { KnowledgeSearchToggle } from "@/components/knowledge-search-toggle";
+import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { WorkbenchAgentActivity, WorkbenchAnswerBoundary } from "@/components/workbench-agent-activity";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
@@ -52,10 +55,12 @@ import {
 import { Streamdown } from "streamdown";
 
 type NewConversationProps = {
+  spaceId?: string;
   spaceName: string;
   saving: boolean;
   pendingMessage: string | null;
   conversation: ConversationDto | null;
+  scopeRecovery?: { failed: boolean; onRetry: () => void };
   collections: CaseCollectionDto[];
   onAgentRefresh: (conversationId: string, isCurrent?: () => boolean) => Promise<void>;
   onSend: (input: {
@@ -116,10 +121,12 @@ const coreIntents: ConversationIntent[] = [
 ];
 
 export function NewConversation({
+  spaceId,
   spaceName,
   saving,
   pendingMessage,
   conversation,
+  scopeRecovery,
   collections,
   onSend,
   onAgentRefresh,
@@ -136,7 +143,11 @@ export function NewConversation({
 }: NewConversationProps) {
   const { t, pick, locale } = useI18n();
   const agentRun = useWorkbenchAgentRun(conversation?.id, onAgentRefresh);
-  const [useSpaceKnowledge, setUseSpaceKnowledge] = useState(false);
+  const knowledgeScope = `${spaceId ?? ""}:${conversation?.id ?? ""}`;
+  const [enabledKnowledgeScope, setEnabledKnowledgeScope] = useState<string>();
+  const [knowledgeCapability, setKnowledgeCapability] = useState<{ spaceId?: string; available: boolean }>();
+  const knowledgeAvailable = knowledgeCapability?.spaceId === spaceId ? knowledgeCapability?.available : undefined;
+  const useSpaceKnowledge = knowledgeAvailable === true && enabledKnowledgeScope === knowledgeScope;
   const [prompt, setPrompt] = useState("");
   const [generationStrategy, setGenerationStrategy] = useState<GenerationStrategy>("generate");
   const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
@@ -178,8 +189,11 @@ export function NewConversation({
     : collectionPrompt?.metadata.require_new_collection ? "" : collectionChoice || suggestedCollectionId;
 
   useEffect(() => {
-    void listGenerationModels()
+    let current = true;
+    void listGenerationModels(spaceId)
       .then((result) => {
+        if (!current) return;
+        setKnowledgeCapability({ spaceId, available: result.knowledge_search_available ?? true });
         setModels(
           result.models.map((model) => ({
             id: model.id,
@@ -189,8 +203,11 @@ export function NewConversation({
         );
         setModelId(result.default_model_id);
       })
-      .catch(() => undefined);
-  }, []);
+      .catch(() => {
+        if (current) setKnowledgeCapability({ spaceId, available: false });
+      });
+    return () => { current = false; };
+  }, [spaceId]);
 
   useEffect(() => {
     if (!hasConversation) return;
@@ -341,11 +358,10 @@ export function NewConversation({
         >
           <Plus size={20} />
         </button>
-        <button type="button" role="switch" aria-checked={useSpaceKnowledge}
-          disabled={saving} onClick={() => setUseSpaceKnowledge(value => !value)}
-          aria-label={pick("Search space knowledge", "搜索空间知识库")}>
-          {pick("Space knowledge", "空间知识库")}：{useSpaceKnowledge ? pick("On", "开") : pick("Off", "关")}
-        </button>
+        <KnowledgeSearchToggle
+          available={knowledgeAvailable} checked={useSpaceKnowledge} disabled={saving}
+          onToggle={() => setEnabledKnowledgeScope(useSpaceKnowledge ? undefined : knowledgeScope)}
+        />
         <span className="new-conversation__access" aria-live="polite">
           {saving ? (
             <LoaderCircle className="auth-spinner" size={15} />
@@ -422,6 +438,7 @@ export function NewConversation({
     </form>
   );
 
+  if (scopeRecovery) return <WorkspaceScopeRecovery {...scopeRecovery} />;
   return (
     <section
       className={`new-conversation${
@@ -563,6 +580,10 @@ export function NewConversation({
                     </Streamdown>
                   )}
                   {message.role === "assistant" && parseCollectionProposal(message.metadata.workbench_collection_proposal)?.id === parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id && <CollectionProposalConfirmation key={parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id} value={conversation.context.workbench_collection_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
+                  {message.role === "assistant" && conversation && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id
+                    && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id === parseExecutionProposal(conversation.context.codex_execution_proposal)?.id
+                    && <ExecutionProposalConfirmation key={parseExecutionProposal(conversation.context.codex_execution_proposal)?.id}
+                      value={conversation.context.codex_execution_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
                   {message.role === "assistant" && <WorkbenchAgentActivity value={message.metadata.workbench_agent} />}
                   {message.status === "awaiting_intent" && (
                     <div className="conversation-intent-confirmation">

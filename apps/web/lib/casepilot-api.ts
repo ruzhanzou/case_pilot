@@ -258,6 +258,7 @@ export type GenerationModelDto = {
 export type GenerationModelsDto = {
   default_model_id: AgentModelId;
   models: GenerationModelDto[];
+  knowledge_search_available?: boolean;
 };
 
 export type SourceRefDto = {
@@ -892,6 +893,8 @@ const publicErrors: Record<string, string> = {
   conversation_operation_not_awaiting_collection: "集合确认状态已变化，请刷新后重试。",
   conversation_operation_predecessor_pending: "前一项操作尚未完成，请稍后继续。",
   requested_collection_mismatch: "目标集合已变化，请刷新后重试。",
+  workspace_draft_changed: "另一窗口已更新输入草稿，未覆盖对方的修改。",
+  workbench_destination_changed: "当前集合已变化，未保存旧工作区的操作。",
   space_access_denied: "当前账号无权访问该项目，请从 TestWeb 重新打开最新链接。",
 };
 
@@ -969,8 +972,9 @@ export function startGeneration(input: {
   });
 }
 
-export function listGenerationModels(): Promise<GenerationModelsDto> {
-  return apiRequest("/api/v1/generation-models");
+export function listGenerationModels(spaceId?: string): Promise<GenerationModelsDto> {
+  const scope = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+  return apiRequest(`/api/v1/generation-models${scope}`);
 }
 
 export function watchGeneration(
@@ -1262,6 +1266,8 @@ export function updateWorkspaceState(
   conversationId: string,
   input: {
     draft_text?: string;
+    draft_base_revision?: number;
+    expected_collection_id?: string | null;
     model_id?: AgentModelId;
     selected_case_id?: string | null;
     selected_targets?: { label: string; target: ConversationTarget }[];
@@ -2149,4 +2155,29 @@ export function getWorkspaceReferenceContext(
 
 export function getCollectionReferenceOptions(collectionId: string): Promise<KnowledgeSourceDto[]> {
   return apiRequest(`/api/v1/collections/${collectionId}/reference-options`);
+}
+
+export function resolveCodexExecutionProposal(
+  cid: string, proposalId: string, version: number, decision: "confirm" | "cancel",
+) {
+  return apiRequest<{
+    proposal_id: string; proposal_version?: number; status: string;
+    execution_started: boolean; resource_id?: string; kind?: string; case_count?: number;
+  }>(`/api/v1/workspaces/${cid}/codex-execution-proposals/${proposalId}/${decision}`, {
+    method: "POST", body: JSON.stringify({ version }),
+  });
+}
+
+export type WorkspacePlaylistPin = { case_id: string; revision_id: string };
+
+export function prepareWorkspacePlaylist(cid: string, input: {
+  collection_id: string;
+  selection_version: number;
+  request_id: string;
+  name: string;
+  cases: WorkspacePlaylistPin[];
+}): Promise<unknown> {
+  return apiRequest(`/api/v1/workspaces/${cid}/playlist-proposals`, {
+    method: "POST", body: JSON.stringify(input),
+  });
 }

@@ -14,18 +14,20 @@ test("maintenance task restores scope across reload, map/list and report navigat
   let completed = false;
   let eventConnections = 0;
   let activeView = "list";
+  let savedTargets: unknown;
+  let locatedCase: unknown;
   const workspace = () => ({
     id: "workspace", space_id: "space", collection_id: "alpha", title: "Payments", status: "active",
     context: { phase: "maintenance", active_job_id: completed ? "" : "job", active_view: activeView,
-      selected_targets: [{ label: "Old selection", target: { kind: "case", case_ids: ["case0"] } }] },
+      selected_targets: [{ label: "Existing selection", target: { kind: "case", case_ids: ["case0", "case2"] } }] },
     test_briefs: [], candidates: [],
     messages: [{ id: "answer", role: "assistant", intent: "CASE_REVIEW", status: completed ? "completed" : "running",
       content: completed ? "Review complete" : "Checking 2 cases", related_job_id: "job", citations: [],
-      metadata: completed ? { analysis_report: { findings: [{ title: "Missing expected result", case_refs: ["case1"] }] } } : {} }],
+      metadata: completed ? { operation_id: "operation", analysis_report: { summary: "Review complete", limitations: [], findings: [{ title: "Missing expected result", severity: "medium", case_refs: ["case1"], evidence: "No result was specified", recommendation: "Add the expected output" }] } } : { operation_id: "operation" } }],
     workflow_runs: [{ job_id: "job", message_id: "answer", operation: "knowledge_qa",
       status: completed ? "completed" : "running", stages: [], progress: completed ? 100 : 20 }],
     operation_plan: { status: completed ? "completed" : "running", operations: [{
-      id: "operation", sequence: 0, intent: "CASE_REVIEW", status: completed ? "completed" : "running",
+      id: "operation", sequence: 0, intent: "CASE_REVIEW", status: completed ? "completed" : "running", related_job_id: "job",
       target: { resolved: true, case_ids: ["case0", "case1"], candidate_refs: [] }, payload: {}, result: {},
     }] },
   });
@@ -42,10 +44,15 @@ test("maintenance task restores scope across reload, map/list and report navigat
     else if (path === "/api/v1/spaces/space/collections") data = [collection];
     else if (path === "/api/v1/collections/alpha") data = collection;
     else if (path === "/api/v1/collections/alpha/test-cases") data = cases;
+    else if (path === "/api/v1/collections/alpha/references") data = { collection_id: "alpha", version: 0, sources: [] };
+    else if (path.endsWith("/reference-context")) data = { selected_cases: [], sources: [], warnings: [] };
     else if (path.includes("generation-jobs")) data = { id: "job", status: completed ? "completed" : "running" };
     else if (path.endsWith("/workspace") || path.includes("/workspaces/") || path.includes("/conversations/")) {
       if (route.request().method() === "PATCH") {
-        activeView = route.request().postDataJSON().active_view ?? activeView;
+        const change = route.request().postDataJSON();
+        if (path.endsWith("/selection")) savedTargets = change.targets;
+        if (change.selected_case_id) locatedCase = change.selected_case_id;
+        activeView = change.active_view ?? activeView;
       }
       data = workspace();
     }
@@ -54,7 +61,9 @@ test("maintenance task restores scope across reload, map/list and report navigat
   await page.goto("/workbench/collections/alpha");
   await expect.poll(() => eventConnections).toBeGreaterThan(0);
   await expect(page.locator(".principle-case-row.is-ai-running")).toHaveCount(2);
-  await expect(page.locator(".principle-composer textarea")).toBeDisabled();
+  // A restored worker exposes Stop instead of an active send control.
+  await expect(page.getByRole("button", { name: /Stop running task|停止运行中的任务/ })).toBeVisible();
+  await expect(page.locator(".principle-composer button[type=submit]")).toHaveCount(0);
   await page.reload();
   await expect.poll(() => eventConnections).toBeGreaterThan(1);
   await expect(page.locator(".principle-case-row.is-ai-running")).toHaveCount(2);
@@ -63,13 +72,22 @@ test("maintenance task restores scope across reload, map/list and report navigat
   completed = true;
   await page.reload();
   await expect(page.locator(".principle-composer textarea")).toBeEnabled();
-  await page.getByRole("button", { name: /Locate TC-1|定位 TC-1/ }).click();
+  await page.getByRole("button", { name: /View plan in workspace|在工作区查看计划/ }).click();
+  await page.getByRole("region", { name: /^(Case workspace|用例工作区)$/ })
+    .getByRole("button", { name: "TC-1", exact: true }).click();
   await expect(page.locator('[data-id="case-case1"] .case-map-node')).toHaveClass(/is-selected/);
+  await expect.poll(() => locatedCase).toBe("case1");
+  expect(savedTargets).toBeUndefined();
   await page.screenshot({ path: testInfo.outputPath("analysis-report-location.png") });
+  await page.getByRole("button", { name: /View plan in workspace|在工作区查看计划/ }).click();
+  await page.getByRole("button", { name: /Use TC-1 in chat|在对话中选用 TC-1/ }).click();
+  await expect.poll(() => savedTargets).toEqual([{ kind: "case", case_ids: ["case1"] }]);
   let submittedTargets: unknown;
   await page.route("**/conversations/workspace/messages", async (route) => {
     submittedTargets = route.request().postDataJSON().targets;
-    await route.fulfill({ json: { conversation_id: "workspace", action: {}, operation_plan: null } });
+    await route.fulfill({ json: { conversation_id: "workspace", intent: "CASE_MODIFY", action: { type: "workbench_agent" }, operation_plan: null,
+      user_message: { id: "followup", role: "user", content: "修改 TC-1 的预期结果", status: "completed", metadata: {}, citations: [] },
+    } });
   });
   await page.locator(".principle-composer textarea").fill("修改 TC-1 的预期结果");
   await page.locator('.principle-composer button[type="submit"]').click();

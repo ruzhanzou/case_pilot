@@ -28,7 +28,8 @@ export function CaseTaskWorkspace({ tasks, selectedId, displayedVersion, onSelec
   const [historyOpen, setHistoryOpen] = useState(false);
   const task = tasks.find((item) => item.id === selectedId) ?? tasks[0];
   const displayedTask = displayedVersion ?? task;
-  const historical = Boolean(task && displayedTask?.operation?.id !== task.operation?.id);
+  const historical = Boolean(task && (displayedTask?.operation?.id !== task.operation?.id ||
+    displayedTask?.operation?.result.scope_stale === true));
   const versionNumber = task?.versions ? task.versions.findIndex(item => item.operation?.id === displayedTask?.operation?.id) + 1 : 0;
   const isRunning = task && !task.waitingOn && ["queued", "running"].includes(task.status);
   const needsDetails = task && ["awaiting_target", "awaiting_clarification"].includes(task.status);

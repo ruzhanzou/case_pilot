@@ -52,9 +52,9 @@ export function WorkbenchAnswerBoundary({ value }: { value: unknown }) {
     <strong>{pick("Execution evidence", "执行证据")}</strong>
     {!sections ? <p>{pick("This historical message has no partitioned execution evidence. Its prose is unverified; use the task and review records.", "此历史消息没有分区执行证据，正文未核实；请以任务和审阅记录为准。")}</p>
       : sections.actions.length === 0 ? <p>{pick("No tool operation recorded in this turn. An explanation is not an execution receipt.", "本轮没有工具操作记录；解释内容不代表操作已执行。")}</p>
-      : <ul>{sections.actions.map(a => <li key={a.receipt_id}>{names[a.tool] ?? a.tool} — {states[a.state]} <small>{a.receipt_id}</small></li>)}</ul>}
+      : <ul>{sections.actions.map(a => <li key={a.receipt_id}>{names[a.tool] ?? a.tool} — {states[a.state]}</li>)}</ul>}
     {sections?.read_results.map((read, index) => <details key={`${read.receipt_id}:${index}`}>
-      <summary>{pick(`Observed read result (${read.rows.length})`, `实际读取结果（${read.rows.length}）`)} · {read.receipt_id}</summary>
+      <summary>{pick(`Observed read result (${read.rows.length})`, `实际读取结果（${read.rows.length}）`)}</summary>
       <ul>{read.rows.map((row, rowIndex) => {
         const data = row && typeof row === "object" ? row as Record<string, unknown> : {};
         const snapshot = data.snapshot && typeof data.snapshot === "object" ? data.snapshot as Record<string, unknown> : data;

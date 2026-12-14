@@ -1,5 +1,15 @@
 export function agentToolLabels(pick: (english: string, chinese: string) => string): Record<string, string> {
   return {
+    search_case_assets: pick("Search case assets", "检索用例资产"),
+    get_case_asset: pick("Read case version", "查看用例版本"),
+    search_internal_knowledge: pick("Search internal knowledge (MCP)", "查询内部知识库（MCP）"),
+    inspect_screenshot: pick("Inspect screenshot", "检查截图"),
+    load_voice_design_skill: pick("Load generation Skill", "加载生成 Skill"),
+    stage_case_drafts: pick("Prepare case drafts", "准备待审草稿"),
+    generate_case_drafts: pick("Generate case drafts", "生成待审用例"),
+    query_playlists: pick("Find playlists", "查询 Playlist"),
+    prepare_playlist: pick("Prepare playlist", "准备 Playlist"),
+    prepare_execute_task: pick("Prepare execution task", "准备执行任务"),
     load_workbench_skill: pick("Load chosen skill", "加载所选 Skill"),
     get_workspace_context: pick("Read workspace", "读取工作区"), query_cases: pick("Search cases", "检索用例"),
     query_assets: pick("Search reusable assets", "检索可复用资产"), query_collections: pick("Query collections", "查询集合"),
@@ -16,7 +26,7 @@ export function agentToolLabels(pick: (english: string, chinese: string) => stri
     review_cases: pick("Review cases", "评审用例"), deduplicate_cases: pick("Analyze duplicates", "分析冗余"), analyze_coverage: pick("Analyze coverage", "分析覆盖"),
     delete_collection: pick("Prepare collection soft deletion", "准备集合软删除方案"),
     create_collection: pick("Prepare collection creation", "准备创建集合方案"), rename_collection: pick("Prepare collection rename", "准备集合重命名方案"),
-    read_attachment_evidence: pick("Read attachment evidence", "读取附件依据"), list_attachments: pick("List reference files", "列出引用文件"),
+    read_attachment_evidence: pick("Read reference evidence", "读取参考规范"), list_attachments: pick("List reference files", "列出引用文件"),
     read_attachment: pick("Read reference file", "读取引用文件"), search_evidence: pick("Search evidence", "检索依据"),
   };
 }

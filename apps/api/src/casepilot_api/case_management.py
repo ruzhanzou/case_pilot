@@ -1153,7 +1153,11 @@ def playlists_to_views(db: Session, playlists: list[Playlist]) -> list[PlaylistV
                     case_id=link.test_case_id,
                     position=link.position,
                     available=available,
-                    test_case=case_views.get(link.test_case_id) if available else None,
+                    test_case=(
+                        case_to_view(db, test_case, revision_id=link.revision_id)
+                        if available and link.revision_id
+                        else case_views.get(link.test_case_id) if available else None
+                    ),
                 )
             )
         views.append(
@@ -1221,6 +1225,9 @@ def replace_playlist_memberships(
     case_ids: list[UUID],
     source_collection_ids: list[UUID],
 ) -> None:
+    revision_pins = dict(db.execute(select(
+        PlaylistCaseMembership.test_case_id, PlaylistCaseMembership.revision_id,
+    ).where(PlaylistCaseMembership.playlist_id == playlist.id)).all())
     db.execute(
         delete(PlaylistCaseMembership).where(PlaylistCaseMembership.playlist_id == playlist.id)
     )
@@ -1233,6 +1240,7 @@ def replace_playlist_memberships(
                 playlist_id=playlist.id,
                 test_case_id=case_id,
                 position=position,
+                revision_id=revision_pins.get(case_id),
             )
         )
     for position, collection_id in enumerate(source_collection_ids):
@@ -1974,6 +1982,8 @@ def create_execution_run_from_cases(
     source_name: str,
     source_collection_count: int,
     revision_ids: dict[UUID, UUID] | None = None,
+    commit: bool = True,
+    creation_only: bool = False,
 ) -> ExecutionRunView:
     assignee_ids = list(dict.fromkeys(payload.assignee_ids))
     memberships = list(
@@ -2010,7 +2020,7 @@ def create_execution_run_from_cases(
         db,
         space_id=space_id,
         actor_id=account.id,
-        action="execution_run.started",
+        action="execution_task.created" if creation_only else "execution_run.started",
         resource_type="execution_run",
         resource_id=run.id,
         payload={
@@ -2033,8 +2043,10 @@ def create_execution_run_from_cases(
                 defect_ref="",
             )
         )
-    db.commit()
-    db.refresh(run)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(run)
     return execution_run_to_view(db, run, account.id)
 
 
@@ -2086,6 +2098,7 @@ def create_playlist_execution_run(
         source_type="playlist",
         source_name=playlist.name,
         source_collection_count=source_collection_count or 0,
+        revision_ids={link.test_case_id: link.revision_id for link in links if link.revision_id},
     )
 
 

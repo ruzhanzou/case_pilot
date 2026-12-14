@@ -13947,7 +13947,8 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   font-size: 12px;
   font-weight: 400;
 }
-.principle-composer button.knowledge-search-toggle:hover { background: #f1f5f9; }
+.principle-composer button.knowledge-search-toggle:not(:disabled):hover { background: #f1f5f9; }
+.principle-composer button.knowledge-search-toggle[aria-describedby]:disabled { opacity: 1; }
 .principle-composer button.knowledge-search-toggle:focus-visible {
   outline: 2px solid #2563eb;
   outline-offset: 2px;
@@ -13960,6 +13961,13 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   padding: 2px;
   border-radius: 999px;
   background: #cbd5e1;
+  flex-shrink: 0;
+}
+.knowledge-search-toggle__status { margin-inline-start: auto; font-size: 11px; }
+.new-conversation__composer .knowledge-search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .knowledge-search-toggle__track::after {
   content: "";
@@ -14069,3 +14077,33 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .live-agent-progress li small { margin-left: 8px; color: #77897d; }
 .live-agent-progress > button { background: #fff; border: 1px solid #cbd9cf; color: #496453; border-radius: 6px; padding: 5px 8px; min-height: 30px; height: auto; font-size: 11px; margin: 7px 0 0; }
 .new-conversation__composer > .live-agent-progress { margin: 0 16px 8px; text-align: left; }
+
+.workbench-case-filter,.workbench-playlist-composer {
+  margin: 0.6rem 0;
+  padding: 0.7rem;
+  border: 1px solid var(--border, #dce3ee);
+  border-radius: 0.6rem;
+}
+.workbench-case-filter,.workbench-playlist-composer li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.workbench-case-filter label,.workbench-playlist-composer label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.workbench-case-filter input,.workbench-case-filter select,.workbench-playlist-composer input,
+.workbench-case-filter button,.workbench-playlist-composer button {
+  max-width: 100%;
+  border: 1px solid var(--border, #dce3ee);
+  border-radius: 0.4rem;
+  padding: 0.38rem 0.55rem;
+}
+.workbench-case-filter span { flex: 1; min-width: 10rem; }
+.workbench-playlist-composer ol { display: grid; gap: 0.3rem; padding-inline-start: 1.4rem; margin-block: 0.55rem; }
+.workbench-playlist-composer li { justify-content: space-between; }
+.workbench-playlist-composer li button + button { margin-inline-start: 0.3rem; }
+.workbench-playlist-composer input { margin-inline: 0.45rem; }

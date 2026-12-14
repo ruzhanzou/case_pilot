@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import select
 
 from casepilot_api.auth import require_space_membership
+from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.models import (
     CaseCollection,
     CollectionCaseMembership,
@@ -82,13 +83,18 @@ def _resolve_sources(db, account, conversation, sources):
     return _resolve_sources_in_space(db, conversation, sources)
 
 
-def _resolve_sources_in_space(db, conversation, sources):
+_CURRENT_COLLECTION = object()
+
+
+def _resolve_sources_in_space(db, conversation, sources, *, collection_id=_CURRENT_COLLECTION):
     """Internal resolver. Caller must already authorize the containing space.
 
     Unlike user-facing _resolve_sources, this supports collection cleanup across
     owners without pretending the deletion requester owns another conversation.
     Candidate identities remain bound to the exact conversation, assets to space.
     """
+    if collection_id is _CURRENT_COLLECTION:
+        collection_id = conversation.collection_id
     result = []
     for source in sources:
         source = source.model_dump() if isinstance(source, BaseModel) else source
@@ -141,6 +147,7 @@ def _resolve_sources_in_space(db, conversation, sources):
                 .where(
                     WorkspaceCandidate.conversation_id == conversation.id,
                     WorkspaceCandidate.ref == ref[10:],
+                    active_candidate_scope(collection_id),
                 )
                 .order_by(WorkspaceCandidate.version.desc())
                 .limit(1)
@@ -325,7 +332,27 @@ def update_selection(db, account, conversation, update, changed_by="user"):
     chosen = list({v["ref"]: v for v in chosen}.values())
     if len(chosen) > 100:
         raise HTTPException(422, "selection_limit_exceeded")
-    items = _resolve_sources(db, account, conversation, chosen)
+    destination = UUID(active) if active else None
+    if destination != conversation.collection_id and update.action == "add":
+        # Preserve formal selections on a collection switch, but park drafts
+        # from other destinations in conversation history.
+        retained_refs = {v["ref"][10:] for v in existing if v["ref"].startswith("candidate:")}
+        local_refs = set(db.scalars(select(WorkspaceCandidate.ref).where(
+            WorkspaceCandidate.conversation_id == conversation.id,
+            WorkspaceCandidate.ref.in_(retained_refs),
+            active_candidate_scope(destination),
+        ))) if retained_refs else set()
+        incoming_refs = {v["ref"] for v in incoming}
+        chosen = [
+            v for v in chosen
+            if not v["ref"].startswith("candidate:") or v["ref"] in incoming_refs
+            or v["ref"][10:] not in retained_refs or v["ref"][10:] in local_refs
+        ]
+    items = (
+        _resolve_sources(db, account, conversation, chosen)
+        if destination == conversation.collection_id
+        else _resolve_sources_in_space(db, conversation, chosen, collection_id=destination)
+    )
     if previous and items == existing and active == previous.get("active_collection_id"):
         return previous
     # Legacy proposals cannot gain authority from later selection changes.
@@ -343,7 +370,23 @@ def update_selection(db, account, conversation, update, changed_by="user"):
             )
             operation.payload = payload
     if active != (str(conversation.collection_id) if conversation.collection_id else None):
-        conversation.collection_id = UUID(active) if active else None
+        conversation.collection_id = destination
+        context = dict(conversation.context)
+        if context.get("phase") in {"candidate_review", "maintenance"}:
+            has_pending = db.scalar(select(WorkspaceCandidate.id).where(
+                WorkspaceCandidate.conversation_id == conversation.id,
+                WorkspaceCandidate.status == "candidate",
+                active_candidate_scope(destination),
+            ).limit(1)) is not None
+            if context["phase"] == "candidate_review":
+                context.update(
+                    active_job_id=None,
+                    active_operation_id=None,
+                    active_mutation_task_id=None,
+                    active_mutation_operation_id=None,
+                )
+            context["phase"] = "candidate_review" if has_pending else "maintenance"
+            conversation.context = context
     return _write(conversation, items, version + 1, active, changed_by)
 
 
@@ -436,6 +479,41 @@ def assert_selection_binding(conversation, operation):
         str(conversation.collection_id) if conversation.collection_id else None
     ):
         _error("workbench_destination_changed")
+
+
+def refresh_selection_after_candidate_edit(conversation, candidate):
+    """Rebase live selection only; previously staged approvals keep their old bindings."""
+    state = selection_state(conversation)
+    if not state:
+        return
+    ref = f"candidate:{candidate.ref}"
+    items = [
+        {**item, "version": str(candidate.version), "label": candidate.snapshot["title"]}
+        if item["ref"] == ref else item
+        for item in state["items"]
+    ]
+    if items != state["items"]:
+        _write(
+            conversation, items, state["version"] + 1,
+            state["active_collection_id"], "user",
+        )
+
+
+def remove_discarded_candidate_selection(conversation, context, discarded_refs):
+    """Drop discarded live pointers without reauthorizing an old approval."""
+    state = context["workbench_selection"]
+    items = [
+        item for item in state["items"]
+        if item.get("candidate_ref") not in discarded_refs
+    ]
+    if items == state["items"]:
+        return context
+    conversation.context = context
+    _write(
+        conversation, items, state["version"] + 1,
+        state["active_collection_id"], "user",
+    )
+    return dict(conversation.context)
 
 
 def refresh_selection_after_apply(

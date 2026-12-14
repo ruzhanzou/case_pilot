@@ -10,6 +10,7 @@ import { ConversationHistoryDrawer } from "@/components/conversation-history-dra
 import { ExecutionWorkspace } from "@/components/execution-workspace";
 import { KnowledgeBase } from "@/components/knowledge-base";
 import { NewConversation } from "@/components/new-conversation";
+import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import {
   cancelConversationOperation,
   continueOperationInNewConversation,
@@ -59,7 +60,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 type CaseManagementAppProps = {
   account: Account;
@@ -90,9 +91,12 @@ const assetIntents: ConversationIntent[] = [
 function shouldOpenWorkspace(
   intent: ConversationIntent,
   conversation: ConversationDto,
+  turn?: ConversationTurnDto,
 ) {
+  const agent = turn?.assistant_message?.metadata.workbench_agent as { receipts?: { tool?: string }[] } | undefined;
   return Boolean(
-    conversation.collection_id && assetIntents.includes(intent),
+    conversation.collection_id && (turn?.action.type === "generation" || assetIntents.includes(intent)
+      || agent?.receipts?.some(receipt => receipt.tool === "select_collection")),
   );
 }
 
@@ -197,11 +201,64 @@ export function CaseManagementApp({
   };
 
   const collectionDecisionNavigation = useRef({ active: false });
+  const scopeRequest = useRef(0);
+  const historyRequest = useRef(0);
+  const { transition: landingScope, current: landingScopeRef, run: recoverLandingScope } = useWorkspaceScopeRecovery();
+  const landingScopeBlocked = Boolean(landingScope && landingConversation?.id === landingScope.conversationId);
   useLayoutEffect(() => {
     const identity = { active: true };
     collectionDecisionNavigation.current = identity;
     return () => { identity.active = false; };
   }, [page, workbenchMode, landingConversation?.id, selectedCollectionId, activeSpaceId]);
+  // The backend owns the conversation's active collection. Publish the binding,
+  // collection catalog and matching cases together without changing the thread.
+  const adoptConversationScope = useCallback(async (
+    conversation: ConversationDto, stillCurrent: () => boolean = () => true,
+  ) => {
+    const navigation = collectionDecisionNavigation.current;
+    const request = ++scopeRequest.current;
+    const priorSelection = collectionSelectionRef.current;
+    const id = conversation.collection_id;
+    const [availableCollections, scopedCases] = await Promise.all([
+      listCollections(conversation.space_id), id ? listTestCases(id) : Promise.resolve([]),
+    ]);
+    let catalog = availableCollections;
+    const isCurrent = () => stillCurrent() && navigation.active &&
+      collectionDecisionNavigation.current === navigation && scopeRequest.current === request &&
+      collectionSelectionRef.current === priorSelection;
+    if (!isCurrent()) return false;
+    if (id && !catalog.some(item => item.id === id)) {
+      const destination = await getCollection(id);
+      if (!isCurrent()) return false;
+      if (destination.space_id !== conversation.space_id) return false;
+      catalog = [...catalog, destination];
+    }
+    collectionSelectionRef.current++;
+    loadedSpaceRef.current = conversation.space_id;
+    setCollections(catalog.map(item => item.id === id ? { ...item, case_count: scopedCases.length } : item));
+    setSelectedSpaceId(conversation.space_id);
+    setSelectedCollectionId(id ?? "");
+    setDeepLinkedCollectionId(id ?? "");
+    setCases(scopedCases);
+    setSelectedCaseId("");
+    setLandingConversation(conversation);
+    setPendingLandingMessage(null);
+    setSaving(false);
+    setWorkbenchMode(id ? "workspace" : "create");
+    setPage("workbench");
+    return true;
+  }, []);
+  const handoffLandingWorkspace = (conversation: ConversationDto, current: () => boolean) =>
+    recoverLandingScope(conversation.id, current, () => adoptConversationScope(conversation, current));
+  const retryLandingWorkspace = () => {
+    if (!landingScopeBlocked || !landingScope) return;
+    const identity = collectionDecisionNavigation.current;
+    const current = () => identity.active && identity === collectionDecisionNavigation.current;
+    void recoverLandingScope(landingScope.conversationId, current, async () => {
+      const authoritative = await getConversation(landingScope.conversationId);
+      return adoptConversationScope(authoritative, current);
+    });
+  };
   const refreshCollectionDecision = async (conversationId: string) => {
     if (!space) return;
     const identity = collectionDecisionNavigation.current;
@@ -320,7 +377,7 @@ export function CaseManagementApp({
     generationStrategy: "select" | "generate" | "select_and_generate";
     sourceCollectionIds: string[];
   }) => {
-    if (!space) return;
+    if (!space || (landingConversation && landingScopeRef.current?.conversationId === landingConversation.id)) return;
     const requestIsCurrent = () => input.observer?.isCurrent?.() ?? true;
     let messageAccepted = false;
     setPendingLandingMessage(input.content);
@@ -364,17 +421,10 @@ export function CaseManagementApp({
       setHistoryRevision((current) => current + 1);
 
       if (
-        shouldOpenWorkspace(turn.intent, refreshedConversation) &&
+        shouldOpenWorkspace(turn.intent, refreshedConversation, turn) &&
         !turn.requires_intent_confirmation
       ) {
-        if (refreshedConversation.collection_id) {
-          await refreshCollections(refreshedConversation.collection_id);
-          if (!requestIsCurrent()) return;
-          await selectCollection(refreshedConversation.collection_id);
-        }
-        if (!requestIsCurrent()) return;
-        setWorkbenchMode("workspace");
-        setPage("workbench");
+        await handoffLandingWorkspace(refreshedConversation, requestIsCurrent);
         return;
       }
 
@@ -401,15 +451,8 @@ export function CaseManagementApp({
         if (!requestIsCurrent()) return;
         setLandingConversation(current => current?.id === refreshedConversation.id ? refreshedConversation : current);
         setHistoryRevision((current) => current + 1);
-        if (shouldOpenWorkspace(resumed.intent, refreshedConversation)) {
-          if (refreshedConversation.collection_id) {
-            await refreshCollections(refreshedConversation.collection_id);
-            if (!requestIsCurrent()) return;
-            await selectCollection(refreshedConversation.collection_id);
-          }
-          if (!requestIsCurrent()) return;
-          setWorkbenchMode("workspace");
-          setPage("workbench");
+        if (shouldOpenWorkspace(resumed.intent, refreshedConversation, resumed)) {
+          await handoffLandingWorkspace(refreshedConversation, requestIsCurrent);
           return;
         }
         if (resumed.action.job_id) {
@@ -463,35 +506,24 @@ export function CaseManagementApp({
   };
 
   const confirmLandingCollection = async (turn: ConversationTurnDto) => {
+    const identity = collectionDecisionNavigation.current;
+    const current = () => identity.active && identity === collectionDecisionNavigation.current;
     setSaving(true);
     setError("");
     try {
       const bound = await getConversation(turn.conversation_id);
+      if (!current()) return;
       setHistoryRevision((current) => current + 1);
       if (!bound.collection_id) throw new Error(pick("Collection confirmation did not take effect", "集合确认未生效"));
-      const [collection] = await Promise.all([getCollection(bound.collection_id), selectCollection(bound.collection_id)]);
-      setCollections(current => current.some(item => item.id === collection.id)
-        ? current.map(item => item.id === collection.id ? collection : item)
-        : [...current, collection]);
-      setLandingConversation(bound);
-      setWorkbenchMode("workspace");
-      setPage("workbench");
-      if (turn.action.job_id) {
-        void waitForConversationJob(
-          bound.id,
-          turn.action.job_id,
-          900_000,
-          (content) => updateLandingStream(turn.action.job_id!, content),
-        ).then(async () => {
-          setLandingConversation(await getConversation(bound.id));
-          setHistoryRevision((current) => current + 1);
-        });
-      }
+      // The mounted workbench observes the job. A detached landing watcher could
+      // otherwise navigate back to this conversation after the user has left.
+      await handoffLandingWorkspace(bound, current);
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to bind collection", "集合绑定失败"));
       throw caught;
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
@@ -540,21 +572,20 @@ export function CaseManagementApp({
     intent: ConversationIntent,
   ) => {
     if (!landingConversation) return;
+    const identity = collectionDecisionNavigation.current;
+    const current = () => identity.active && identity === collectionDecisionNavigation.current;
     setSaving(true);
     setError("");
     try {
       const turn = await confirmConversationIntent(messageId, intent);
+      if (!current()) return;
       let refreshedConversation = await getConversation(landingConversation.id);
+      if (!current()) return;
       setLandingConversation(refreshedConversation);
       setHistoryRevision((current) => current + 1);
 
-      if (shouldOpenWorkspace(turn.intent, refreshedConversation)) {
-        if (refreshedConversation.collection_id) {
-          await refreshCollections(refreshedConversation.collection_id);
-          await selectCollection(refreshedConversation.collection_id);
-        }
-        setWorkbenchMode("workspace");
-        setPage("workbench");
+      if (shouldOpenWorkspace(turn.intent, refreshedConversation, turn)) {
+        await handoffLandingWorkspace(refreshedConversation, current);
         return;
       }
 
@@ -563,19 +594,22 @@ export function CaseManagementApp({
           refreshedConversation.id,
           turn.action.job_id,
           900_000,
-          (content) => updateLandingStream(turn.action.job_id!, content),
+          (content) => { if (current()) updateLandingStream(turn.action.job_id!, content); },
         );
+        if (!current()) return;
         refreshedConversation = await getConversation(
           refreshedConversation.id,
         );
+        if (!current()) return;
         setLandingConversation(refreshedConversation);
         setHistoryRevision((current) => current + 1);
       }
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to confirm action", "意图确认失败"));
       throw caught;
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
@@ -584,33 +618,36 @@ export function CaseManagementApp({
     intent: ConversationIntent,
   ) => {
     if (!landingConversation) return;
+    const identity = collectionDecisionNavigation.current;
+    const current = () => identity.active && identity === collectionDecisionNavigation.current;
     setSaving(true);
     setError("");
     try {
       const turn = await resumeConversationOperation(operationId, { intent });
+      if (!current()) return;
       const refreshed = await getConversation(landingConversation.id);
+      if (!current()) return;
       setLandingConversation(refreshed);
       setHistoryRevision((current) => current + 1);
-      if (shouldOpenWorkspace(intent, refreshed)) {
-        if (refreshed.collection_id) {
-          await refreshCollections(refreshed.collection_id);
-          await selectCollection(refreshed.collection_id);
-        }
-        setWorkbenchMode("workspace");
+      if (shouldOpenWorkspace(intent, refreshed, turn)) {
+        await handoffLandingWorkspace(refreshed, current);
       } else if (turn.action.job_id) {
         await waitForConversationJob(
           refreshed.id,
           turn.action.job_id,
           900_000,
-          (content) => updateLandingStream(turn.action.job_id!, content),
+          (content) => { if (current()) updateLandingStream(turn.action.job_id!, content); },
         );
-        setLandingConversation(await getConversation(refreshed.id));
+        if (!current()) return;
+        const latest = await getConversation(refreshed.id);
+        if (current()) setLandingConversation(latest);
       }
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to confirm action", "意图确认失败"));
       throw caught;
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
@@ -911,15 +948,16 @@ export function CaseManagementApp({
   const openHistoryConversation = async (
     conversation: ConversationSummaryDto,
   ) => {
+    const navigation = collectionDecisionNavigation.current;
+    const request = ++historyRequest.current;
+    const current = () => navigation.active && navigation === collectionDecisionNavigation.current &&
+      request === historyRequest.current;
     const detail = await getConversation(conversation.id);
-    setPendingLandingMessage(null);
-    setSaving(false);
-    setLandingConversation(detail);
-    if (conversation.collection_id) {
-      await selectCollection(conversation.collection_id);
+    // History summary is not the binding: another tab may have moved this thread.
+    if (!current()) return;
+    if (!await adoptConversationScope(detail, current) && current()) {
+      throw new Error(pick("Could not open the current workspace", "暂时无法打开当前工作区"));
     }
-    setWorkbenchMode(conversation.collection_id ? "workspace" : "create");
-    setPage("workbench");
   };
 
   const displayName = useMemo(
@@ -1256,10 +1294,12 @@ export function CaseManagementApp({
           </div>
         ) : page === "workbench" && workbenchMode === "create" ? (
           <NewConversation
+            spaceId={space?.id}
             pendingMessage={pendingLandingMessage}
             spaceName={space?.name ?? t("common.localSpace")}
             saving={saving}
             conversation={landingConversation}
+            scopeRecovery={landingScopeBlocked && landingScope ? { failed: landingScope.failed, onRetry: retryLandingWorkspace } : undefined}
             collections={collections}
             onSend={sendNewConversationMessage}
             onAgentRefresh={async (id, isCurrent) => {
@@ -1320,6 +1360,7 @@ export function CaseManagementApp({
               }
             }}
             onCollectionsChanged={async id => { if (id) await refreshCollectionDecision(id); }}
+            onWorkspaceScopeChanged={adoptConversationScope}
             onImportCases={importGeneratedCases}
             onOpenLibrary={() => void openLibraryWithFreshCases()}
             onNewConversation={() => {

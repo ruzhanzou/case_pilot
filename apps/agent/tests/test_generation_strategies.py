@@ -162,20 +162,23 @@ def test_object_matching_rejects_invented_source():
 
 @pytest.mark.parametrize("count", [0, 1, 12, 13, 100])
 def test_parallel_object_matching_preserves_order_and_snapshots(count):
-    from threading import Lock
-    from time import sleep
+    from threading import Barrier, Lock
 
     sources = [{"key": str(i), "revision": f"revision-{i}"} for i in range(count)]
     original = deepcopy(sources)
-    lock, active, peak = Lock(), 0, 0
+    lock, active, peak, started = Lock(), 0, 0, 0
+    first_pair = Barrier(2)
 
     def complete(stage, instruction, payload, result_type):
-        nonlocal active, peak
+        nonlocal active, peak, started
         with lock:
             active += 1
             peak = max(peak, active)
+            started += 1
+            join_pair = count > 12 and started <= 2
         batch = payload["sources"]
-        sleep(0.03 if batch[0]["key"] == "0" else 0.001)
+        if join_pair:
+            first_pair.wait(timeout=5)
         with lock:
             active -= 1
         return result_type(

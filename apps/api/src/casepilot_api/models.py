@@ -349,6 +349,10 @@ class PlaylistCaseMembership(TimestampMixin, Base):
         nullable=False,
         index=True,
     )
+    # Null retains legacy live-playlist behavior; agent-created playlists pin revisions.
+    revision_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("test_case_revisions.id", ondelete="RESTRICT")
+    )
     position: Mapped[int] = mapped_column(nullable=False)
 
 

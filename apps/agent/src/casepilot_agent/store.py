@@ -486,6 +486,9 @@ conversations = Table(
     "conversations",
     metadata,
     Column("id", PGUUID(as_uuid=True), primary_key=True),
+    Column("account_id", PGUUID(as_uuid=True)),
+    Column("space_id", PGUUID(as_uuid=True)),
+    Column("collection_id", PGUUID(as_uuid=True)),
     Column("context", JSONB),
     Column("updated_at", DateTime(timezone=True)),
 )
@@ -595,6 +598,30 @@ class JobStore:
         connection: Connection,
         job_id: UUID,
     ) -> dict[str, Any]:
+        # Final brief/candidate/change-set persistence can also write the
+        # workspace. Use the same conversation → job order as API cancellation
+        # and adoption; callers use short persistence transactions, not model calls.
+        binding = connection.execute(
+            select(
+                generation_jobs.c.input_payload["conversation_id"].astext,
+                generation_jobs.c.account_id,
+                generation_jobs.c.space_id,
+            ).where(generation_jobs.c.id == job_id)
+        ).one_or_none()
+        if binding is None:
+            raise ValueError("generation_job_not_found")
+        raw_conversation_id, account_id, space_id = binding
+        if raw_conversation_id:
+            conversation_id = UUID(raw_conversation_id)
+            connection.execute(
+                select(conversations.c.id)
+                .where(
+                    conversations.c.id == conversation_id,
+                    conversations.c.account_id == account_id,
+                    conversations.c.space_id == space_id,
+                )
+                .with_for_update()
+            )
         row = (
             connection.execute(
                 select(generation_jobs).where(generation_jobs.c.id == job_id).with_for_update()
@@ -703,15 +730,28 @@ class JobStore:
         )
         return str(getattr(status, "value", status)) == "cancelled"
 
+    @staticmethod
+    def _workspace_accepts_job(conversation_id: UUID, job: dict[str, Any] | None):
+        condition = conversations.c.id == conversation_id
+        if not job or not job.get("id"):
+            return condition
+        active_job = conversations.c.context["active_job_id"].astext
+        condition &= or_(active_job.is_(None), active_job == str(job["id"]))
+        if "collection_id" in job:
+            condition &= conversations.c.collection_id.is_not_distinct_from(job["collection_id"])
+        return condition
+
     def update_workspace_context(
         self,
         connection: Connection,
         conversation_id: UUID,
+        *,
+        publishing_job: dict[str, Any] | None = None,
         **values: Any,
     ) -> None:
         connection.execute(
             update(conversations)
-            .where(conversations.c.id == conversation_id)
+            .where(self._workspace_accepts_job(conversation_id, publishing_job))
             .values(
                 context=conversations.c.context.op("||")(values),
                 updated_at=datetime.now(UTC),
@@ -1441,6 +1481,11 @@ class JobStore:
             )
             or 0
         )
+        active = connection.scalar(
+            select(conversations.c.id).where(self._workspace_accepts_job(conversation_id, job))
+        )
+        if not active:
+            raise ValueError("workspace_generation_scope_changed")
         connection.execute(
             update(workspace_test_briefs)
             .where(
@@ -1474,6 +1519,7 @@ class JobStore:
         self.update_workspace_context(
             connection,
             conversation_id,
+            publishing_job=job,
             phase="brief_review",
             active_job_id=None,
             confirmed_brief_version=None,
@@ -1555,9 +1601,24 @@ class JobStore:
             return []
         conversation_id = UUID(str(raw_conversation_id))
         planning = job["input_payload"].get("confirmed_plan") or {}
+        # A regeneration can replace earlier generated rows only within its
+        # own collection. Parked batches and no-job imports are not its output.
+        same_generation_scope = (
+            select(generation_jobs.c.id)
+            .where(
+                generation_jobs.c.id == workspace_candidates.c.generation_job_id,
+                generation_jobs.c.collection_id.is_not_distinct_from(job.get("collection_id")),
+            )
+            .correlate(workspace_candidates)
+            .exists()
+        )
         archive_filter = [
             workspace_candidates.c.conversation_id == conversation_id,
             workspace_candidates.c.status == "candidate",
+            same_generation_scope,
+            select(conversations.c.id).where(
+                self._workspace_accepts_job(conversation_id, job)
+            ).exists(),
         ]
         if planning.get("generation_budget", {}).get("preserve_existing"):
             archive_filter.append(workspace_candidates.c.generation_job_id == job["id"])
@@ -1689,6 +1750,7 @@ class JobStore:
         self.update_workspace_context(
             connection,
             conversation_id,
+            publishing_job=job,
             phase="candidate_review",
             active_job_id=None,
             completed_job_id=str(job["id"]),

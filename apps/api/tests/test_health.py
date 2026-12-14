@@ -93,7 +93,7 @@ def test_generation_models_expose_the_configured_catalog(monkeypatch) -> None:
     )
     monkeypatch.setattr(generation.settings, "agent_model", "glm-5.2")
 
-    result = list_generation_models(None)
+    result = list_generation_models(None, None)
 
     assert result["default_model_id"] == "glm-5.2"
     assert [model["id"] for model in result["models"]] == [

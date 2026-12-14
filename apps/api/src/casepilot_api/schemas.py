@@ -801,6 +801,8 @@ class WorkspaceCandidateView(BaseModel):
 
 class WorkspaceStateUpdate(BaseModel):
     draft_text: str | None = Field(default=None, max_length=8000)
+    draft_base_revision: int | None = Field(default=None, ge=0)
+    expected_collection_id: UUID | None = None
     model_id: str | None = Field(
         default=None,
         min_length=1,

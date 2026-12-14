@@ -48,9 +48,12 @@ def test_new_conversation_skips_retry_model(monkeypatch):
 
 
 @pytest.mark.parametrize("phase", ["idle", "maintenance", "candidate_review"])
-def test_ordinary_live_turn_routes_without_generation_strategy(monkeypatch, phase):
+@pytest.mark.parametrize("codex", [False, True])
+def test_ordinary_live_turn_routes_without_generation_strategy(monkeypatch, phase, codex):
     conversation = SimpleNamespace(id=uuid4(), context={"phase": phase})
     monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", codex)
+    monkeypatch.setattr(conversations.settings, "workbench_agent_runtime", "codex_app_server")
     monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
     monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
     monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *args: None)
@@ -60,7 +63,8 @@ def test_ordinary_live_turn_routes_without_generation_strategy(monkeypatch, phas
     class ReachedAttachmentResolution(Exception):
         pass
 
-    def stop_at_attachments(*args):
+    def stop_at_attachments(*args, **kwargs):
+        assert kwargs == {"codex": codex}
         raise ReachedAttachmentResolution
 
     monkeypatch.setattr(conversations, "_resolve_turn_attachments", stop_at_attachments)

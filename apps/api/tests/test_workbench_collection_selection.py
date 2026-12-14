@@ -331,7 +331,8 @@ async def test_switching_collection_keeps_old_preview_but_cannot_approve_it(monk
         assert old["status"] == operation["status"]
         assert old["related_job_id"] == rewrite["action"]["job_id"]
         assert old["related_change_set_id"] == change_id
-        assert (await client.get(f"/api/v1/case-change-sets/{change_id}")).json() == preview
+        historical = (await client.get(f"/api/v1/case-change-sets/{change_id}")).json()
+        assert historical == {**preview, "status": "superseded"}
         current = (await client.get(f"/api/v1/test-cases/{case['id']}")).json()
         assert current["current_revision_id"] == case["current_revision_id"]
         assert (

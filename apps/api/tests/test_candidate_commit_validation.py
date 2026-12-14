@@ -55,9 +55,13 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
     originals = deepcopy([item.snapshot for item in candidates])
     db = Mock()
     db.scalars.side_effect = [candidates, [], []]
+    db.execute.return_value = []
     # No bound operation or remaining candidate for each synthetic source job.
     db.scalar.side_effect = lambda statement: (
-        SimpleNamespace(space_id=conversation.space_id, input_payload={})
+        SimpleNamespace(
+            space_id=conversation.space_id, collection_id=conversation.collection_id,
+            input_payload={},
+        )
         if statement.column_descriptions[0].get("entity") is conversations.GenerationJob
         else None
     )
@@ -103,8 +107,9 @@ def test_edit_legacy_candidate_with_long_excerpt(monkeypatch):
         id=uuid4(), conversation_id=uuid4(), status="candidate", version=1,
     )
     db = Mock()
-    db.scalar.return_value = candidate
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: None)
+    conversation = SimpleNamespace(id=candidate.conversation_id, collection_id=uuid4(), context={})
+    db.scalar.side_effect = [conversation.id, candidate]
+    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
     monkeypatch.setattr(conversations, "_candidate_view", lambda item: item)
     conversations.update_workspace_candidate(
         candidate.id, WorkspaceCandidateUpdate(base_version=1, snapshot=snapshot),

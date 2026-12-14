@@ -33,7 +33,10 @@ TOOLS = {
     "select_collection",
     "create_collection", "rename_collection", "delete_collection", "prepare_reuse",
     "list_attachments", "read_attachment", "search_evidence", "update_selection",
-    "query_uploaded_cases", "preview_uploaded_cases",
+    "query_uploaded_cases", "preview_uploaded_cases", "stage_case_drafts",
+    "load_voice_design_skill", "search_case_assets", "get_case_asset",
+    "search_internal_knowledge", "generate_case_drafts",
+    "query_playlists", "prepare_playlist", "prepare_execute_task",
 }
 ERROR_CODES = {
     "agent_preparation_unresolved", "workbench_plan_step_mismatch",
@@ -48,6 +51,7 @@ ERROR_CODES = {
     "agent_provider_access_denied", "agent_endpoint_or_model_not_found",
     "agent_provider_rate_limited", "agent_provider_unavailable",
     "agent_provider_incomplete_response", "agent_configuration_missing",
+    "codex_app_server_turn_failed",
 }
 
 

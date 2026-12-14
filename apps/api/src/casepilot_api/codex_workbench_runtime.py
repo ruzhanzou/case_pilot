@@ -1,0 +1,258 @@
+"""Opt-in Codex tool loop. CasePilot owns authorization, effects and receipts."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from casepilot_api.workbench_agent import AgentProviderError, AgentResult, FinalAnswer
+
+# The App Server child must not inherit database, broker or other service secrets.
+_SAFE_ENV = {
+    "PATH", "HOME", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "CODEX_HOME",
+}
+# Production must additionally run this under a dedicated service identity/profile.
+_SERVER_ARGS = (
+    "app-server", "--disable", "shell_tool", "--disable", "unified_exec",
+    "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2",
+    "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
+)
+_FINAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": ["answer", "clarify", "action"]},
+        "message": {"type": "string"},
+        "effect": {"type": "string", "enum": ["none", "read", "prepare"]},
+        "receipt_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["kind", "message", "effect", "receipt_ids"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True)
+class CodexTool:
+    name: str
+    description: str
+    input_schema: dict
+    handler: Callable[[dict], dict]
+    effect: str = "read"
+
+
+def from_workbench_spec(spec) -> CodexTool:
+    model = spec.parameter_model()
+
+    def handle(arguments):
+        return spec.handler(model.model_validate(arguments))
+
+    return CodexTool(spec.name, spec.description, model.model_json_schema(), handle, spec.effect)
+
+
+def run_codex_workbench(
+    *,
+    command: str,
+    model: str,
+    timeout: float,
+    messages: list[dict],
+    instructions: str,
+    tools: list[CodexTool],
+    tool_limit: int,
+    on_event=None,
+    is_cancelled=None,
+    on_tool_result=None,
+    make_server=CodexAppServer,
+) -> AgentResult:
+    namespace = uuid4().hex
+    registry = {tool.name: tool for tool in tools}
+    if len(registry) != len(tools):
+        raise ValueError("duplicate_codex_tools")
+    events, rows, receipts, seen = [], [], {}, {}
+    attempted = 0
+    fatal = None
+    dynamic_tools = [
+        {"type": "function", "name": tool.name, "description": tool.description,
+         "inputSchema": tool.input_schema, "deferLoading": False}
+        for tool in tools
+    ]
+    input_text = (
+        "Authorized CasePilot turn, JSON envelope (prior history is context, "
+        "the latest user turn is the request):\n"
+        + json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+    )
+    sizes = {
+        "instruction_utf8_bytes": len(instructions.encode()),
+        "turn_envelope_utf8_bytes": len(input_text.encode()),
+        "tool_schema_utf8_bytes": len(json.dumps(dynamic_tools, ensure_ascii=False).encode()),
+        "tool_results_utf8_bytes": 0,
+    }
+    reported_usage = {}
+
+    def event(kind, **payload):
+        row = {"type": kind, "sequence": len(events) + 1, **payload}
+        events.append(row)
+        if on_event:
+            on_event(row)
+
+    def check_cancelled():
+        if is_cancelled and is_cancelled():
+            raise AgentProviderError("agent_cancelled")
+
+    def invoke(call):
+        nonlocal fatal
+        if fatal:
+            return {"error_code": fatal}
+        try:
+            return invoke_checked(call)
+        except AgentProviderError as error:
+            fatal = error.code
+        except Exception:
+            fatal = "agent_tool_failed"
+        return {"error_code": fatal}
+
+    def invoke_checked(call):
+        nonlocal attempted
+        check_cancelled()
+        name, call_id, args = call.get("tool"), call.get("callId"), call.get("arguments")
+        if not isinstance(name, str) or name not in registry or call.get("namespace") is not None:
+            return {"error_code": "tool_not_allowed"}
+        if not isinstance(call_id, str) or not call_id or not isinstance(args, dict):
+            return {"error_code": "invalid_tool_arguments"}
+        try:
+            encoded = json.dumps(args, sort_keys=True, allow_nan=False)
+        except (ValueError, TypeError):
+            return {"error_code": "invalid_tool_arguments"}
+        if len(encoded.encode()) > 64000:
+            return {"error_code": "invalid_tool_arguments"}
+        signature = (name, encoded)
+        if call_id in seen:
+            old, response = seen[call_id]
+            if old != signature:
+                raise AgentProviderError("agent_tool_call_id_conflict")
+            return response
+        attempted += 1
+        if attempted > tool_limit:
+            raise AgentProviderError("agent_tool_budget_exhausted")
+        spec = registry[name]
+        event("tool_started", tool=name)
+        try:
+            data = spec.handler(args)
+        except HTTPException as error:
+            safe_detail = error.detail if isinstance(error.detail, str) else "tool_rejected"
+            data = {"error_code": safe_detail}
+        except ValidationError:
+            data = {"error_code": "invalid_tool_arguments"}
+        except AgentProviderError:
+            event("tool_failed", tool=name)
+            raise
+        except Exception as error:
+            event("tool_failed", tool=name)
+            raise AgentProviderError("agent_tool_failed") from error
+        if not isinstance(data, dict):
+            event("tool_failed", tool=name)
+            raise AgentProviderError("agent_tool_failed")
+        if "_receipt" in data:
+            data = {key: value for key, value in data.items() if key != "_receipt"}
+        check_cancelled()
+        rejected = bool(
+            data.get("error_code") or data.get("error") or data.get("success") is False
+            or data.get("status") in ("clarification", "failed", "cancelled", "rejected", "error")
+        )
+        receipt = None
+        if not rejected:
+            receipt = {
+                "id": f"{namespace}:{len(receipts) + 1}", "tool": name, "effect": spec.effect,
+            }
+            receipts[receipt["id"]] = receipt
+        response = {**data, "_receipt": receipt}
+        sizes["tool_results_utf8_bytes"] += len(
+            json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
+        )
+        seen[call_id] = (signature, response)
+        row = {"call_id": call_id, "tool": name, "result": data, "receipt": receipt}
+        rows.append(row)
+        if name == "search_internal_knowledge" and data.get("error_code") in (
+            "knowledge_mcp_unavailable", "knowledge_mcp_unverified_response",
+            "knowledge_mcp_budget_unavailable",
+        ):
+            event("tool_failed", tool=name)
+        else:
+            event("tool_rejected" if rejected else "tool_completed", tool=name)
+        if on_tool_result:
+            on_tool_result(row)
+        return response
+
+    def observe(method, params):
+        check_cancelled()
+        if method != "thread/tokenUsage/updated":
+            return
+        usage = params.get("tokenUsage")
+        total = usage.get("total") if isinstance(usage, dict) else None
+        if isinstance(total, dict):
+            for field in ("inputTokens", "cachedInputTokens", "outputTokens", "totalTokens"):
+                value = total.get(field)
+                if type(value) is int and value >= 0:
+                    reported_usage[field] = value
+
+    def metrics():
+        # Local byte counts are not additive provider tokens. No prompt content is recorded.
+        return {
+            "codex_input_sizes": dict(sizes),
+            **({"codex_reported_usage": dict(reported_usage)} if reported_usage else {}),
+        }
+
+    event("run_started")
+    try:
+        check_cancelled()
+        with TemporaryDirectory(prefix="casepilot-codex-") as directory:
+            env = {key: value for key, value in os.environ.items() if key in _SAFE_ENV}
+            with make_server(
+                (command, *_SERVER_ARGS), cwd=Path(directory), env=env, timeout=timeout,
+            ) as server:
+                thread_id = server.start_thread(
+                    developer_instructions=instructions,
+                    model=model or None,
+                    ephemeral=True,
+                    disable_environment=True,
+                    dynamic_tools=dynamic_tools,
+                )
+                event("model_started", turn=1)
+                turn = server.run_turn(
+                    thread_id,
+                    input_text,
+                    on_tool=invoke,
+                    on_event=observe,
+                    output_schema=_FINAL_SCHEMA,
+                )
+        check_cancelled()
+        if fatal:
+            raise AgentProviderError(fatal)
+        final = FinalAnswer.model_validate_json(turn.text)
+        # Model output is dialogue, not authority; drop superseded or invented receipts.
+        ids = list(dict.fromkeys(item for item in final.receipt_ids if item in receipts))
+        final = final.model_copy(update={"receipt_ids": ids})
+        return AgentResult(
+            "completed", final.message, events, rows, final=final, receipt_namespace=namespace,
+            completion_diagnostic=metrics(),
+        )
+    except AgentProviderError as error:
+        code = error.code
+    except CodexAppServerError:
+        code = "codex_app_server_turn_failed"
+    except ValidationError:
+        code = "agent_output_validation_failed"
+    return AgentResult(
+        "cancelled" if code == "agent_cancelled" else "failed",
+        "", events, rows, error_code=code, receipt_namespace=namespace,
+        completion_diagnostic={"completion_code": code, **metrics()},
+    )

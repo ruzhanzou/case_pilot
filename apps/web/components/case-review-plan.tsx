@@ -2,7 +2,7 @@
 
 import type { CaseChangeSetDto, TestCaseDto, WorkspaceCandidateDto, TaskReviewDecisions } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 
 export type CaseReviewFinding = {
   title: string;
@@ -31,6 +31,7 @@ type Props = {
   candidates: WorkspaceCandidateDto[];
   candidateCases: TestCaseDto[];
   onLocate: (caseId: string) => void;
+  onUseAsTarget: (caseId: string) => void;
   onEdit: (testCase: TestCaseDto) => void;
   onPrepareDelete: (caseIds: string[]) => Promise<void>;
   changeSet: CaseChangeSetDto | null;
@@ -43,7 +44,7 @@ type Props = {
 
 const pageSize = 20;
 
-export function CaseReviewPlan({ hidden = false, changedSinceReview = false, report, checkedCount, cases, candidates, candidateCases, onLocate, onEdit, onPrepareDelete, changeSet, busy, intent, onFollowup, decisions, onSaveDecisions }: Props) {
+export function CaseReviewPlan({ hidden = false, changedSinceReview = false, report, checkedCount, cases, candidates, candidateCases, onLocate, onUseAsTarget, onEdit, onPrepareDelete, changeSet, busy, intent, onFollowup, decisions, onSaveDecisions }: Props) {
   const { pick } = useI18n();
   const [selectedFindings, setSelectedFindings] = useState<number[]>(decisions?.selected ?? []);
   const [ignoredFindings, setIgnoredFindings] = useState<number[]>(decisions?.ignored ?? []);
@@ -154,9 +155,17 @@ export function CaseReviewPlan({ hidden = false, changedSinceReview = false, rep
               {finding.case_refs.map((ref) => {
                 const testCase = caseByRef.get(ref);
                 return testCase ? (
-                  <button key={ref} type="button" title={testCase.title} onClick={() => onLocate(testCase.id)}>
-                    {testCase.case_key}
-                  </button>
+                  <Fragment key={ref}>
+                    <button type="button" title={testCase.title} onClick={() => onLocate(testCase.id)}>
+                      {testCase.case_key}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={pick(`Use ${testCase.case_key} in chat`, `在对话中选用 ${testCase.case_key}`)}
+                      disabled={busy}
+                      onClick={() => onUseAsTarget(testCase.id)}
+                    >{pick("Use in chat", "用于对话")}</button>
+                  </Fragment>
                 ) : <span key={ref}>{pick("Case reference unavailable · Review again", "用例引用不可定位，请重新检查")}</span>;
               })}
             </div>

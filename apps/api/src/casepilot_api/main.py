@@ -15,6 +15,7 @@ from casepilot_api.auth import ensure_demo_account
 from casepilot_api.auth import router as auth_router
 from casepilot_api.case_management import router as case_management_router
 from casepilot_api.cases import router as candidate_router
+from casepilot_api.codex_execution_tools import router as codex_execution_router
 from casepilot_api.collection_references import router as collection_references_router
 from casepilot_api.config import get_settings
 from casepilot_api.conversations import router as conversation_router
@@ -53,6 +54,7 @@ app.include_router(case_management_router)
 app.include_router(generation_router)
 app.include_router(knowledge_router)
 app.include_router(collection_references_router)
+app.include_router(codex_execution_router)
 app.include_router(candidate_router)
 app.include_router(conversation_router)
 app.include_router(workbench_events_router)

@@ -441,8 +441,9 @@ def test_candidate_selection_does_not_invalidate_content_revision(monkeypatch, e
         },
     )
     db = Mock()
-    db.scalar.return_value = candidate
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: SimpleNamespace())
+    conversation = SimpleNamespace(id=candidate.conversation_id, collection_id=uuid4(), context={})
+    db.scalar.side_effect = [conversation.id, candidate]
+    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
     monkeypatch.setattr(conversations, "_candidate_view", lambda item: item)
     payload = WorkspaceCandidateUpdate(
         base_version=3,
@@ -472,7 +473,8 @@ def test_candidate_commit_cannot_bypass_pending_ai_review(monkeypatch):
         items=[{"ref": "TC-002", "target_type": "candidate", "status": "ready"}]
     )
     db = Mock()
-    db.scalars.side_effect = [[candidate], [change]]
+    db.scalars.return_value = [candidate]
+    db.execute.return_value = [(change, None)]
     monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
     monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
     with pytest.raises(HTTPException) as error:

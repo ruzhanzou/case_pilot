@@ -38,6 +38,21 @@ test("completed workers awaiting confirmation release messaging", () => {
   assert.equal(workspaceIsRunning(state), false);
 });
 
+test("stale operations remain in history without keeping the active workspace busy", () => {
+  const state = conversation([message("old-job-message", { related_job_id: "job", status: "running" })]);
+  state.operation_history = [{
+    id: "old-operation", sequence: 0, intent: "CASE_MODIFY", status: "running",
+    confidence: 1, target: {}, payload: {}, result: { scope_stale: true },
+    requires_confirmation: true, related_job_id: "job", related_change_set_id: null,
+    error_code: null, created_at: "2026-10-07",
+  }];
+  state.workflow_runs = [{ job_id: "job", message_id: "old-job-message", operation: "CASE_MODIFY",
+    status: "running", current_stage: "running", progress: 10, error_code: null, stages: [], created_at: "", updated_at: "" }];
+  assert.equal(workspaceTasks(state)[0].status, "superseded");
+  assert.equal(workspaceJobNeedsWatch(state, "job"), false);
+  assert.equal(workspaceIsRunning(state), false);
+});
+
 test("operations, including queued siblings, are the stable task identity", () => {
   const state = conversation([
     message("request", { role: "user" }),

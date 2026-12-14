@@ -25,7 +25,12 @@ export function CollectionReferencePanel({ spaceId, collectionId, conversationId
       getWorkspaceReferenceContext(conversationId).catch(() => null),
     ]).then(([references, sources, value]) => {
       if (!active) return;
-      setCatalog(sources); setContext(value);
+      if (references?.collection_id !== collectionId || !Array.isArray(references.sources) || !Array.isArray(sources)) {
+        throw new Error("invalid_collection_reference_snapshot");
+      }
+      const currentContext = value && Array.isArray(value.sources) && Array.isArray(value.selected_cases)
+        && Array.isArray(value.warnings) ? value : null;
+      setCatalog(sources); setContext(currentContext);
       if (!dirty.current) {
         setStored(references); setSelected(references.sources.map(source => source.source_id));
         setError("");

@@ -100,7 +100,7 @@ export function workspaceTasks(conversation: ConversationDto | null): WorkspaceT
       };
       const predecessor = tasks.find((item) => item.groupId && item.groupId === task.groupId && item.operation?.sequence === op.sequence - 1);
       if (op.status === "queued" && predecessor && !["completed", "skipped"].includes(predecessor.status)) task.waitingOn = predecessor.id;
-      if (op.result.superseded_by) task.status = "superseded";
+      if (op.result.scope_stale === true || op.result.superseded_by) task.status = "superseded";
       else if (task.message.metadata.action === "rejected" || (op.status === "cancelled" && (op.related_change_set_id || op.result.discarded))) task.status = "not_applied";
     }
   }
@@ -140,6 +140,7 @@ export function workspaceTasks(conversation: ConversationDto | null): WorkspaceT
   });
   const activeId = String(conversation.context.active_mutation_task_id ?? "");
   for (const task of merged) {
+    if (task.operation?.result.scope_stale === true) continue;
     if (task.id === activeId && task.status === "completed") task.status = "awaiting_confirmation";
     if (task.operation?.result.task_closed && task.versions?.some(round => (round.operation?.result.test_case_ids as string[] | undefined)?.length)) task.status = "completed";
   }
@@ -151,14 +152,19 @@ export function workspaceTasks(conversation: ConversationDto | null): WorkspaceT
 export function workspaceJobNeedsWatch(conversation: ConversationDto | null, jobId: string) {
   if (!conversation || !jobId) return false;
   const run = conversation.workflow_runs.find(item => item.job_id === jobId);
-  const operationRunning = (conversation.operation_history ?? conversation.operation_plan?.operations ?? [])
-    .some(item => item.related_job_id === jobId && item.status === "running");
+  const related = (conversation.operation_history ?? conversation.operation_plan?.operations ?? [])
+    .filter(item => item.related_job_id === jobId);
+  if (related.length && related.every(item => item.result.scope_stale === true)) return false;
+  const operationRunning = related.some(item => item.status === "running" && item.result.scope_stale !== true);
   return operationRunning || !run || !["completed", "failed", "cancelled"].includes(run.status);
 }
 
 export function workspaceIsRunning(conversation: ConversationDto | null) {
-  return Boolean(conversation?.workflow_runs.some((run) => ["queued", "running"].includes(run.status)) ||
-    (conversation?.operation_history ?? conversation?.operation_plan?.operations)?.some((operation) => operation.status === "running"));
+  if (!conversation) return false;
+  const operations = conversation.operation_history ?? conversation.operation_plan?.operations ?? [];
+  const staleJobs = new Set(operations.filter(op => op.result.scope_stale === true).map(op => op.related_job_id));
+  return conversation.workflow_runs.some(run => !staleJobs.has(run.job_id) && ["queued", "running"].includes(run.status)) ||
+    operations.some(op => op.status === "running" && op.result.scope_stale !== true);
 }
 
 export function taskScopeChanged(task: WorkspaceTask | undefined, cases: TestCaseDto[]) {

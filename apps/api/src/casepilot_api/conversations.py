@@ -27,6 +27,7 @@ from casepilot_api.agent_router import (
     select_query_case_ids,
 )
 from casepilot_api.auth import CurrentAccount, require_space_membership
+from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.case_management import (
     case_to_view,
     create_test_case_record,
@@ -832,6 +833,20 @@ def _operation_view(operation: ConversationOperation) -> ConversationOperationVi
     )
 
 
+def _operation_scope_stale(conversation: Conversation, operation: ConversationOperation) -> bool:
+    # Old clients' unbound operations remain compatible. Where a scope was
+    # explicitly captured, use exactly the same predicate as approval.
+    from casepilot_api.workbench_selection import assert_selection_binding
+
+    try:
+        assert_selection_binding(conversation, operation)
+    except HTTPException as error:
+        if error.detail in {"workbench_selection_changed", "workbench_destination_changed"}:
+            return True
+        raise
+    return False
+
+
 def _operation_plan_view(
     operations: list[ConversationOperation],
 ) -> ConversationOperationPlanView | None:
@@ -1022,6 +1037,7 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
             select(WorkspaceCandidate)
             .where(
                 WorkspaceCandidate.conversation_id == conversation.id,
+                active_candidate_scope(conversation.collection_id),
                 WorkspaceCandidate.status == "candidate",
             )
             .order_by(WorkspaceCandidate.position, WorkspaceCandidate.created_at)
@@ -1039,6 +1055,16 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         )
     )
     operation_history = list(operations)
+    stale_operation_ids = {
+        item.id for item in operation_history
+        if item.status not in {"completed", "failed", "cancelled", "skipped"}
+        and _operation_scope_stale(conversation, item)
+    }
+    # Keep whole turns in history rather than shortening a queue and letting
+    # a follower bypass a stale predecessor.
+    stale_turns = {
+        item.message_id for item in operation_history if item.id in stale_operation_ids
+    }
     if operations:
         active_operation = next(
             (
@@ -1048,7 +1074,7 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
                     key=lambda item: (item.status == "running", item.created_at, item.sequence),
                     reverse=True,
                 )
-                if item.status == "running"
+                if item.status == "running" and item.message_id not in stale_turns
             ),
             None,
         )
@@ -1057,7 +1083,11 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
             if active_operation is not None
             else operations[-1].message_id
         )
-        operations = [item for item in operations if item.message_id == latest_operation_message_id]
+        operations = [
+            item for item in operations
+            if item.message_id == latest_operation_message_id
+            and item.message_id not in stale_turns
+        ]
     message_by_job_id = {
         message.related_job_id: message
         for message in messages
@@ -1166,6 +1196,10 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         for key, value in dict(conversation.context).items()
         if key != "_workbench_collection_delete_impact"
     }
+    if "codex_execution_proposal" in projected_context:
+        from casepilot_api.codex_execution_tools import project_execution_proposal
+
+        projected_context["codex_execution_proposal"] = project_execution_proposal(db, conversation)
     if isinstance(projected_context.get("workbench_agent"), dict):
         projected_context["workbench_agent"] = project_durable_state(
             db,
@@ -1204,7 +1238,13 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         candidates=[_candidate_view(candidate) for candidate in candidates],
         workflow_runs=workflow_runs,
         operation_plan=_operation_plan_view(operations),
-        operation_history=[_operation_view(item) for item in operation_history],
+        operation_history=[
+            view.model_copy(update={"result": {**view.result, "scope_stale": True}})
+            if item.message_id in stale_turns
+            and item.status not in {"completed", "failed", "cancelled", "skipped"} else view
+            for item in operation_history
+            for view in [_operation_view(item)]
+        ],
         candidate_history=[_candidate_view(item) for item in candidate_history],
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
@@ -1281,6 +1321,7 @@ def recover_terminal_workspace_job(db: Session, conversation: Conversation) -> N
             select(WorkspaceCandidate.id)
             .where(
                 WorkspaceCandidate.conversation_id == conversation.id,
+                active_candidate_scope(conversation.collection_id),
                 WorkspaceCandidate.status == "candidate",
             )
             .limit(1)
@@ -1362,21 +1403,19 @@ def _new_assistant_message(
 def _agent_conversation_memory(
     db: Session,
     conversation_id: UUID,
+    *,
+    limit: int = AGENT_MEMORY_MESSAGE_LIMIT,
+    exclude_message_id: UUID | None = None,
 ) -> list[dict[str, str]]:
-    messages = list(
-        db.scalars(
-            select(ConversationMessage)
-            .where(
-                ConversationMessage.conversation_id == conversation_id,
-                func.length(func.trim(ConversationMessage.content)) > 0,
-            )
-            .order_by(
-                ConversationMessage.created_at.desc(),
-                ConversationMessage.id.desc(),
-            )
-            .limit(AGENT_MEMORY_MESSAGE_LIMIT)
-        )
-    )[:AGENT_MEMORY_MESSAGE_LIMIT]
+    query = select(ConversationMessage).where(
+        ConversationMessage.conversation_id == conversation_id,
+        func.length(func.trim(ConversationMessage.content)) > 0,
+    )
+    if exclude_message_id is not None:
+        query = query.where(ConversationMessage.id != exclude_message_id)
+    messages = list(db.scalars(query.order_by(
+        ConversationMessage.created_at.desc(), ConversationMessage.id.desc(),
+    ).limit(limit)))[:limit]
     memory: list[dict[str, str]] = []
     for message in reversed(messages):
         content = message.content.strip()
@@ -1652,6 +1691,7 @@ def _load_canonical_scope(db, conversation, payload):
             .where(
                 WorkspaceCandidate.conversation_id == conversation.id,
                 WorkspaceCandidate.ref.in_(versions),
+                active_candidate_scope(conversation.collection_id),
                 WorkspaceCandidate.status == "candidate",
             )
             .order_by(WorkspaceCandidate.ref)
@@ -1859,6 +1899,35 @@ def _link_rewrite_round(db, conversation, operation, payload, original_instructi
     return payload
 
 
+def _discard_generation_drafts(db, conversation, context, job_ids):
+    """Discard only drafts explicitly owned by these generation jobs."""
+    discarded_refs = set(db.scalars(
+        update(WorkspaceCandidate)
+        .where(
+            WorkspaceCandidate.conversation_id == conversation.id,
+            WorkspaceCandidate.generation_job_id.in_(job_ids),
+            WorkspaceCandidate.status == "candidate",
+        )
+        .values(status="excluded")
+        .returning(WorkspaceCandidate.ref)
+    ))
+    selection = context.get("workbench_selection")
+    if discarded_refs and selection:
+        from casepilot_api.workbench_selection import remove_discarded_candidate_selection
+
+        context = remove_discarded_candidate_selection(conversation, context, discarded_refs)
+    if context.get("phase") == "candidate_review":
+        pending = db.scalar(
+            select(WorkspaceCandidate.id).where(
+                WorkspaceCandidate.conversation_id == conversation.id,
+                active_candidate_scope(conversation.collection_id),
+                WorkspaceCandidate.status == "candidate",
+            ).limit(1)
+        )
+        context["phase"] = "candidate_review" if pending else "maintenance"
+    return context
+
+
 def _finish_mutation_task(db, operation, *, discard=False):
     payload = getattr(operation, "payload", None)
     if not isinstance(payload, dict) or not payload.get("task_id"):
@@ -1899,15 +1968,18 @@ def _finish_mutation_task(db, operation, *, discard=False):
             .values(status="cancelled", completed_at=datetime.now(UTC))
         )
     if discard and payload.get("task_intent") == "CASE_GENERATE":
-        db.execute(
-            update(WorkspaceCandidate)
-            .where(
-                WorkspaceCandidate.conversation_id == conversation.id,
-                WorkspaceCandidate.status == "candidate",
-            )
-            .values(status="excluded")
+        jobs = select(ConversationOperation.related_job_id).where(
+            ConversationOperation.conversation_id == conversation.id,
+            ConversationOperation.payload["task_id"].astext == payload["task_id"],
+            ConversationOperation.intent == "CASE_GENERATE",
+            ConversationOperation.related_job_id.is_not(None),
         )
-        context.update(phase="maintenance", active_operation_id=None, active_job_id=None)
+        context = _discard_generation_drafts(db, conversation, context, jobs)
+        active_id = context.get("active_operation_id")
+        if active_id:
+            active_operation = db.get(ConversationOperation, UUID(str(active_id)))
+            if active_operation and active_operation.payload.get("task_id") == payload["task_id"]:
+                context.update(active_operation_id=None, active_job_id=None)
     conversation.context = context
 
 
@@ -1950,6 +2022,7 @@ def _resolve_model_scope(db, conversation, payload, intent, *, canonical_only=Fa
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2341,6 +2414,7 @@ def _resolve_action_scope(
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2381,6 +2455,7 @@ def _resolve_action_scope(
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2707,6 +2782,7 @@ def _start_action(
                 select(WorkspaceCandidate.id)
                 .where(
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
                 .limit(1)
@@ -3730,6 +3806,7 @@ def _start_action(
                 db.scalars(
                     select(WorkspaceCandidate).where(
                         WorkspaceCandidate.conversation_id == conversation.id,
+                        active_candidate_scope(conversation.collection_id),
                         WorkspaceCandidate.status == "candidate",
                     )
                 )
@@ -4014,6 +4091,15 @@ def create_conversation(
     if space_id is None:
         raise HTTPException(status_code=422, detail="conversation_space_required")
     require_space_membership(db, account.id, space_id)
+    has_formal_cases = collection is not None and db.scalar(
+        select(CollectionCaseMembership.test_case_id)
+        .join(TestCase, TestCase.id == CollectionCaseMembership.test_case_id)
+        .where(
+            CollectionCaseMembership.collection_id == collection.id,
+            TestCase.deleted_at.is_(None),
+        )
+        .limit(1)
+    ) is not None
     conversation = Conversation(
         space_id=space_id,
         collection_id=collection.id if collection else None,
@@ -4024,9 +4110,9 @@ def create_conversation(
             "knowledge_source_ids": [str(item) for item in payload.knowledge_source_ids],
             "document_ids": [str(item) for item in payload.document_ids],
             "use_space_knowledge": payload.use_space_knowledge,
-            "phase": "idle",
+            "phase": "maintenance" if has_formal_cases else "idle",
             "draft_text": "",
-            "active_view": "plan",
+            "active_view": "list" if has_formal_cases else "plan",
             "search_query": "",
             "filters": {},
             "chat_width": 360,
@@ -4078,13 +4164,15 @@ def get_or_create_workspace(
     db.commit()
     recover_terminal_workspace_job(db, existing)
     db.refresh(existing, with_for_update=True)
+    if existing.collection_id != collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
     normalized_context = collection_workspace_context(dict(existing.context))
     if normalized_context != dict(existing.context):
         existing.context = normalized_context
         existing.updated_at = datetime.now(UTC)
         db.commit()
         db.refresh(existing)
-    return _conversation_view(db, existing)
+    return _stable_conversation_view(db, existing, expected_collection_id=collection_id)
 
 
 @router.patch(
@@ -4181,7 +4269,12 @@ def update_workbench_selection(
         update = SelectionUpdate.model_validate(payload)
     except ValidationError as error:
         raise HTTPException(422, "invalid_workbench_selection") from error
+    previous_destination = conversation.collection_id
     update_selection(db, account, conversation, update)
+    if conversation.collection_id != previous_destination:
+        from casepilot_api.workbench_continuation import invalidate_runs
+
+        invalidate_runs(db, conversation.id, reason="workbench_destination_changed")
     db.commit()
     return _conversation_view(db, conversation)
 
@@ -4266,7 +4359,31 @@ def get_latest_conversation(
     if conversation is None:
         raise HTTPException(status_code=404, detail="conversation_not_found")
     recover_terminal_workspace_job(db, conversation)
-    return _conversation_view(db, conversation)
+    return _stable_conversation_view(db, conversation, expected_collection_id=collection_id)
+
+
+def _stable_conversation_view(
+    db: Session, conversation: Conversation, *, expected_collection_id: UUID | None = None,
+) -> ConversationView:
+    # This projection reads several tables under READ COMMITTED. Retry if a
+    # concurrent turn changed the workspace while we were assembling it.
+    for _ in range(3):
+        if expected_collection_id and conversation.collection_id != expected_collection_id:
+            raise HTTPException(409, "workbench_destination_changed")
+        observed = (conversation.updated_at, conversation.collection_id)
+        view = _conversation_view(db, conversation)
+        current = db.execute(
+            select(Conversation.updated_at, Conversation.collection_id)
+            .where(Conversation.id == conversation.id)
+        ).one_or_none()
+        if current is None:
+            raise HTTPException(404, "conversation_not_found")
+        if tuple(current) == observed:
+            return view
+        # Also discard any mapped child rows retained by this session.
+        db.expire_all()
+        db.refresh(conversation)
+    raise HTTPException(409, "workbench_snapshot_changed")
 
 
 def _encode_history_cursor(conversation: Conversation) -> str:
@@ -4401,10 +4518,7 @@ def get_conversation(
 ) -> ConversationView:
     conversation = _ensure_conversation(db, account.id, conversation_id)
     recover_terminal_workspace_job(db, conversation)
-    return _conversation_view(
-        db,
-        conversation,
-    )
+    return _stable_conversation_view(db, conversation)
 
 
 @router.patch(
@@ -4418,24 +4532,49 @@ def update_workspace_state(
     db: DbSession,
 ) -> ConversationView:
     conversation = _ensure_conversation(db, account.id, conversation_id)
-    updates = payload.model_dump(exclude_none=True)
+    updates = payload.model_dump(exclude_none=True, exclude={"expected_collection_id"})
+    base_draft = updates.pop("draft_base_revision", None)
+    if base_draft is not None and "draft_text" not in updates:
+        raise HTTPException(422, "workspace_draft_text_required")
     model_id = updates.get("model_id")
     if model_id and not settings.is_agent_model_allowed(model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     # UI autosaves may have loaded an older snapshot while a model request held
     # the conversation lock. Merge in SQL so they cannot rewind task pointers.
-    db.execute(
-        update(Conversation)
-        .where(Conversation.id == conversation.id)
+    write = update(Conversation).where(Conversation.id == conversation.id)
+    bound_to_scope = "expected_collection_id" in payload.model_fields_set
+    if bound_to_scope:
+        write = write.where(
+            Conversation.collection_id.is_not_distinct_from(payload.expected_collection_id)
+        )
+    context = Conversation.context.op("||")(updates)
+    if "draft_text" in updates:
+        revision = func.coalesce(Conversation.context["draft_revision"].as_integer(), 0)
+        if base_draft is not None:
+            write = write.where(revision == base_draft)
+        context = context.op("||")(func.jsonb_build_object(text("'draft_revision'"), revision + 1))
+    changed = db.execute(
+        write
         .values(
-            context=Conversation.context.op("||")(updates),
-            updated_at=datetime.now(UTC),
+            context=context,
+            # SQL may wait behind a concurrent turn. Advance against the row
+            # actually being updated, rather than a pre-lock application time.
+            updated_at=func.greatest(
+                func.clock_timestamp(),
+                Conversation.updated_at + text("interval '1 microsecond'"),
+            ),
         )
         .execution_options(synchronize_session=False)
-    )
+        .returning(Conversation.id)
+    ).scalar_one_or_none()
+    if changed is None:
+        db.rollback()
+        if bound_to_scope and conversation.collection_id != payload.expected_collection_id:
+            raise HTTPException(409, "workbench_destination_changed")
+        raise HTTPException(409, "workspace_draft_changed")
     db.commit()
     db.refresh(conversation)
-    return _conversation_view(db, conversation)
+    return _stable_conversation_view(db, conversation)
 
 
 @router.post(
@@ -4974,6 +5113,7 @@ def confirm_test_brief(
         db.scalars(
             select(WorkspaceCandidate).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
+                active_candidate_scope(conversation.collection_id),
                 WorkspaceCandidate.status == "candidate",
             )
         )
@@ -5124,12 +5264,21 @@ def update_workspace_candidate(
     account: CurrentAccount,
     db: DbSession,
 ) -> WorkspaceCandidateView:
+    conversation_id = db.scalar(
+        select(WorkspaceCandidate.conversation_id).where(WorkspaceCandidate.id == candidate_id)
+    )
+    if conversation_id is None:
+        raise HTTPException(status_code=404, detail="workspace_candidate_not_found")
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conversation, with_for_update=True)
     candidate = db.scalar(
-        select(WorkspaceCandidate).where(WorkspaceCandidate.id == candidate_id).with_for_update()
+        select(WorkspaceCandidate).where(
+            WorkspaceCandidate.id == candidate_id,
+            active_candidate_scope(conversation.collection_id),
+        ).with_for_update().execution_options(populate_existing=True)
     )
     if candidate is None:
-        raise HTTPException(status_code=404, detail="workspace_candidate_not_found")
-    _ensure_conversation(db, account.id, candidate.conversation_id)
+        raise HTTPException(status_code=409, detail="candidate_source_job_changed")
     if candidate.status != "candidate":
         raise HTTPException(status_code=409, detail="workspace_candidate_not_editable")
     if candidate.version != payload.base_version:
@@ -5168,9 +5317,13 @@ def update_workspace_candidate(
             "source_refs": normalized["source_refs"],
         }
         candidate.version += 1
+        from casepilot_api.workbench_selection import refresh_selection_after_candidate_edit
+
+        refresh_selection_after_candidate_edit(conversation, candidate)
     if payload.included is not None:
         candidate.included = payload.included
     candidate.updated_at = datetime.now(UTC)
+    conversation.updated_at = candidate.updated_at
     db.commit()
     db.refresh(candidate)
     return _candidate_view(candidate)
@@ -5199,6 +5352,8 @@ def commit_workspace_candidates(
     )
     if payload.candidate_ids:
         query = query.where(WorkspaceCandidate.id.in_(payload.candidate_ids))
+    else:
+        query = query.where(active_candidate_scope(conversation.collection_id))
     candidates = list(
         db.scalars(
             query.order_by(WorkspaceCandidate.position, WorkspaceCandidate.id).with_for_update()
@@ -5227,12 +5382,37 @@ def commit_workspace_candidates(
         if job is None or job.space_id != conversation.space_id:
             raise HTTPException(409, "candidate_source_job_changed")
         original = dict(job.input_payload)
+        if job.collection_id is not None and job.collection_id != conversation.collection_id:
+            raise HTTPException(409, "candidate_source_job_changed")
+        if original.get("runtime") == "codex_app_server" and (
+            job.collection_id != conversation.collection_id
+            or original.get("conversation_id") != str(conversation.id)
+        ):
+            raise HTTPException(409, "candidate_source_job_changed")
         if original.get("reference_binding"):
             if job.account_id != account.id or original.get("conversation_id") != str(
                 conversation.id
             ):
                 raise HTTPException(409, "candidate_source_job_changed")
             assert_reference_binding(db, account, conversation, original["reference_binding"])
+        if "codex_evidence_spans" in original:
+            if (original.get("runtime") != "codex_app_server"
+                    or not original.get("reference_binding")):
+                raise HTTPException(409, "candidate_source_job_changed")
+            from casepilot_api.codex_evidence import assert_codex_evidence_spans
+
+            assert_codex_evidence_spans(
+                db, conversation.space_id, original["codex_evidence_spans"], lock=True,
+            )
+        if original.get("codex_image_evidence"):
+            if (original.get("runtime") != "codex_app_server"
+                    or not original.get("reference_binding")):
+                raise HTTPException(409, "candidate_source_job_changed")
+            from casepilot_api.codex_image_evidence import assert_image_evidence
+
+            assert_image_evidence(
+                db, conversation.space_id, settings, original["codex_image_evidence"],
+            )
         operation_id = original.get("conversation_operation_id")
         if operation_id:
             operation = db.get(ConversationOperation, UUID(str(operation_id)))
@@ -5250,8 +5430,13 @@ def commit_workspace_candidates(
 
     review_states = generation_reviews(db, conversation, candidates)
     selected_refs = {candidate.ref for candidate in candidates}
-    pending_changes = db.scalars(
-        select(CaseChangeSet).where(
+    pending_changes = db.execute(
+        select(CaseChangeSet, ConversationOperation)
+        .outerjoin(
+            ConversationOperation,
+            ConversationOperation.related_change_set_id == CaseChangeSet.id,
+        )
+        .where(
             CaseChangeSet.conversation_id == conversation.id,
             CaseChangeSet.status == "ready",
         )
@@ -5260,7 +5445,8 @@ def commit_workspace_candidates(
         item.get("target_type") == "candidate"
         and item.get("ref") in selected_refs
         and item.get("status") not in {"applied", "rejected"}
-        for change in pending_changes
+        for change, operation in pending_changes
+        if operation is None or not _operation_scope_stale(conversation, operation)
         for item in change.items
     ):
         raise HTTPException(status_code=409, detail="candidate_changes_need_review")
@@ -5328,12 +5514,14 @@ def commit_workspace_candidates(
         db.scalars(
             select(WorkspaceCandidate).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
-                WorkspaceCandidate.status == "candidate",
+                WorkspaceCandidate.status.in_(["candidate", "generating"]),
+                active_candidate_scope(conversation.collection_id),
             )
         )
     )
     generation_job_ids = {item.generation_job_id for item in candidates}
-    source_generation = db.scalar(
+    pending_job_ids = {item.generation_job_id for item in remaining}
+    generation_operations = list(db.scalars(
         select(ConversationOperation)
         .where(
             ConversationOperation.conversation_id == conversation.id,
@@ -5341,62 +5529,68 @@ def commit_workspace_candidates(
             ConversationOperation.related_job_id.in_(generation_job_ids),
         )
         .order_by(ConversationOperation.created_at.desc())
-    )
-    active_operation_id = str(source_generation.id) if source_generation else None
+    ))
+    source_generation = next(iter(generation_operations), None)
+    current_source = next((
+        operation for operation in generation_operations
+        if _workbench_operation_binding_matches(conversation, operation)
+    ), None)
     conversation.context = {
         **dict(conversation.context),
-        "phase": "candidate_review" if remaining else "maintenance",
+        "phase": "candidate_review" if any(item.status == "candidate" for item in remaining)
+        else "maintenance",
         "active_job_id": None,
         "active_operation_id": None,
     }
-    if active_operation_id:
-        operation = db.get(ConversationOperation, UUID(str(active_operation_id)))
-        if operation is not None:
-            operation.status = "awaiting_confirmation" if remaining else "completed"
-            operation.result = {
-                **dict(operation.result),
-                "candidate_ids": [str(item.id) for item in candidates],
-                "test_case_ids": [
-                    *dict(operation.result).get("test_case_ids", []),
-                    *[str(item.id) for item in created],
-                ],
-            }
-            operation.completed_at = None if remaining else datetime.now(UTC)
-            if not remaining:
-                active = _open_mutation_operation(db, conversation)
-                _finish_mutation_task(db, active or operation)
-    if dict(conversation.context).get("workbench_selection") and source_generation is not None:
+    for operation in generation_operations:
+        pending = operation.related_job_id in pending_job_ids
+        job_pairs = [
+            (item, case) for item, case in zip(candidates, created, strict=True)
+            if item.generation_job_id == operation.related_job_id
+        ]
+        operation.status = "awaiting_confirmation" if pending else "completed"
+        operation.result = {
+            **dict(operation.result),
+            "candidate_ids": list(dict.fromkeys([
+                *dict(operation.result).get("candidate_ids", []),
+                *[str(item.id) for item, _ in job_pairs],
+            ])),
+            "test_case_ids": [
+                *dict(operation.result).get("test_case_ids", []),
+                *[str(case.id) for _, case in job_pairs],
+            ],
+        }
+        operation.completed_at = None if pending else datetime.now(UTC)
+        if not _workbench_operation_binding_matches(conversation, operation):
+            # A user can adopt a parked batch after returning to its collection.
+            # That does not reauthorize later actions from its earlier turn.
+            db.execute(
+                update(ConversationOperation).where(
+                    ConversationOperation.message_id == operation.message_id,
+                    ConversationOperation.sequence > operation.sequence,
+                    ConversationOperation.status == "queued",
+                ).values(status="cancelled", completed_at=datetime.now(UTC))
+            )
+        elif not pending and not remaining:
+            _finish_mutation_task(db, operation)
+    if dict(conversation.context).get("workbench_selection") and current_source is not None:
         from casepilot_api.workbench_selection import refresh_selection_after_apply
 
         refresh_selection_after_apply(
             db,
             account,
             conversation,
-            source_generation,
+            current_source,
             [],
             removed_refs=[f"candidate:{item.ref}" for item in candidates],
         )
     elif dict(conversation.context).get("workbench_selection"):
-        # Uploaded private drafts have no generation job ancestry. Adoption still
-        # removes their stale candidate identities from canonical selection.
-        from casepilot_api.workbench_selection import SelectionUpdate, update_selection
+        from casepilot_api.workbench_selection import remove_discarded_candidate_selection
 
-        state = dict(conversation.context)["workbench_selection"]
-        removed = {f"candidate:{item.ref}" for item in candidates}
-        update_selection(
-            db,
-            account,
-            conversation,
-            SelectionUpdate(
-                base_version=state["version"],
-                action="replace",
-                sources=[
-                    {"ref": item["ref"], "version": item["version"]}
-                    for item in state["items"]
-                    if item["ref"] not in removed
-                ],
-            ),
-            changed_by="agent",
+        # A fresh adoption is authorized by the current exact candidates and
+        # job evidence; clear their live pins without touching an old plan.
+        conversation.context = remove_discarded_candidate_selection(
+            conversation, dict(conversation.context), {item.ref for item in candidates},
         )
     from casepilot_api.workbench_continuation import record_approval
 
@@ -5460,7 +5654,7 @@ def commit_workspace_candidates(
                     job_id: {"status": review.status, "independent_quality_verified": False}
                     for job_id, review in review_states.items()
                 },
-                "operation_id": str(active_operation_id) if active_operation_id else None,
+                "operation_id": str(source_generation.id) if source_generation else None,
             },
         )
     )
@@ -5498,6 +5692,7 @@ def _expand_conversation_targets(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.id == selected_uuid,
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -5529,6 +5724,7 @@ def _expand_conversation_targets(
                     select(WorkspaceCandidate).where(
                         WorkspaceCandidate.conversation_id == conversation.id,
                         WorkspaceCandidate.ref == candidate_ref,
+                        active_candidate_scope(conversation.collection_id),
                         WorkspaceCandidate.status == "candidate",
                     )
                 )
@@ -5560,6 +5756,7 @@ def _expand_conversation_targets(
                     db.scalars(
                         select(WorkspaceCandidate).where(
                             WorkspaceCandidate.conversation_id == conversation.id,
+                            active_candidate_scope(conversation.collection_id),
                             WorkspaceCandidate.status == "candidate",
                         )
                     )
@@ -5588,6 +5785,7 @@ def _expand_conversation_targets(
                         select(WorkspaceCandidate).where(
                             WorkspaceCandidate.conversation_id == conversation.id,
                             WorkspaceCandidate.ref == ref,
+                            active_candidate_scope(conversation.collection_id),
                             WorkspaceCandidate.status == "candidate",
                         )
                     )
@@ -5605,6 +5803,7 @@ def _expand_conversation_targets(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.id.in_(result_ids),
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             ):
@@ -5625,6 +5824,7 @@ def _expand_conversation_targets(
             for candidate in db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
+                    active_candidate_scope(conversation.collection_id),
                     WorkspaceCandidate.status == "candidate",
                 )
             ):
@@ -5703,8 +5903,10 @@ def _expand_conversation_targets(
     )
 
 
-def _resolve_turn_attachments(db, conversation, payload, *, resuming=False):
-    """Only ready historical files are inherited; explicit unavailable files fail early."""
+def _resolve_turn_attachments(
+    db, conversation, payload, *, resuming=False, codex=False, for_model=True,
+):
+    """Resolve authorized ready files; only actual inference needs the image-model gate."""
     stored_context = dict(conversation.context)
     if resuming:
         # Removal also applies to a paused task's saved request, without editing history.
@@ -5750,13 +5952,14 @@ def _resolve_turn_attachments(db, conversation, payload, *, resuming=False):
     image_documents = [
         doc for doc in documents if getattr(doc, "mime_type", "").startswith("image/")
     ]
-    if image_documents:
+    if image_documents and for_model:
         image_models = {v.strip() for v in settings.image_models.split(",") if v.strip()}
-        if (
-            settings.ai_mode == "mock"
-            or settings.agent_provider == "mock"
-            or settings.resolve_agent_model(payload.model_id) not in image_models
-        ):
+        supported = settings.codex_image_enabled if codex else (
+            settings.ai_mode != "mock"
+            and settings.agent_provider != "mock"
+            and settings.resolve_agent_model(payload.model_id) in image_models
+        )
+        if not supported:
             raise HTTPException(
                 status_code=422,
                 detail="当前模型不支持图片，请切换支持图片的模型或移除图片附件后发送。",
@@ -5817,6 +6020,7 @@ def detach_conversation_attachment(
     conversation_id: UUID, document_id: UUID, account: CurrentAccount, db: DbSession
 ):
     conversation = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conversation, with_for_update=True)
     _require_idle_conversation(db, conversation)
     context = dict(conversation.context)
     if str(document_id) not in {str(v) for v in context.get("document_ids", [])}:
@@ -6296,12 +6500,16 @@ def _send_message(
     # A strategy label is not authorization to cancel an active task.
     # Preserve the deterministic demo flow only for the mock provider.
     phase = str(dict(conversation.context).get("phase", "idle"))
+    codex_freeform = (
+        settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
+        and not _workbench_dispatch and not payload.intent_override
+    )
     # Live generation selects its strategy in _start_action. Only brief review
     # needs it before routing to recognize confirmation; ordinary queries and
     # rewrites must not pay for an unrelated model round trip.
     generation_choice = (
         interpret_generation_choice(payload.content, settings)
-        if not _workbench_dispatch
+        if not _workbench_dispatch and not codex_freeform
         and (settings.agent_provider == "mock" or phase == "brief_review")
         else None
     )
@@ -6326,7 +6534,7 @@ def _send_message(
     _require_idle_conversation(db, conversation)
     retry_turn = (
         None
-        if _workbench_dispatch
+        if _workbench_dispatch or codex_freeform
         else _retry_generation_from_text(db, account, conversation, payload)
     )
     if retry_turn is not None:
@@ -6348,7 +6556,8 @@ def _send_message(
             else {}
         )
     payload = payload.model_copy(update=strategy_update)
-    payload = _resolve_turn_attachments(db, conversation, payload)
+    attachment_request = payload if codex_freeform else None
+    payload = _resolve_turn_attachments(db, conversation, payload, codex=codex_freeform)
     if not settings.is_agent_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     conversation.context = {
@@ -6356,7 +6565,7 @@ def _send_message(
         "model_id": payload.model_id,
     }
     phase = str(dict(conversation.context).get("phase", "idle"))
-    if not _workbench_dispatch and phase == "brief_review":
+    if not _workbench_dispatch and not codex_freeform and phase == "brief_review":
         pending_brief = db.scalar(
             select(WorkspaceTestBrief)
             .where(WorkspaceTestBrief.conversation_id == conversation.id)
@@ -6401,7 +6610,8 @@ def _send_message(
         if settings.agent_provider == "mock"
         else bool(generation_choice and generation_choice.confirms_brief)
     )
-    if not _workbench_dispatch and phase == "brief_review" and confirms_brief:
+    if (not _workbench_dispatch and not codex_freeform
+            and phase == "brief_review" and confirms_brief):
         latest_brief = db.scalar(
             select(WorkspaceTestBrief)
             .where(WorkspaceTestBrief.conversation_id == conversation.id)
@@ -6424,6 +6634,10 @@ def _send_message(
     if settings.workbench_agent_enabled and not _workbench_dispatch and not payload.intent_override:
         from casepilot_api.workbench_tools import run_workbench_turn
 
+        if attachment_request is not None:
+            return run_workbench_turn(
+                db, account, conversation, payload, settings, attachment_request=attachment_request,
+            )
         return run_workbench_turn(db, account, conversation, payload, settings)
     has_targets = bool(
         payload.target_case_ids or payload.target_candidate_snapshots or payload.targets
@@ -7086,14 +7300,28 @@ def cancel_conversation_operation(
     account: CurrentAccount,
     db: DbSession,
 ) -> ConversationOperationView:
+    conversation_id = db.scalar(
+        select(ConversationOperation.conversation_id).where(
+            ConversationOperation.id == operation_id
+        )
+    )
+    if conversation_id is None:
+        raise HTTPException(status_code=404, detail="conversation_operation_not_found")
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    # Match candidate adoption and change-set apply: lock the owner row first.
+    # The operation is read authoritatively only after taking that lock.
+    db.refresh(conversation, with_for_update=True)
     operation = db.scalar(
         select(ConversationOperation)
-        .where(ConversationOperation.id == operation_id)
+        .where(
+            ConversationOperation.id == operation_id,
+            ConversationOperation.conversation_id == conversation.id,
+        )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if operation is None:
         raise HTTPException(status_code=404, detail="conversation_operation_not_found")
-    conversation = _ensure_conversation(db, account.id, operation.conversation_id)
     is_open_task = str(dict(conversation.context).get("active_mutation_task_id")) == str(
         dict(operation.payload).get("task_id", operation.id)
     )
@@ -7116,15 +7344,10 @@ def cancel_conversation_operation(
             db.refresh(operation)
             return _operation_view(operation)
     if operation.intent == "CASE_GENERATE" and operation.status == "awaiting_confirmation":
-        db.execute(
-            update(WorkspaceCandidate)
-            .where(
-                WorkspaceCandidate.conversation_id == operation.conversation_id,
-                WorkspaceCandidate.generation_job_id == operation.related_job_id,
-                WorkspaceCandidate.status == "candidate",
+        if operation.related_job_id:
+            conversation.context = _discard_generation_drafts(
+                db, conversation, dict(conversation.context), [operation.related_job_id],
             )
-            .values(status="excluded")
-        )
         db.execute(
             update(WorkspaceTestBrief)
             .where(
@@ -7142,7 +7365,6 @@ def cancel_conversation_operation(
                 **dict(conversation.context),
                 "active_operation_id": None,
                 "active_job_id": None,
-                "phase": "maintenance",
             }
         db.add(
             _new_assistant_message(
@@ -8204,7 +8426,19 @@ def get_change_set(
     account: CurrentAccount,
     db: DbSession,
 ) -> CaseChangeSetView:
-    return _change_set_view(_ensure_change_set(db, account.id, change_set_id))
+    change_set = _ensure_change_set(db, account.id, change_set_id)
+    view = _change_set_view(change_set)
+    if view.status in {"generating", "ready", "no_changes"}:
+        operation = db.scalar(
+            select(ConversationOperation).where(
+                ConversationOperation.related_change_set_id == change_set.id
+            )
+        )
+        if operation is not None:
+            conversation = _ensure_conversation(db, account.id, change_set.conversation_id)
+            if _operation_scope_stale(conversation, operation):
+                return view.model_copy(update={"status": "superseded"})
+    return view
 
 
 def _mark_change_set_conflict(db: DbSession, change_set: CaseChangeSet) -> None:
@@ -8253,6 +8487,9 @@ def apply_change_set(
         )
     )
     if bound_operation is not None:
+        from casepilot_api.workbench_selection import assert_selection_binding
+
+        assert_selection_binding(bound_conversation, bound_operation)
         assert_bindings(dict(bound_operation.payload).get("skill_bindings"))
     approval_binding = _capture_workbench_approval(
         db, bound_conversation, "change_set", change_set.id, reviewed_version
@@ -8382,6 +8619,7 @@ def apply_change_set(
             .where(
                 WorkspaceCandidate.conversation_id == change_set.conversation_id,
                 WorkspaceCandidate.ref == item["ref"],
+                active_candidate_scope(bound_conversation.collection_id),
                 WorkspaceCandidate.status == "candidate",
             )
             .with_for_update()
@@ -8615,6 +8853,7 @@ def apply_change_set(
                         select(WorkspaceCandidate.id)
                         .where(
                             WorkspaceCandidate.conversation_id == conversation.id,
+                            active_candidate_scope(conversation.collection_id),
                             WorkspaceCandidate.status.in_({"candidate", "generating"}),
                         )
                         .limit(1)
@@ -8707,6 +8946,8 @@ def reject_change_set(
     change_set = _ensure_change_set(db, account.id, change_set_id)
     from casepilot_api.workbench_artifact_version import change_set_version
 
+    conversation = _ensure_conversation(db, account.id, change_set.conversation_id)
+    db.refresh(conversation, with_for_update=True)
     db.refresh(change_set, with_for_update=True)
     reviewed_version = change_set_version(change_set)
     if change_set.status == "ready" and any(
@@ -8727,8 +8968,6 @@ def reject_change_set(
             db,
         ).change_set
     if change_set.status in {"generating", "ready", "no_changes"}:
-        conversation = _ensure_conversation(db, account.id, change_set.conversation_id)
-        db.refresh(conversation, with_for_update=True)
         approval_binding = _capture_workbench_approval(
             db, conversation, "change_set", change_set.id, reviewed_version
         )

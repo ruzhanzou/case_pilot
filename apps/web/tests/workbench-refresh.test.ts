@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { refreshCurrentWorkspace } from "../lib/workbench-refresh";
+import { createWorkspaceSnapshotClock, refreshCurrentWorkspace } from "../lib/workbench-refresh";
 import type { CaseChangeSetDto, ConversationDto } from "../lib/casepilot-api";
 
 function deferred<T>() {
@@ -46,6 +46,48 @@ test("current terminal refresh restores workspace and exact ready approval", asy
     applyChangeSet: value => applied.push(value.id),
   }), workspace);
   assert.deepEqual(applied, ["old", "old-review"]);
+});
+
+test("same-conversation out-of-order results cannot roll back the latest workspace", async () => {
+  const clock = createWorkspaceSnapshotClock();
+  const slow = deferred<ConversationDto>();
+  const old = { ...workspace, updated_at: "2026-12-14T09:37:00.123101Z" };
+  const next = { ...workspace, operation_plan: null, updated_at: "2026-12-14T09:37:00.123102+00:00" };
+  const applied: ConversationDto[] = [];
+  const run = (loadWorkspace: () => Promise<ConversationDto>) => {
+    const ticket = clock.issue();
+    return refreshCurrentWorkspace({
+      isCurrent: () => true, loadWorkspace,
+      applyWorkspace: value => clock.accept(ticket, value) && Boolean(applied.push(value)),
+      loadChangeSet: async () => changeSet, applyChangeSet: () => assert.fail("stale review"),
+      ownsSnapshot: () => clock.owns(ticket),
+    });
+  };
+  const pending = run(() => slow.promise);
+  assert.equal(await run(async () => next), next);
+  slow.resolve(old);
+  assert.equal(await pending, null);
+  assert.deepEqual(applied, [next]);
+});
+
+test("outdated subordinate approval and pre-receipt reads lose ownership", async () => {
+  const clock = createWorkspaceSnapshotClock();
+  const review = deferred<CaseChangeSetDto>();
+  const firstTicket = clock.issue();
+  const snapshot = { ...workspace, updated_at: "2026-12-14T09:37:00Z" };
+  const pending = refreshCurrentWorkspace({
+    isCurrent: () => true, loadWorkspace: async () => snapshot,
+    applyWorkspace: value => clock.accept(firstTicket, value),
+    ownsSnapshot: () => clock.owns(firstTicket), loadChangeSet: () => review.promise,
+    applyChangeSet: () => assert.fail("stale review"),
+  });
+  await Promise.resolve();
+  clock.invalidatePending();
+  const newTicket = clock.issue();
+  assert.equal(clock.accept(newTicket, snapshot), true);
+  assert.equal(clock.accept(firstTicket, { updated_at: "2026-12-14T10:00:00Z" }), false);
+  review.resolve(changeSet);
+  assert.equal(await pending, null);
 });
 
 import { createJobObserverGuard } from "../lib/workbench-refresh";

@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +29,41 @@ class Settings(BaseSettings):
     )
     workbench_agent_enabled: bool = Field(
         default=False, validation_alias="CASEPILOT_WORKBENCH_AGENT_ENABLED",
+    )
+    workbench_agent_runtime: Literal["agents_sdk", "codex_app_server"] = Field(
+        default="agents_sdk", validation_alias="CASEPILOT_WORKBENCH_AGENT_RUNTIME",
+    )
+    codex_app_server_command: str = Field(
+        default="codex", validation_alias="CASEPILOT_CODEX_APP_SERVER_COMMAND",
+    )
+    codex_app_server_model: str = Field(
+        default="", validation_alias="CASEPILOT_CODEX_APP_SERVER_MODEL",
+    )
+    codex_app_server_timeout_seconds: float = Field(
+        default=180, gt=0, le=900, validation_alias="CASEPILOT_CODEX_APP_SERVER_TIMEOUT_SECONDS",
+    )
+    codex_image_enabled: bool = Field(
+        default=False, validation_alias="CASEPILOT_CODEX_IMAGE_ENABLED",
+    )
+    codex_voice_skill_root: str = Field(
+        default="", validation_alias="CASEPILOT_CODEX_VOICE_SKILL_ROOT",
+    )
+
+    codex_voice_phases_enabled: bool = Field(
+        default=False, validation_alias="CASEPILOT_CODEX_VOICE_PHASES_ENABLED",
+    )
+    codex_knowledge_mcp_url: str = Field(default="", alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_URL")
+    codex_knowledge_mcp_tool: str = Field(
+        default="search_knowledge", alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_TOOL",
+    )
+    codex_knowledge_mcp_token: SecretStr = Field(
+        default=SecretStr(""), alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_TOKEN",
+    )
+    codex_knowledge_mcp_space_ids: str = Field(
+        default="", alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_SPACE_IDS",
+    )
+    codex_knowledge_mcp_timeout_seconds: float = Field(
+        default=12, ge=2, le=45, alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_TIMEOUT_SECONDS",
     )
     workbench_agent_max_turns: int = Field(
         default=8, ge=1, le=20, validation_alias="CASEPILOT_WORKBENCH_AGENT_MAX_TURNS",

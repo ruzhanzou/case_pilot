@@ -215,6 +215,7 @@ def test_failed_generation_is_recovered_when_workspace_is_read() -> None:
     conversation = SimpleNamespace(
         id=uuid4(),
         context={"phase": "generating", "active_job_id": str(job_id)},
+        collection_id=None,
         updated_at=None,
     )
 
