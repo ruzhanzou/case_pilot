@@ -1,0 +1,110 @@
+import { expect, test } from "@playwright/test";
+
+test.skip(process.env.CASEPILOT_CODEX_WORKFLOW_ACCEPTANCE !== "1", "Requires a Codex App Server stack");
+test.use({ video: "off", viewport: { width: 1440, height: 920 } });
+
+test("coverage to reviewed task, navigation, revision and reference generation", async ({ page }) => {
+  test.setTimeout(360_000);
+  const post = async (path: string, data: object) => {
+    const response = await page.request.post(process.env.CASEPILOT_E2E_API_URL + "/api/v1" + path, { data });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  };
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  const user = await post("/auth/register", {
+    email: `flow-${crypto.randomUUID()}@casepilot.test`, password: "CasePilot123!", display_name: "QA",
+  });
+  const collection = await post(`/spaces/${user.spaces[0].id}/collections`, { name: "提醒回归" });
+  await post(`/collections/${collection.id}/test-cases`, {
+    title: "现场发言", steps: [{ action: "说出主题", expected: "提醒一次" }],
+  });
+  const session = await post("/conversations", { collection_id: collection.id });
+  const url = "/workbench/conversations/" + session.id;
+  await page.goto(url);
+  const flow = page.locator(".codex-flow");
+  const click = (name: RegExp) => flow.getByRole("button", { name }).click();
+  await expect(page.locator(".principle-chat .codex-flow")).toBeVisible();
+  await expect(page.locator(".principle-case-area .codex-flow")).toHaveCount(0);
+  const prompt = page.locator(".principle-composer textarea");
+  await click(/用例工作流/);
+  await prompt.fill("在当前集合查找现场发言用例");
+  await click(/^检索已有/);
+  await expect(flow).toContainText("现场发言");
+  await prompt.fill("现场发言提醒一次，播放录音不提醒，分析这两个测试点");
+  await click(/^分析覆盖/);
+  await expect(flow).toContainText("已覆盖");
+  await expect(flow).toContainText("缺失");
+  await click(/^补充生成/);
+  const choice = page.locator(".draft-choice");
+  await expect(choice).toHaveCount(1);
+  await choice.getByLabel(/改写目标/).check();
+  for (const [index, change] of ["标题注明回放", "标题改为短句", "步骤改为连续播放两次，不触发提醒"].entries()) {
+    await prompt.fill(change);
+    await click(index === 2 ? /^重新生成/ : /^改写所选/);
+    await expect(choice).toContainText("v" + (index + 2));
+  }
+  await click(/核对入库/);
+  await click(/^确认入库/);
+  await click(/^用上次入库/);
+  await page.getByLabel("Playlist 名称", { exact: true }).fill("回归清单");
+  await page.getByRole("button", { name: "预览 Playlist" }).click();
+  await page.getByRole("button", { name: "确认创建" }).click();
+  await flow.getByLabel("任务描述").fill("回放验证");
+  await click(/^预览执行任务/);
+  await page.getByRole("button", { name: "确认创建" }).click();
+  const cards = flow.locator(".flow-receipts");
+  await expect(cards).toContainText("回放验证");
+  await page.reload();
+  await cards.getByText("回放验证").click();
+  await expect(page.locator(".execution-header h1")).toHaveText("回放验证");
+  await page.goto(url);
+  await cards.getByText("回归清单").click();
+  await expect(page.locator(".playlist-details li")).toHaveCount(1);
+  await page.getByRole("link", { name: "创建执行任务" }).click();
+  await expect(page.locator(".playlist-saved-list .is-active")).toContainText("回归清单");
+  await page.goto(url);
+  await click(/用例工作流/);
+  await click(/找用例/);
+  await click(/^只选此条/);
+  await prompt.fill("参考所选用例，生成播放背景音乐不提醒的候选");
+  await click(/^参考生成/);
+  await expect(choice).toHaveCount(1);
+});
+
+test("Playlist manager saves ordered membership and supports rename and removal", async ({ page }) => {
+  const post = async (path: string, data: object) => {
+    const response = await page.request.post(process.env.CASEPILOT_E2E_API_URL + "/api/v1" + path, { data });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  };
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  const user = await post("/auth/register", {
+    email: `order-${crypto.randomUUID()}@casepilot.test`, password: "CasePilot123!", display_name: "QA",
+  });
+  const collection = await post(`/spaces/${user.spaces[0].id}/collections`, { name: "播放器" });
+  for (const title of ["暂停", "播放"]) {
+    await post(`/collections/${collection.id}/test-cases`, {
+      title, steps: [{ action: title, expected: "状态切换" }],
+    });
+  }
+  await page.goto("/playlists");
+  const manager = page.locator(".playlist-manager");
+  await manager.getByRole("button", { name: "新建 Playlist" }).click();
+  await manager.getByLabel(/Playlist 名称/).last().fill("清单A");
+  for (const title of ["暂停", "播放"]) {
+    await manager.locator(".playlist-case-tree label").filter({ hasText: title }).click();
+  }
+  await manager.getByText(/调整执行顺序/).click();
+  await manager.getByRole("button", { name: "上移第 2 条" }).click();
+  await manager.getByRole("button", { name: "保存 Playlist" }).click();
+  await expect(manager.locator(".playlist-details li").first()).toContainText("播放");
+  await page.reload();
+  await expect(manager.locator(".playlist-details li").last()).toContainText("暂停");
+  await manager.getByRole("button", { name: "编辑 清单A" }).click();
+  await manager.getByLabel(/Playlist 名称/).last().fill("清单B");
+  await manager.getByRole("button", { name: "保存 Playlist" }).click();
+  await expect(manager.getByRole("heading", { name: "清单B" })).toBeVisible();
+  page.once("dialog", dialog => dialog.accept());
+  await manager.getByRole("button", { name: "删除 清单B" }).click();
+  await expect(manager.locator(".playlist-empty")).toBeVisible();
+});

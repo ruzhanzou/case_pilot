@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     codex_app_server_model: str = Field(
         default="", validation_alias="CASEPILOT_CODEX_APP_SERVER_MODEL",
     )
+    codex_app_server_models: str = Field(
+        default="", validation_alias="CASEPILOT_CODEX_APP_SERVER_MODELS",
+    )
     codex_app_server_timeout_seconds: float = Field(
         default=180, gt=0, le=900, validation_alias="CASEPILOT_CODEX_APP_SERVER_TIMEOUT_SECONDS",
     )
@@ -271,6 +274,13 @@ class Settings(BaseSettings):
         if model_id in self.available_agent_models:
             return model_id
         return self.agent_model
+
+    def is_conversation_model_allowed(self, model_id: str) -> bool:
+        if self.workbench_agent_enabled and self.workbench_agent_runtime == "codex_app_server":
+            from casepilot_api.codex_models import model_options
+
+            return model_id == "auto" or any(o["id"] == model_id for o in model_options(self))
+        return self.is_agent_model_allowed(model_id)
 
     def is_agent_model_allowed(self, model_id: str) -> bool:
         if self.ai_mode == "mock" or self.agent_provider == "mock":

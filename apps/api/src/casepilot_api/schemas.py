@@ -455,7 +455,20 @@ class ReuseDestination(BaseModel):
         return self
 
 
+class SendAttachments(BaseModel):
+    preview_only: list[UUID] = Field(default_factory=list, max_length=100)
+    document_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
 class ConversationMessageCreate(BaseModel):
+    coverage_report_id: UUID | None = None
+    context_pack_version: int | None = Field(default=None, ge=0)
+    context_mode: Literal["requirement", "excel", "assets"] = "requirement"
+    context_restart: bool = False
+    workbench_action: Literal[
+        "build_context", "generate", "reference_excel",
+        "search", "coverage", "fill_gaps", "reference", "rewrite", "regenerate",
+    ] | None = None
     reuse_destination: ReuseDestination | None = None
     selection_version: int | None = Field(default=None, ge=0)
     client_request_id: UUID | None = None
@@ -811,7 +824,8 @@ class WorkspaceStateUpdate(BaseModel):
     )
     selected_case_id: str | None = Field(default=None, max_length=160)
     selected_targets: list[dict] | None = Field(default=None, max_length=100)
-    active_view: str | None = Field(default=None, pattern=r"^(list|map|plan|files)$")
+    context_build_enabled: bool | None = None
+    active_view: str | None = Field(default=None, pattern=r"^(list|map|plan|files|context)$")
     search_query: str | None = Field(default=None, max_length=500)
     filters: dict | None = None
     chat_width: int | None = Field(default=None, ge=280, le=520)
@@ -1110,6 +1124,7 @@ class ExecutionRunSummaryView(BaseModel):
 
 class ExecutionRunView(BaseModel):
     id: UUID
+    space_id: UUID
     collection_id: UUID | None
     collection_name: str | None
     playlist_id: UUID | None

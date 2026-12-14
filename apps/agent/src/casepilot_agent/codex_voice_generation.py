@@ -197,6 +197,7 @@ def build_generation_request(
             "task": "生成可审阅的测试用例草稿。引用对应预期的证据 ID。",
             "max_cases": max_cases,
             "requirement": requirement,
+            "requirement_id": "REQ-1",
             "evidence": [
                 {
                     "id": key,
@@ -204,7 +205,7 @@ def build_generation_request(
                     "locator": source.locator[:300],
                     "excerpt": source.excerpt[:1600],
                 }
-                for key, source in refs.items()
+                for key, source in refs.items() if key != "REQ-1"
             ],
         },
         ensure_ascii=False,

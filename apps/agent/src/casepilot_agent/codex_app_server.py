@@ -352,7 +352,7 @@ class CodexAppServer:
         try:
             assert active.on_tool is not None
             output = active.on_tool(params)
-            body = json.dumps(output, ensure_ascii=False, allow_nan=False)
+            body = json.dumps(output, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             if len(body.encode()) > _MAX_TOOL_RESPONSE:
                 raise ValueError("tool output too large")
             result = self._tool_result(body, True)

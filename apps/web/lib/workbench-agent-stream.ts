@@ -1,3 +1,4 @@
+import { progressFields } from "./workbench-progress";
 import type { AgentEvent } from "./workbench-agent-activity";
 export type AgentStreamState = "connecting" | "live" | "reconnecting" | "unavailable" | "terminal";
 type Source = { addEventListener(type: string, listener: EventListener): void; removeEventListener(type: string, listener: EventListener): void; close(): void };
@@ -7,7 +8,7 @@ export function parseAgentStreamEvent(data: string): AgentEvent | null {
   try {
     const raw = JSON.parse(data);
     if (!raw || !Number.isSafeInteger(raw.sequence) || raw.sequence < 0 || raw.sequence > 1000 || !safeTypes.has(raw.type)) return null;
-    return { sequence: raw.sequence, type: raw.type, ...(typeof raw.tool === "string" ? { tool: raw.tool.slice(0, 80) } : {}) };
+    return { sequence: raw.sequence, type: raw.type, ...progressFields(raw), ...(typeof raw.tool === "string" ? { tool: raw.tool.slice(0, 80) } : {}) };
   } catch { return null; }
 }
 

@@ -124,7 +124,7 @@ class CodexCaseAssets:
         item = {"ref": f"asset:{case_id}", "kind": "asset", "version": str(revision.id),
                 "source_ref": {"kind": "asset", "case_id": str(case_id),
                                "revision_id": str(revision.id)}, "snapshot": snapshot}
-        bounded = bounded_rows([item])
+        bounded = bounded_rows([item], compact=True)
         return {"case": bounded["cases"][0],
                 "status": "detail_truncated" if bounded["cases"][0].get("snapshot_truncated")
                 else "available"}

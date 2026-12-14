@@ -111,7 +111,10 @@ def knowledge_mcp_tool(bridge, settings, hints, *, lookup=_lookup, redis_factory
                 settings.redis_url, socket_connect_timeout=1, socket_timeout=1,
             ) as redis:
                 key = f"casepilot:codex:knowledge-budget:{bridge.durable_run.id}"
-                if not redis.eval(_RESERVE, 1, key, 11):
+                # A standalone context build has no separate draft review in this run.
+                context_only = getattr(getattr(bridge, "payload", None),
+                                       "workbench_action", None) == "build_context"
+                if not redis.eval(_RESERVE, 1, key, 15 if context_only else 11):
                     return {"error_code": "knowledge_mcp_budget_exhausted"}
         except RedisError:
             return {"error_code": "knowledge_mcp_budget_unavailable"}

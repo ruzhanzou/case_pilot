@@ -396,6 +396,107 @@ CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/2 \
   .venv/bin/celery -A casepilot_agent.tasks:celery_app worker --loglevel=INFO
 ```
 
+### 启用 Codex App Server 工作区
+
+在运行 API 的同一环境中安装并配置 Codex CLI，确认服务账号能使用 `codex app-server`。
+建议为服务配置独立的 `CODEX_HOME`。按上文完成数据库迁移，在启动 API 前设置以下变量。
+如果使用单独的 workbench worker，也要让该进程能访问相同的 CLI 和配置。
+
+```bash
+export CASEPILOT_WORKBENCH_AGENT_ENABLED=true
+export CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
+export CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
+```
+
+模型默认沿用 CLI 配置，也可以设置 `CASEPILOT_CODEX_APP_SERVER_MODEL`。
+对话区的模型选择器通过 App Server 的 `model/list` 读取可用模型，缓存约五分钟。可用
+`CASEPILOT_CODEX_APP_SERVER_MODELS` 指定逗号分隔的候选列表。列表为空且发现失败时仍可使用默认模型。
+默认的 API 容器不会使用宿主机的 CLI。使用容器时，请在镜像内安装 CLI，并单独配置服务凭据。
+
+聊天输入框按 Enter 发送，Shift+Enter 换行。展开「用例工作流」可以对输入框里的需求执行快捷操作。
+多步任务中，Agent 用 `outline_work` 声明的规划会显示在聊天里。工具和 Skill 调用按服务端事件更新，
+刷新后可查看已保存的步骤和回执。规划仅记录意图，入库、创建清单和创建任务仍需用户确认。
+
+1. 从用例集合打开工作区。可直接输入“查找现场发言和录音播放的已有用例。现场发言应提醒一次，录音回放不应提醒，分析覆盖缺口”。
+2. 在「查缺口」核对已有步骤、判断理由和未确定的需求。「补充生成」仅接受缺失或部分覆盖的测试点。改变范围后请重新分析。
+3. 也可选中用例，输入新场景并点「参考生成」。新候选与原用例分开保存。
+4. 勾选「改写目标」，说明要改哪些步骤。改写和重新生成更新同一候选的版本。「纳入」决定入库范围，在「核对入库」查看步骤与预期后确认。
+5. 用本次入库的用例创建 Playlist，确认顺序和版本。再预览并确认创建执行任务。任务初始为未执行，创建操作不会自动运行测试。
+6. 对话中的两张卡片分别打开清单和任务。侧栏的「Playlist 管理」（`/playlists`）支持查找、编辑、排序和删除。已创建的任务保留自己的快照。
+
+查看消息元数据中的 `workbench_agent.completion.codex_input_sizes` 可分别核对指令、输入、工具定义和工具返回的字节数。证据绑定、内容摘要校验和审批记录由服务端维护。模型按需读取相关片段，用短 ID 标注依据。
+
+### 在 Context 中组织生成依据
+
+升级已有环境时，在仓库根目录执行 `alembic -c apps/api/alembic.ini upgrade head`。
+迁移 `20261214_0042` 新增 `collection_context_packs`，按当前账号和用例集合保存最新版本。
+集合的长期资料和当前会话的引用文件在右侧「Context」管理。输入框只保留待发附件。
+
+| 方式 | 操作 |
+| --- | --- |
+| 需求生成 | 在输入框描述测试目标，或上传需求文档，选择「需求生成」。 |
+| 参考 Excel | 上传 XLSX 或 XLS，等待解析后选择「参考 Excel」。模型须读取表格并在候选中引用原始行。 |
+| 参考已有资产 | 点击「查询已有资产」，在对话中选择检索结果，也可在用例列表勾选目标，再选择「参考已有资产」。 |
+
+**Context Build 默认关闭。** 可直接对话，或点「直接生成候选」。开启后输入需求并按回车，
+也可点「构建上下文」。Agent 加载内置 `context-builder`，整理范围、约束、测试点、假设和引用。
+已为当前空间配置知识库 MCP 时，Agent 会围绕未解决的问题连续检索，信息充分就停止。
+知识库返回的内容只作线索。未配置、服务不可用或需人工核对时，问题会出现在聊天中。
+每次检索和每次提问各计一轮，同一轮构建最多 15 轮。最后一次回答仍可用于收敛结果，
+达到上限仍有缺口时保留现状，可重新构建或关闭 Context Build。
+
+核对完成后点「按 Context 生成」。候选保存所用版本和来源，正式入库仍需单独确认。
+修改引用资料、更换所选版本或附件失效时，请按提示重新构建。生成完成后可继续通过对话修改草稿。
+
+示例需求为「参考 Excel 的用例格式，已开启主题提醒并配置『火车换乘』，现场说出该主题只提醒一次，也要测试音箱回放」。
+若 Agent 询问回放规则，补充「只有外置音箱回放同一句话时不触发提醒」。核对两个测试点后生成候选。
+完整的界面验收流程见 [Context Pack 浏览器测试](apps/web/e2e/context-pack.spec.ts)。
+
+<details>
+<summary>用本地模拟模型复现示例</summary>
+
+在隔离的测试数据库、Redis 和文件目录中按上文完成迁移。下面的
+[测试服务](scripts/qa/codex_workbench_fixture.py) 只在本机接收预设场景的请求，
+模拟规划、工具调用和模型回答。Codex App Server 仍会实际运行工作台工具。
+请仅使用测试数据，避免在正常工作环境中启用该服务。
+
+在仓库根目录运行 `python scripts/qa/codex_workbench_fixture.py`。在另一个终端设置以下环境，
+让 API 和工作进程继承相同配置，再按上文启动服务。本场景不配置知识库 MCP，以便触发人工追问。
+
+```bash
+export CODEX_HOME="$(mktemp -d)"
+cat > "$CODEX_HOME/config.toml" <<'TOML'
+model_provider = "local_test"
+model = "gpt-5.4"
+check_for_update_on_startup = false
+[model_providers.local_test]
+name = "Offline synthetic Responses"
+base_url = "http://127.0.0.1:55949/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+TOML
+export CASEPILOT_WORKBENCH_AGENT_ENABLED=true
+export CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
+export CASEPILOT_CODEX_APP_SERVER_MODELS=gpt-5.4,gpt-5.3-codex
+```
+
+在安装了 Chrome 和 Web 依赖的终端执行以下命令。请让 Web 和 API 使用同一主机名。
+若已有 Web 服务，可额外将 `CASEPILOT_E2E_BASE_URL` 指向其地址。
+
+```bash
+cd apps/web
+export CASEPILOT_E2E_API_URL=http://localhost:8000
+export CASEPILOT_CHAT_PLAN_FIXTURE=1
+pnpm exec playwright test e2e/context-pack.spec.ts --output=../../output/context-playwright
+```
+
+运行结束后，在 `output/context-playwright` 的场景子目录查看输入表格、追问、上下文、
+候选截图和 `example.json`。脚本还会关闭 Context Build 再验证一次直接生成。
+测试完成后停止测试服务，退出设置临时 `CODEX_HOME` 的终端。
+
+</details>
+
 ### 配置火山方舟模型
 
 应用同时读取 `.env` 和 `.env.local`；对于本节列出的模型与 Embedding 变量，
@@ -607,7 +708,15 @@ CASEPILOT_E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test
 
 ### Excel 附件与离线转换
 
-对话附件支持 PDF、TXT、XLSX、XLS；知识库也支持两种 Excel 格式。Excel 使用
+对话可上传 PDF、TXT、Markdown、DOCX、CSV、XLSX、XLS、PNG、JPEG、MP4、MOV 和 WebM。
+启动 worker 和定时调度服务后，待上传文件处理完成即可单独发送或附带文字发送。
+单独发送只保存附件消息。点击图片可放大，点击文档或视频可在「上传文件」中预览、下载。
+新对话通过「工作区文件」弹窗预览。视频仅供播放，播放能力取决于浏览器和编码格式。
+图片分析需开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 并选用支持视觉的模型。仅供预览的附件不会作为后续模型输入。
+对话临时文件默认 7 天过期，单个文件默认上限 25 MiB。取消引用会保留已发送的附件记录。
+
+Excel 预览最多展示 20 个工作表、每表 200 行、每行 52 列，内容过长时请下载原文件。
+旧文件缺少表格预览数据时展示已提取的文本。知识库也支持两种 Excel 格式。Excel 使用
 openpyxl / xlrd 提取原始数据，再通过 MarkItDown 0.1.8 的本地表格转换器生成 Markdown。
 每个工作表按最多 40 个非空行分块，保留工作表名、原始行号和列字母；不做自动数字推断，
 文本编号的前导零及 NA/NULL 字面量保留。公式优先读取已保存结果，XLSX 没有缓存结果时

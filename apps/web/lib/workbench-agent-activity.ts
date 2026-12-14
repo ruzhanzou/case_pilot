@@ -1,5 +1,6 @@
 import { parseDurableRun, type DurableRun } from "./workbench-durable-run";
-export type AgentEvent = { sequence: number; type: string; tool?: string };
+import { type PlanStep, progressFields } from "./workbench-progress";
+export type AgentEvent = { plan?: PlanStep[]; skill_id?: string; sequence: number; type: string; tool?: string };
 export type AgentReceipt = { id: string; tool: string; effect: "read" | "plan" | "prepare" };
 export type BusinessOutcome = { plan_coverage?: "not_planned" | "pending_steps" | "steps_verified"; activity: "not_executed" | "context_observed" | "read_completed" | "workspace_updated" | "planned" | "preparation_verified"; run_id: string; receipt_ids: string[]; authority: "server_tool_records" };
 export type ExecutionSection = { receipt_id: string; tool: string; effect: "read" | "plan" | "prepare"; state: string };
@@ -11,7 +12,7 @@ export function parseAgentActivity(value: unknown): AgentActivity | null {
   if (typeof input.status !== "string" || !Array.isArray(input.events)) return null;
   const events = input.events.flatMap((raw): AgentEvent[] => {
     if (!raw || typeof raw !== "object" || !Number.isSafeInteger(raw.sequence) || typeof raw.type !== "string") return [];
-    return [{ sequence: raw.sequence, type: raw.type, ...(typeof raw.tool === "string" ? {tool: raw.tool.slice(0, 80)} : {}) }];
+    return [{ sequence: raw.sequence, type: raw.type, ...progressFields(raw), ...(typeof raw.tool === "string" ? {tool: raw.tool.slice(0, 80)} : {}) }];
   }).slice(0, 256);
   const receipts: AgentReceipt[] = Array.isArray(input.receipts) ? input.receipts.flatMap(raw => {
     if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || typeof raw.tool !== "string" || !["read", "plan", "prepare"].includes(raw.effect)) return [];

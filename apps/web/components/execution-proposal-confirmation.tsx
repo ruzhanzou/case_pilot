@@ -32,6 +32,10 @@ export function ExecutionProposalConfirmation({ value, conversationId, busy, onR
   const [result, setResult] = useState<"confirmed" | "cancelled" | null>(null);
   const [error, setError] = useState("");
   if (!proposal) return null;
+  const {preview, result: receipt} = value as {
+    preview?: { title: string; version: number; case_id: string }[];
+    result?: { resource_id?: string };
+  };
   const resolve = async (choice: "confirm" | "cancel") => {
     if (busy || lock.current || result || proposal.status !== "pending") return;
     lock.current = true;
@@ -60,12 +64,17 @@ export function ExecutionProposalConfirmation({ value, conversationId, busy, onR
   return <section className="conversation-plan-approval" aria-label={heading}>
     <strong>{heading}</strong>
     <p>{proposal.name} · {pick(`${proposal.count} pinned cases`, `${proposal.count} 条用例（锁定版本）`)}</p>
+    {Array.isArray(preview) && state === "pending" && <ol>
+      {preview.map(row => <li key={row.case_id}>{row.title} · v{row.version}</li>)}
+    </ol>}
     <small>{pick("Confirmation creates this item only. It does not start execution.", "确认只创建该项，不启动执行。")}</small>
     {state === "pending" && <div>
       <button type="button" disabled={busy || pending} onClick={() => void resolve("cancel")}>{pick("Reject", "拒绝")}</button>
       <button type="button" disabled={busy || pending} onClick={() => void resolve("confirm")}>{pick("Confirm creation", "确认创建")}</button>
     </div>}
-    {state === "confirmed" && <p role="status">{pick("Created. Execution has not started.", "已创建，未启动执行。")}</p>}
+    {state === "confirmed" && <p role="status">{pick("Created. Execution has not started.", "已创建，未启动执行。")}
+      {receipt?.resource_id && <a href={`${proposal.kind === "playlist" ? "/playlists" : "/executions/tasks"}/${encodeURIComponent(receipt.resource_id)}`}>
+        {pick("Open", "查看详情")} ↗</a>}</p>}
     {state === "cancelled" && <p role="status">{pick("Proposal rejected.", "已拒绝方案。")}</p>}
     {state === "expired" && <p role="status">{pick("This proposal is no longer valid. Prepare a new one.", "此方案已失效，请重新生成方案。")}</p>}
     {error && state === "pending" && <p role="alert">{error}</p>}

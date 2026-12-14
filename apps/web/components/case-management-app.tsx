@@ -8,6 +8,7 @@ import { CaseWorkbench } from "@/components/case-workbench";
 import { CollectionEditorDialog } from "@/components/collection-editor-dialog";
 import { ConversationHistoryDrawer } from "@/components/conversation-history-drawer";
 import { ExecutionWorkspace } from "@/components/execution-workspace";
+import { PlaylistManager } from "@/components/playlist-manager";
 import { KnowledgeBase } from "@/components/knowledge-base";
 import { NewConversation } from "@/components/new-conversation";
 import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
@@ -25,6 +26,8 @@ import {
   getCollection,
   getConversation,
   getPlaylistCreationSession,
+  getPlaylist,
+  getExecutionRun,
   listCollections,
   listTestCases,
   publicErrorMessage,
@@ -52,6 +55,7 @@ import { LanguageSwitcher, useI18n } from "@/lib/i18n";
 import {
   BookOpen,
   Layers3,
+  ListChecks,
   LoaderCircle,
   LogOut,
   PencilLine,
@@ -68,7 +72,7 @@ type CaseManagementAppProps = {
   route: CasePilotRoute;
 };
 
-type ManagementPage = "workbench" | "knowledge" | "library" | "execution";
+type ManagementPage = CasePilotRoute["page"];
 
 function nextRunnableOperation(conversation: ConversationDto) {
   const operations = conversation.operation_plan?.operations ?? [];
@@ -96,7 +100,8 @@ function shouldOpenWorkspace(
   const agent = turn?.assistant_message?.metadata.workbench_agent as { receipts?: { tool?: string }[] } | undefined;
   return Boolean(
     conversation.collection_id && (turn?.action.type === "generation" || assetIntents.includes(intent)
-      || agent?.receipts?.some(receipt => receipt.tool === "select_collection")),
+      || agent?.receipts?.some(receipt => ["select_collection", "search_case_assets", "query_assets",
+        "select_assets", "analyze_coverage", "prepare_playlist", "prepare_execute_task"].includes(receipt.tool ?? ""))),
   );
 }
 
@@ -118,6 +123,8 @@ export function CaseManagementApp({
   const routeCollectionId =
     "collectionId" in route ? route.collectionId : undefined;
   const routeCaseId = route.page === "library" ? route.caseId : undefined;
+  const routePlaylistId = "playlistId" in route ? route.playlistId : undefined;
+  const routeRunId = route.page === "execution" ? route.runId : undefined;
   const [selectedSpaceId, setSelectedSpaceId] = useState(
     account.spaces[0]?.id ?? "",
   );
@@ -126,6 +133,8 @@ export function CaseManagementApp({
     account.spaces[0];
   const activeSpaceId = space?.id;
   const [page, setPage] = useState<ManagementPage>(route.page);
+  const [playlistId, setPlaylistId] = useState(routePlaylistId);
+  const [runId, setRunId] = useState(routeRunId);
   const [workbenchMode, setWorkbenchMode] = useState<
     "create" | "workspace"
   >(
@@ -725,6 +734,8 @@ export function CaseManagementApp({
       if (!active) return;
       setHistoryOpen(false);
       setPage(routePage);
+      setPlaylistId(routePlaylistId);
+      setRunId(routeRunId);
       if (routePage === "workbench") {
         setWorkbenchMode(routeCollectionId ? "workspace" : "create");
         if (routeCollectionId) {
@@ -753,6 +764,8 @@ export function CaseManagementApp({
     };
   }, [
     routeCaseId,
+    routePlaylistId,
+    routeRunId,
     routeCollectionId,
     routeConversationId,
     routePage,
@@ -762,10 +775,12 @@ export function CaseManagementApp({
   ]);
 
   const activeRoute = useMemo<CasePilotRoute>(() => {
+    if (page === "playlists") return { page, playlistId };
     if (page === "knowledge") return { page: "knowledge" };
     if (page === "execution") {
       return {
         page: "execution",
+        runId, playlistId,
         collectionId: selectedCollectionId || undefined,
       };
     }
@@ -796,6 +811,8 @@ export function CaseManagementApp({
   }, [
     landingConversation,
     page,
+    runId,
+    playlistId,
     selectedCaseId,
     selectedCollectionId,
     workbenchMode,
@@ -823,6 +840,14 @@ export function CaseManagementApp({
     let active = true;
     if (!activeSpaceId) return;
     void (async () => {
+      if (account.spaces.length > 1 && (routePlaylistId || routeRunId)) {
+        const resource = routePlaylistId ? await getPlaylist(routePlaylistId) : await getExecutionRun(routeRunId!);
+        if (!active) return;
+        if (resource.space_id && resource.space_id !== activeSpaceId) {
+          setSelectedSpaceId(resource.space_id);
+          return;
+        }
+      }
       let availableCollections = await listCollections(activeSpaceId);
       if (!active) return;
       if (deepLinkedCollectionId && !availableCollections.some(
@@ -876,8 +901,11 @@ export function CaseManagementApp({
     };
   }, [
     activeSpaceId,
+    account.spaces.length,
     deepLinkedCollectionId,
     routeCaseId,
+    routePlaylistId,
+    routeRunId,
     routePage,
     routePath,
     routeConversationId,
@@ -1179,9 +1207,25 @@ export function CaseManagementApp({
           </button>
           <button
             type="button"
+            className={page === "playlists" ? "is-active" : ""}
+            onClick={() => {
+              if (!confirmDiscardPageChanges()) return;
+              setHistoryOpen(false);
+              setPlaylistId(undefined);
+              setRunId(undefined);
+              setPage("playlists");
+            }}
+            aria-label={pick("Manage Playlists", "管理 Playlist")}
+          >
+            <ListChecks size={20} /><span>Playlist</span>
+          </button>
+          <button
+            type="button"
             className={page === "execution" ? "is-active" : ""}
             onClick={() => {
               if (!confirmDiscardPageChanges()) return;
+              setPlaylistId(undefined);
+              setRunId(undefined);
               setHistoryOpen(false);
               setExecutionNavigation((current) => ({
                 id: current.id + 1,
@@ -1238,6 +1282,7 @@ export function CaseManagementApp({
                   ? t("page.knowledge")
                 : page === "library"
                   ? t("page.library")
+                : page === "playlists" ? pick("Playlist management", "Playlist 管理")
                   : t("page.execution")}
             </strong>
           </div>
@@ -1375,6 +1420,9 @@ export function CaseManagementApp({
           />
         ) : page === "knowledge" ? (
           <KnowledgeBase spaceId={space?.id ?? ""} />
+        ) : page === "playlists" ? (
+          <PlaylistManager key={space?.id} spaceId={space?.id ?? ""} collections={collections}
+            playlistId={playlistId} onChoose={setPlaylistId} />
         ) : page === "library" ? (
           <CaseLibrary
             collections={collections}
@@ -1403,6 +1451,8 @@ export function CaseManagementApp({
               setPage("workbench");
             }}
             onStartExecution={() => {
+              setPlaylistId(undefined);
+              setRunId(undefined);
               setExecutionNavigation((current) => ({
                 id: current.id + 1,
                 mode: "create",
@@ -1418,6 +1468,11 @@ export function CaseManagementApp({
           />
         ) : (
           <ExecutionWorkspace
+            key={`${space?.id}:${runId ?? ""}:${playlistId ?? ""}`}
+            linkedRunId={runId}
+            linkedPlaylistId={playlistId}
+            onLeaveLink={() => { setPlaylistId(undefined); setRunId(undefined);
+              setExecutionNavigation({id: 0, mode: "overview"}); }}
             spaceId={space?.id ?? ""}
             accountId={account.id}
             spaceRole={space?.role ?? "member"}

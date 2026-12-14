@@ -24,7 +24,7 @@ EVENT_TYPES = TERMINAL | {
 }
 # Names/codes come from server runtime, never arbitrary error messages or arguments.
 TOOLS = {
-    "load_workbench_skill",
+    "load_workbench_skill", "outline_work", "revise_case_drafts",
     "get_workspace_context", "query_cases", "query_assets", "query_collections",
     "plan_work", "plan_test_points", "prepare_rewrite", "prepare_delete",
     "review_cases", "deduplicate_cases", "analyze_coverage", "answer_question",
@@ -67,6 +67,10 @@ def safe_event(event):
         clean["turn"] = event["turn"]
     if isinstance(event.get("tool"), str) and event["tool"] in TOOLS:
         clean["tool"] = event["tool"]
+        if event["type"] in {"tool_started", "tool_completed"}:
+            from casepilot_api.workbench_progress import progress_fields
+
+            clean.update(progress_fields(clean["tool"], event))
     if isinstance(event.get("error_code"), str) and event["error_code"] in ERROR_CODES:
         clean["error_code"] = event["error_code"]
     if (event["type"] == "tool_completed" and clean.get("tool") in {

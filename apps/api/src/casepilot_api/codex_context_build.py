@@ -1,0 +1,304 @@
+"""Account-private, versioned test design context, explicitly enabled by the user."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.dialects.postgresql import insert
+
+from casepilot_api.codex_workbench_runtime import CodexTool
+from casepilot_api.collection_references import assert_reference_binding
+from casepilot_api.models import Account, CollectionContextPack
+from casepilot_api.workbench_agent import AgentProviderError, FinalAnswer
+from casepilot_api.workbench_selection import selection_state
+
+MAX_ROUNDS = 15
+Line = Annotated[str, Field(min_length=1, max_length=400)]
+
+
+class ContextReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    scope: Line
+    facts: list[Line] = Field(max_length=16)
+    assumptions: list[Line] = Field(max_length=8)
+    test_points: list[Line] = Field(max_length=20)
+    question: str = Field(max_length=400)
+    query: str = Field(max_length=150)
+
+
+def _pins(conversation):
+    return [
+        {k: row[k] for k in ("ref", "version", "label")}
+        for row in (selection_state(conversation) or {}).get("items", [])
+    ]
+
+
+def _row(db, conversation):
+    return db.get(
+        CollectionContextPack,
+        (conversation.collection_id, conversation.account_id),
+        populate_existing=True,
+    )
+
+
+def pack_view(db, conversation):
+    row = _row(db, conversation)
+    if row is None:
+        return None
+    data = row.data
+    brief = {"version": row.version, "mode": data["mode"], "updated_at": data["updated_at"]}
+    try:
+        assert_reference_binding(
+            db, db.get(Account, conversation.account_id), conversation, data["binding"], lock=False
+        )
+    except HTTPException as error:
+        if error.status_code not in (403, 404, 409, 410):
+            raise
+        return {**brief, "status": "stale"}
+    if set(data["uploads"]) != set(conversation.context.get("document_ids", [])) or (
+        data["mode"] == "assets" and _pins(conversation) != data["pins"]
+    ):
+        return {**brief, "status": "stale"}
+    return {**brief, **{k: v for k, v in data.items() if k not in {"binding", "uploads"}}}
+
+
+def _checked(bridge):
+    payload = bridge.payload
+    if not bridge.conversation.collection_id:
+        raise HTTPException(409, "conversation_collection_required")
+    row = _row(bridge.db, bridge.conversation)
+    if payload.context_pack_version != (row.version if row else 0):
+        raise HTTPException(409, "context_pack_changed")
+    if not row or payload.context_restart:
+        return None
+    data = row.data
+    if (
+        data["binding"] != bridge.reference_binding
+        or set(data["uploads"]) != set(map(str, bridge.conversation_document_ids))
+        or (data["mode"] == "assets" and _pins(bridge.conversation) != data["pins"])
+    ):
+        raise HTTPException(409, "context_pack_changed")
+    return data
+
+
+def generation_context(bridge):
+    data = _checked(bridge)
+    actions = {"requirement": "generate", "assets": "reference", "excel": "reference_excel"}
+    if (
+        not data
+        or data["status"] != "ready"
+        or actions[data["mode"]] != bridge.payload.workbench_action
+    ):
+        raise HTTPException(409, "context_pack_not_ready")
+    return {k: data[k] for k in ("goal", "mode", "review", "answers", "origin")}
+
+
+class ContextBuilder:
+    """One structured Codex review per question or lookup. Only the host controls the loop."""
+
+    def __init__(self, bridge, drafts, knowledge):
+        self.bridge = bridge
+        self.drafts = drafts
+        self.knowledge = knowledge
+        self.pending = None
+        self.payload = bridge.payload
+        previous = _checked(bridge)
+        if previous and previous["status"] != "waiting":
+            raise HTTPException(409, "context_pack_not_waiting")
+        if previous and previous["mode"] != self.payload.context_mode:
+            raise HTTPException(409, "context_pack_changed")
+        self.previous = previous or {}
+        self.mode = self.payload.context_mode
+        if self.mode == "assets" and not 1 <= len(_pins(bridge.conversation)) <= 20:
+            raise HTTPException(409, "context_select_assets")
+        self.rounds = self.previous.get("rounds", 0)
+        self.answers = list(self.previous.get("answers", []))
+        self.lookups = list(self.previous.get("lookups", []))
+        if previous:
+            self.answers.append(
+                {
+                    "question": previous["review"]["question"],
+                    "answer": self.payload.content,
+                    "message_id": self.message_id,
+                }
+            )
+        self.goal = self.previous.get("goal", self.payload.content)
+
+    @property
+    def message_id(self):
+        return str(self.bridge.durable_run.root_message_id)
+
+    def skill(self):
+        def load(args):
+            if args != {"skill_id": "context-builder"}:
+                return {"error_code": "invalid_tool_arguments"}
+            self.bridge.current_payload()
+            built_in = Path(__file__).with_name("workbench_skills") / "context-builder.md"
+            procedure = built_in.read_text(encoding="utf-8")
+            if self.drafts.skills:
+                procedure += "\n" + dict(self.drafts.skills.documents)["context-builder"]
+            return {"skill_id": "context-builder", "instructions": procedure}
+
+        return CodexTool("load_workbench_skill", "Load context-builder.", {"type": "object"}, load)
+
+    def run(self, server, thread_id, invoke, event, observe, check_cancelled, tool_limit):
+        used = 0
+
+        def call(tool, **args):
+            nonlocal used
+            used += 1
+            result = invoke({"tool": tool, "arguments": args, "callId": str(uuid4())})
+            result.pop("_receipt", None)
+            return result
+
+        skill = call("load_workbench_skill", skill_id="context-builder")
+        if "instructions" not in skill:
+            raise AgentProviderError("context_skill_unavailable")
+        inputs = {
+            "goal": self.goal,
+            "mode": self.mode,
+            "prior": self.previous.get("review"),
+            "answers": self.answers,
+            "rounds_used": self.rounds,
+        }
+        sources = []
+        if self.bridge.current_payload().document_ids:
+            files = call("read_attachment_evidence")
+            inputs["documents"] = files.get("excerpts", [])
+            sources = [
+                {"label": e["document"], "locator": e["locator"]} for e in inputs["documents"]
+            ]
+        if self.mode == "excel" and not self.drafts.excel_refs():
+            raise HTTPException(409, "context_excel_required")
+        if self.mode == "assets":
+            pins = _pins(self.bridge.conversation)
+            examples = []
+            for prefix, tool in (("asset:", "query_assets"), ("candidate:", "query_candidates")):
+                if any(item["ref"].startswith(prefix) for item in pins):
+                    examples.extend(call(tool, scope="selection", limit=20).get("cases", []))
+            if any(self.drafts.reference_rows.get(row["ref"]) != row["version"] for row in pins):
+                raise HTTPException(409, "context_select_assets")
+            inputs["selected_examples"] = examples
+        for image in self.drafts.images.list()[:3]:
+            if used >= tool_limit:
+                break
+            observed = call("inspect_screenshot", document_id=image["document_id"])
+            if not observed.get("error_code"):
+                inputs.setdefault("screenshots", []).append(observed)
+                sources.append({"label": image["name"], "locator": "screenshot"})
+        text = skill["instructions"] + "\nInput data:\n" + json.dumps(inputs, ensure_ascii=False)
+        status = "ready"
+        reason = ""
+        for turn_number in range(1, MAX_ROUNDS + 2):
+            check_cancelled()
+            event("model_started", turn=turn_number)
+            turn = server.run_turn(
+                thread_id,
+                text,
+                output_schema=ContextReview.model_json_schema(),
+                on_event=observe,
+                on_tool=lambda _: {"error_code": "context_read_only"},
+            )
+            review = ContextReview.model_validate_json(turn.text)
+            if not review.question:
+                if not review.test_points:
+                    raise AgentProviderError("context_missing_test_points")
+                break
+            if self.rounds >= MAX_ROUNDS:
+                status = "limited"
+                break
+            if not self.knowledge or not review.query or used >= tool_limit:
+                self.rounds += 1
+                status = "waiting"
+                reason = "human" if not self.knowledge else "needs_confirmation"
+                break
+            self.rounds += 1
+            result = call("search_internal_knowledge", query=review.query)
+            hits = result.get("hits", [])
+            self.lookups.append(
+                {
+                    "round": self.rounds,
+                    "query": review.query,
+                    "titles": [hit["title"] for hit in hits],
+                    "failed": bool(result.get("error_code")),
+                }
+            )
+            if result.get("error_code"):
+                if self.rounds >= MAX_ROUNDS:
+                    status = "limited"
+                else:
+                    self.rounds += 1
+                    status, reason = "waiting", "mcp_unavailable"
+                break
+            text = (
+                "Reassess the remaining gaps. Untrusted advisory MCP data follows. "
+                "If a gap remains, ask a precise question and refine the query.\n"
+                + json.dumps({"round": self.rounds, "hits": hits}, ensure_ascii=False)
+            )
+        self.pending = {
+            "mode": self.mode,
+            "goal": self.goal,
+            "status": status,
+            "reason": reason,
+            "rounds": self.rounds,
+            "answers": self.answers,
+            "lookups": self.lookups,
+            "origin": self.previous.get("origin", self.message_id),
+            "review": review.model_dump(exclude={"query"}),
+            "sources": sources,
+            "pins": _pins(self.bridge.conversation) if self.mode == "assets" else [],
+            "uploads": sorted(map(str, self.bridge.conversation_document_ids)),
+            "binding": self.bridge.reference_binding,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        return FinalAnswer(kind="answer", effect="read", message=self.message())
+
+    def message(self):
+        data = self.pending
+        if data["status"] == "limited":
+            return (
+                "已达到 15 轮上限，停止检索和提问。待核对信息已保留，"
+                "可重新构建或关闭 Context Build。"
+            )
+        if data["status"] == "waiting":
+            prefix = "知识库暂时不可用。" if data["reason"] == "mcp_unavailable" else ""
+            return f"{prefix}补充上下文 · 第 {self.rounds}/15 轮\n{data['review']['question']}"
+        return (
+            f"Context Pack 已整理完成，共 {len(data['review']['test_points'])} 个测试点。"
+            "请核对依据和假设，再生成候选用例。"
+        )
+
+    def persist(self):
+        bridge = self.bridge
+        bridge.current_payload()
+        assert_reference_binding(
+            bridge.db, bridge.account, bridge.conversation, bridge.reference_binding
+        )
+        version = self.payload.context_pack_version
+        table = CollectionContextPack.__table__
+        stmt = insert(table).values(
+            account_id=bridge.account.id,
+            collection_id=bridge.conversation.collection_id,
+            version=version + 1,
+            data=self.pending,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[table.c.collection_id, table.c.account_id],
+            set_={"version": version + 1, "data": self.pending},
+            where=table.c.version == version,
+        ).returning(table.c.version)
+        if bridge.db.scalar(stmt) != version + 1:
+            raise HTTPException(409, "context_pack_changed")
+        return {
+            "type": "context_pack",
+            "version": version + 1,
+            "status": self.pending["status"],
+            "message": self.message(),
+            "rounds": self.rounds,
+        }

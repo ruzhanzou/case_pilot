@@ -24,6 +24,8 @@ from casepilot_api.task_outbox import enqueue_task
 router = APIRouter(prefix="/api/v1", tags=["knowledge"])
 settings = get_settings()
 DbSession = Annotated[Session, Depends(get_db_session)]
+VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
+INLINE_TYPES = {**VIDEO_TYPES, ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 ALLOWED_EXTENSIONS = {
     ".pdf",
     ".docx",
@@ -52,6 +54,12 @@ ALLOWED_MIME_TYPES = {
 
 
 def _signature_matches(extension: str, content: bytes) -> bool:
+    if extension in {".mp4", ".mov"}:
+        return len(content) >= 16 and content[4:8] == b"ftyp" and content[8:12] not in {
+            b"avif", b"heic", b"mif1", b"heix",
+        }
+    if extension == ".webm":
+        return content.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in content[:256]
     if extension == ".pdf":
         return content.startswith(b"%PDF-")
     if extension in {".docx", ".xlsx"}:
@@ -114,7 +122,9 @@ def _store_uploads(
         original_name = Path(upload.filename or "document").name
         extension = Path(original_name).suffix.lower()
         mime_type = (upload.content_type or "application/octet-stream").lower()
-        if extension not in ALLOWED_EXTENSIONS or mime_type not in ALLOWED_MIME_TYPES:
+        if extension in VIDEO_TYPES and persistence == "temporary":
+            mime_type = VIDEO_TYPES[extension]
+        elif extension not in ALLOWED_EXTENSIONS or mime_type not in ALLOWED_MIME_TYPES:
             raise HTTPException(status_code=415, detail="unsupported_document_type")
         content = upload.file.read(settings.knowledge_max_file_bytes + 1)
         if not content or len(content) > settings.knowledge_max_file_bytes:
@@ -334,6 +344,22 @@ def download_knowledge_document(document_id: UUID, account: CurrentAccount, db: 
     )
 
 
+@router.get("/knowledge-documents/{document_id}/media")
+def preview_media(document_id: UUID, account: CurrentAccount, db: DbSession):
+    document = _get_document(db, account.id, document_id)
+    root = Path(settings.knowledge_storage_path).resolve()
+    path = (root / document.storage_key).resolve()
+    mime = INLINE_TYPES.get(path.suffix.lower())
+    if not mime or mime != document.mime_type:
+        raise HTTPException(415, "unsupported_document_type")
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(404, "knowledge_document_not_found")
+    # FileResponse supports byte ranges for seeking without loading the full video.
+    return FileResponse(path, media_type=mime, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/knowledge-documents/{document_id}/preview")
 def preview_knowledge_document(document_id: UUID, account: CurrentAccount, db: DbSession):
     document = _get_document(db, account.id, document_id)
@@ -347,4 +373,12 @@ def preview_knowledge_document(document_id: UUID, account: CurrentAccount, db: D
         .limit(101)
     ).all()
     content = "\n\n".join(chunks[:100])
-    return {"content": content[:100_000], "truncated": len(chunks) > 100 or len(content) > 100_000}
+    result = {"content": content[:100_000],
+              "truncated": len(chunks) > 100 or len(content) > 100_000}
+    if Path(document.storage_key).suffix.lower() in {".xlsx", ".xls", ".csv"}:
+        table = db.scalar(select(KnowledgeChunk.chunk_metadata["table_preview"]).where(
+            KnowledgeChunk.document_id == document.id, KnowledgeChunk.chunk_type == "parent",
+        ).order_by(KnowledgeChunk.ordinal).limit(1))
+        if table:
+            return {"content": "", **table}
+    return result

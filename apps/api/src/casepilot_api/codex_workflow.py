@@ -1,0 +1,267 @@
+"""Small, server-owned projections for handoffs between independent Codex turns."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+
+from casepilot_api.codex_workbench_runtime import CodexTool
+from casepilot_api.models import CollectionCaseMembership, TestCase, TestCaseRevision
+from casepilot_api.workbench_selection import selection_state
+
+
+def workflow(conversation):
+    return (
+        (conversation.context or {}).get("codex_flows", {}).get(str(conversation.collection_id), {})
+    )
+
+
+def record_step(conversation, kind, *, count=0, **updates):
+    context = conversation.context or {}
+    flows = dict(context.get("codex_flows", {}))
+    key = str(conversation.collection_id)
+    flow = dict(flows.get(key, {}))
+    event = {"kind": kind, "count": count, "at": datetime.now(UTC).isoformat()}
+    flow["events"] = [*flow.get("events", []), event][-40:]
+    flow.update(updates)
+    flows[key] = flow
+    conversation.context = {**context, "codex_flows": flows}
+
+
+def compact_flow(conversation, action=None):
+    """Just enough to resolve 'those gaps', 'the last batch' and 'that Playlist'."""
+    flow = workflow(conversation)
+    if action and action != "fill_gaps":
+        return {}
+    result = {}
+    if report := flow.get("coverage"):
+        result["coverage"] = {
+            "id": report["id"],
+            "gaps": [
+                {"id": item["id"], "point": item["point"], "reason": item["reason"]}
+                for item in report["points"]
+                if item["status"] in {"missing", "partial"}
+            ],
+        }
+    if action:
+        return result
+    if saved := flow.get("adopted"):
+        result["last_adoption"] = {"count": len(saved), "use": "get_workspace_context"}
+    if playlist := flow.get("playlist"):
+        result["last_playlist"] = {"id": playlist["resource_id"], "name": playlist["name"]}
+    if task := flow.get("execute_task"):
+        result["last_task"] = {"id": task["resource_id"], "created_only": True}
+    return result
+
+
+class Point(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    point: str = Field(min_length=1, max_length=160)
+    status: Literal["covered", "partial", "missing", "unknown"]
+    reason: str = Field(min_length=1, max_length=280)
+    refs: list[str] = Field(max_length=8)
+
+
+class Coverage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    points: list[Point] = Field(min_length=1, max_length=20)
+
+
+def _key(case):
+    def norm(text):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or "")).casefold()
+
+    return (
+        tuple(norm(x) for x in case.get("preconditions", [])),
+        tuple((norm(s["action"]), norm(s["expected"])) for s in case["steps"]),
+    )
+
+
+def duplicate_titles(bridge, snapshots):
+    # The model may miss duplicates even after observing the exact existing steps.
+    seen = set()
+    duplicates = []
+    for case in snapshots:
+        key = _key(case)
+        if key in seen:
+            duplicates.append(case["title"])
+        seen.add(key)
+    query = (
+        select(TestCaseRevision.title, TestCaseRevision.preconditions, TestCaseRevision.steps)
+        .join(TestCase, TestCase.current_revision_id == TestCaseRevision.id)
+        .join(CollectionCaseMembership, CollectionCaseMembership.test_case_id == TestCase.id)
+        .where(
+            CollectionCaseMembership.collection_id == bridge.conversation.collection_id,
+            TestCase.space_id == bridge.conversation.space_id,
+            TestCase.deleted_at.is_(None),
+            func.jsonb_array_length(TestCaseRevision.steps).in_({len(k[1]) for k in seen}),
+            func.jsonb_array_length(TestCaseRevision.preconditions).in_({len(k[0]) for k in seen}),
+        )
+        .execution_options(yield_per=250)
+    )
+    for title, conditions, steps in bridge.db.execute(query):
+        if _key({"preconditions": conditions, "steps": steps}) in seen:
+            duplicates.append(title)
+            if len(duplicates) >= 5:
+                break
+    return duplicates[:5]
+
+
+class CoverageSession:
+    """Track only data observed in this request, without auto-selecting search hits."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.observed = {}
+        self.read = False
+        self.partial = False
+        self.report = None
+        self.collection = None
+
+    def observe(self, item):
+        if not item.get("receipt") or item["tool"] not in {
+            "query_assets",
+            "search_case_assets",
+            "get_case_asset",
+        }:
+            return
+        collection = self.bridge.conversation.collection_id
+        if collection != self.collection:
+            self.collection = collection
+            self.observed.clear()
+            self.partial = False
+            self.report = None
+        self.read = True
+        data = item["result"]
+        self.partial |= bool(
+            data.get("truncated")
+            or data.get("has_more")
+            or data.get("status") == "detail_truncated"
+        )
+        for row in [data["case"]] if "case" in data else data["cases"]:
+            snap = row.get("snapshot") or row
+            if self.observed.get(row["ref"], {}).get("details") and not snap.get("steps"):
+                continue
+            self.observed[row["ref"]] = {
+                "ref": row["ref"],
+                "version": row["version"],
+                "title": snap["title"],
+                "details": bool(snap.get("steps") and not row.get("snapshot_truncated")),
+            }
+
+    def tool(self):
+        return CodexTool(
+            "analyze_coverage",
+            "After searching formal cases compare required behavior with observed steps. "
+            "Record points and reasons, using exact asset refs for matches. Read details "
+            "before marking covered/partial. For partial describe only the remaining gap. "
+            "Missing can have empty refs. Unknown means product clarification is needed.",
+            Coverage.model_json_schema(),
+            self.analyze,
+        )
+
+    def analyze(self, args):
+        data = Coverage.model_validate(args)
+        self.bridge.authorize()
+        conv = self.bridge.conversation
+        if not self.read or self.collection != conv.collection_id:
+            return {"error_code": "query_assets_before_coverage"}
+        points = []
+        for i, point in enumerate(data.points, 1):
+            if any(ref not in self.observed for ref in point.refs):
+                return {"error_code": "coverage_requires_observed_refs"}
+            if point.status in {"covered", "partial"} and (
+                not point.refs or any(not self.observed[r]["details"] for r in point.refs)
+            ):
+                return {"error_code": "read_case_details_before_comparison"}
+            points.append({"id": f"G{i}", **point.model_dump()})
+        # A missing point also depends on the cases considered, even when it has no matches.
+        pins = list(self.observed.values())
+        if len(pins) > 100:
+            return {"error_code": "coverage_scope_too_large"}
+        self.report = {
+            "id": str(uuid4()),
+            "points": points,
+            "sources": pins,
+            "message_id": str(self.bridge.durable_run.root_message_id),
+            "observed_count": len(self.observed),
+            "partial_search": self.partial or any(not pin["details"] for pin in pins),
+            "collection_id": str(conv.collection_id),
+            "selection_version": (selection_state(conv) or {}).get("version", 0),
+        }
+        self.validate(self.report)
+        return {
+            "report_id": self.report["id"],
+            "partial_search": self.report["partial_search"],
+            "gaps": [p["id"] for p in points if p["status"] in {"missing", "partial"}],
+        }
+
+    def validate(self, report):
+        conv = self.bridge.conversation
+        if report["collection_id"] != str(conv.collection_id) or report["selection_version"] != (
+            selection_state(conv) or {}
+        ).get("version", 0):
+            raise HTTPException(409, "coverage_scope_changed")
+        self.bridge.authorize()
+        if report["sources"]:
+            expected = {
+                UUID(pin["ref"].removeprefix("asset:")): UUID(pin["version"])
+                for pin in report["sources"]
+            }
+            current = dict(
+                self.bridge.db.execute(
+                    select(TestCase.id, TestCase.current_revision_id).where(
+                        TestCase.id.in_(expected.keys()),
+                        TestCase.space_id == conv.space_id,
+                        TestCase.deleted_at.is_(None),
+                    )
+                ).all()
+            )
+            if current != expected:
+                raise HTTPException(409, "coverage_scope_changed")
+
+    def persist(self):
+        if self.report:
+            self.validate(self.report)
+            record_step(
+                self.bridge.conversation,
+                "coverage",
+                count=len(self.report["points"]),
+                coverage=self.report,
+            )
+        return self.report
+
+
+def adopted_pins(conversation):
+    """Only an adoption that just cleared its own selection may provide empty-scope pins."""
+    flow = workflow(conversation)
+    state = selection_state(conversation)
+    if not state or state["items"] or state["version"] != flow.get("adopted_selection_version"):
+        return {}
+    return {row["case_id"]: row["revision_id"] for row in flow.get("adopted", [])}
+
+
+def adoption_replay(db, conversation, payload):
+    """A repeated, identical approval returns the pinned revisions, never a new write."""
+    from casepilot_api.case_management import case_to_view
+
+    saved = workflow(conversation).get("adopted", [])
+    if not saved or len(payload.candidate_ids) != len(saved):
+        return None
+    ids = {UUID(row["candidate_id"]): row["version"] for row in saved}
+    if set(payload.candidate_ids) != set(ids) or ids != payload.candidate_versions:
+        return None
+    result = []
+    for row in saved:
+        case = db.get(TestCase, UUID(row["case_id"]))
+        if not case or case.space_id != conversation.space_id or case.deleted_at is not None:
+            raise HTTPException(409, "candidate_source_job_changed")
+        result.append(case_to_view(db, case, UUID(row["revision_id"])))
+    return result

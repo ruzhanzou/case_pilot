@@ -1,4 +1,5 @@
 "use client";
+import { AgentTimeline } from "./agent-timeline";
 import { parseAgentActivity, verifiedAgentEffect } from "@/lib/workbench-agent-activity";
 import { agentToolLabels } from "@/lib/workbench-agent-tool-labels";
 import { useI18n } from "@/lib/i18n";
@@ -12,7 +13,7 @@ export function WorkbenchAgentActivity({ value }: { value: unknown }) {
   const interrupted = ["failed", "cancelled", "invalidated", "budget_exhausted"].includes(domainStatus);
   const names = agentToolLabels(pick);
   const business = activity.business_outcome;
-  const noExecution = business && ["not_executed", "context_observed", "planned"].includes(business.activity);
+  const noExecution = business && !activity.events.some(event => event.skill_id === "context-builder") && ["not_executed", "context_observed", "planned"].includes(business.activity);
   const businessLabel = business ? {
     not_executed: pick("No business operation executed", "未执行业务操作"),
     context_observed: pick("Context read only; no task or diff created", "仅观察上下文；未创建任务或差异"),
@@ -48,8 +49,10 @@ export function WorkbenchAnswerBoundary({ value }: { value: unknown }) {
     preparation_recorded: pick("Preparation recorded, not application", "已记录准备操作，不代表应用"),
     failed: pick("Failed", "失败"), cancelled: pick("Cancelled", "已取消"),
   };
-  return <section aria-label={pick("Verified execution summary", "已核验执行摘要")}>
-    <strong>{pick("Execution evidence", "执行证据")}</strong>
+  return <section className="agent-summary" aria-label={pick("Verified execution summary", "已核验执行摘要")}>
+    <AgentTimeline events={activity.events} />
+    <details>
+      <summary>{pick("Execution evidence", "执行证据")} · {sections?.actions.length ?? 0}</summary>
     {!sections ? <p>{pick("This historical message has no partitioned execution evidence. Its prose is unverified; use the task and review records.", "此历史消息没有分区执行证据，正文未核实；请以任务和审阅记录为准。")}</p>
       : sections.actions.length === 0 ? <p>{pick("No tool operation recorded in this turn. An explanation is not an execution receipt.", "本轮没有工具操作记录；解释内容不代表操作已执行。")}</p>
       : <ul>{sections.actions.map(a => <li key={a.receipt_id}>{names[a.tool] ?? a.tool} — {states[a.state]}</li>)}</ul>}
@@ -69,6 +72,7 @@ export function WorkbenchAnswerBoundary({ value }: { value: unknown }) {
       })}</ul>
       {(read.truncated || read.has_more) && <p>{pick("More results exist; this is not the full result set.", "还有其他结果；此处不是全部结果。")}</p>}
     </details>)}
+    </details>
     {activity.durable_run?.plan.steps.length ? <ol>{activity.durable_run.plan.steps.map((step, index) => <li key={index}>
       {step.description} — {step.status === "completed" ? pick("Step completed", "步骤已完成")
         : index === activity.durable_run?.cursor ? pick("Current step; check task/review state", "当前步骤；请查看任务或确认状态")
@@ -76,6 +80,6 @@ export function WorkbenchAnswerBoundary({ value }: { value: unknown }) {
     </li>)}</ol> : null}
     {["failed", "cancelled", "invalidated"].includes(activity.durable_run?.status ?? activity.status)
       && <p>{pick("This task stopped; earlier read results do not prove the remaining work completed.", "任务已停止；此前读取结果不代表剩余工作完成。")}</p>}
-    <strong>{pick("Explanation and analysis — not execution evidence", "解释与分析——不作为执行凭证")}</strong>
+    {sections?.actions.some(item => item.state === "awaiting_review") && <small>{pick("Awaiting review", "待人工确认")}</small>}
   </section>;
 }

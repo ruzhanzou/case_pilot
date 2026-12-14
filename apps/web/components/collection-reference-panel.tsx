@@ -7,8 +7,8 @@ import {
   type CollectionReferencesDto, type KnowledgeSourceDto, type WorkspaceReferenceContextDto,
 } from "@/lib/casepilot-api";
 
-export function CollectionReferencePanel({ spaceId, collectionId, conversationId, revision }: {
-  spaceId: string; collectionId: string; conversationId: string; revision: string;
+export function CollectionReferencePanel({ spaceId, collectionId, conversationId, revision, onChanged }: {
+  spaceId: string; collectionId: string; conversationId: string; revision: string; onChanged?: () => void;
 }) {
   const [stored, setStored] = useState<CollectionReferencesDto | null>(null);
   const [catalog, setCatalog] = useState<KnowledgeSourceDto[]>([]);
@@ -45,6 +45,7 @@ export function CollectionReferencePanel({ spaceId, collectionId, conversationId
     try {
       const result = await updateCollectionReferences(collectionId, stored.version, selected);
       dirty.current = false; setStored(result);
+      onChanged?.();
       setContext(await getWorkspaceReferenceContext(conversationId).catch(() => null));
     } catch {
       setError("保存未完成：资料或版本可能已变化。请重新加载后核对，不会自动覆盖新版本。");

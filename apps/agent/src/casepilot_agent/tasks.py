@@ -3566,6 +3566,13 @@ def index_knowledge_source(source_id: str) -> dict[str, Any]:
                         error_code=None,
                     )
                 path = Path(settings.knowledge_storage_path) / document["storage_key"]
+                if full_text_only and document["mime_type"].startswith("video/"):
+                    # The original is available for playback. No placeholder text or embeddings.
+                    with store.connection() as connection:
+                        store.replace_document_chunks(connection, document, [])
+                        store.update_document(connection, document["id"], status="ready",
+                                              error_code=None)
+                    continue
                 if (source["persistence"] == "temporary"
                         and document["mime_type"].startswith("image/")):
                     from PIL import Image
@@ -3581,9 +3588,12 @@ def index_knowledge_source(source_id: str) -> dict[str, Any]:
                     blocks = parse_document(path, document["mime_type"])
                 if not blocks or not any(block.content.strip() for block in blocks):
                     raise DocumentTextUnavailable("document_contains_no_extractable_text")
+                preview = None
                 if path.suffix.lower() in {".xlsx", ".xls"}:
+                    from casepilot_agent.knowledge import table_preview
                     from casepilot_agent.spreadsheet_cases import organize_spreadsheet_cases
 
+                    preview = table_preview(blocks)
                     blocks = organize_spreadsheet_cases(
                         blocks,
                         create_provider(settings.provider),
@@ -3593,6 +3603,8 @@ def index_knowledge_source(source_id: str) -> dict[str, Any]:
                     title=document["original_name"],
                     blocks=blocks,
                 )
+                if preview and chunks:
+                    chunks[0]["metadata"] = {**chunks[0]["metadata"], "table_preview": preview}
                 document_degraded = embedding_provider is None and not full_text_only
                 if embedding_provider is not None:
                     try:

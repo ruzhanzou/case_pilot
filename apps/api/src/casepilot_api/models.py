@@ -153,6 +153,22 @@ class CaseCollection(TimestampMixin, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class CollectionContextPack(Base):
+    """Current private context for one account in one collection."""
+
+    __tablename__ = "collection_context_packs"
+
+    collection_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("case_collections.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    account_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
 class CollectionReference(Base):
     __tablename__ = "collection_references"
 

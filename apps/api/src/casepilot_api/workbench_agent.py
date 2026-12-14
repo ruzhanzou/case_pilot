@@ -219,7 +219,8 @@ def _close_worker_loop():
 
 
 QUERY_ACTION_TOOLS = {
-    "CASE_QUERY": frozenset({"query_assets", "query_candidates", "query_uploaded_cases"}),
+    "CASE_QUERY": frozenset({"query_assets", "query_candidates", "query_uploaded_cases",
+                             "search_case_assets", "get_case_asset"}),
     "COLLECTION_QUERY": frozenset({"query_collections"}),
 }
 
@@ -345,7 +346,12 @@ class WorkbenchAgent:
                     result = {"error_code": "invalid_tool_arguments",
                               "argument_errors": argument_diagnostic(error)}
                 else:
-                    emit("tool_started", tool=spec.name)
+                    from casepilot_api.workbench_progress import progress_fields
+
+                    progress = progress_fields(
+                        spec.name, {"skill_id": getattr(params, "skill_id", None)},
+                    )
+                    emit("tool_started", tool=spec.name, **progress)
                     check_cancelled()
                     phase = "handler"
                     try:

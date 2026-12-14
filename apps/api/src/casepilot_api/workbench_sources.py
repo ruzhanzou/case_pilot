@@ -30,10 +30,16 @@ def uploaded_row_identity(document_id, sheet, row):
     return f"upload:{document_id}:{sha256(str(sheet).encode()).hexdigest()[:16]}:{row}"
 
 
-def bounded_rows(rows, max_chars=60000):
+def bounded_rows(rows, max_chars=60000, *, compact=False):
     output, size = [], 0
     for original in rows:
         item = deepcopy(original)
+        if compact and "snapshot" in item:
+            # Audit excerpts must not crowd the actual steps out of the page.
+            item["snapshot"] = {k: v for k, v in item["snapshot"].items() if k in {
+                "title", "description", "priority", "module", "case_type", "tags",
+                "preconditions", "steps",
+            }}
         encoded = json.dumps(item, ensure_ascii=False)
         if len(encoded) > 12000 and "snapshot" in item:
             snapshot = item["snapshot"]
@@ -50,7 +56,8 @@ def bounded_rows(rows, max_chars=60000):
 
 
 class WorkbenchSources:
-    def __init__(self, db, account, conversation, payload=None):
+    def __init__(self, db, account, conversation, payload=None, *, compact=False):
+        self.compact = compact
         self.db, self.account, self.conversation, self.payload = db, account, conversation, payload
 
     def query_assets(
@@ -122,7 +129,7 @@ class WorkbenchSources:
                     "snapshot": snapshot,
                 }
             )
-        result = bounded_rows(cases)
+        result = bounded_rows(cases, compact=self.compact)
         result.update(
             {
                 "search_mode": "title_literal_substring" if search else "catalog",
@@ -137,23 +144,35 @@ class WorkbenchSources:
     def resolve_assets(self, targets):
         return _resolve_sources(self.db, self.account, self.conversation, targets)
 
-    def query_candidates(self, limit=30, offset=0):
+    def query_candidates(self, limit=30, offset=0, *, scope="current_collection",
+                         search="", priorities=(), collection_ids=()):
         authorize(self.db, self.account, self.conversation)
         # Latest across ALL lifecycle statuses: old candidate must not resurface.
-        latest = {}
-        rows = self.db.scalars(
-            select(WorkspaceCandidate)
-            .where(
-                WorkspaceCandidate.conversation_id == self.conversation.id,
-                active_candidate_scope(self.conversation.collection_id),
-            )
-            .order_by(WorkspaceCandidate.ref, WorkspaceCandidate.version.desc())
-            .limit(1001)
+        limit, offset = min(max(limit, 1), 100), max(offset, 0)
+        latest = select(WorkspaceCandidate.id).where(
+            WorkspaceCandidate.conversation_id == self.conversation.id,
+            active_candidate_scope(self.conversation.collection_id),
+        ).distinct(WorkspaceCandidate.ref).order_by(
+            WorkspaceCandidate.ref, WorkspaceCandidate.version.desc(),
         )
-        scanned = 0
-        for row in rows:
-            scanned += 1
-            latest.setdefault(row.ref, row)
+        query = select(WorkspaceCandidate).where(
+            WorkspaceCandidate.id.in_(latest), WorkspaceCandidate.status == "candidate",
+        )
+        if scope == "selection":
+            selected = (selection_state(self.conversation) or {}).get("items", [])
+            query = query.where(WorkspaceCandidate.ref.in_([
+                item["candidate_ref"] for item in selected if item["kind"] == "candidate"
+            ]))
+        if collection_ids and self.conversation.collection_id not in collection_ids:
+            query = query.where(False)
+        if search:
+            query = query.where(WorkspaceCandidate.snapshot["title"].astext.icontains(
+                search, autoescape=True))
+        if priorities:
+            query = query.where(WorkspaceCandidate.snapshot["priority"].astext.in_(priorities))
+        rows = list(self.db.scalars(query.order_by(
+            WorkspaceCandidate.position, WorkspaceCandidate.id,
+        ).offset(offset).limit(limit + 1)))
         cases = [
             {
                 "ref": f"candidate:{r.ref}",
@@ -166,16 +185,14 @@ class WorkbenchSources:
                 },
                 "snapshot": deepcopy(r.snapshot),
             }
-            for r in latest.values()
-            if r.status == "candidate"
+            for r in rows[:limit]
         ]
-        limit, offset = min(max(limit, 1), 100), max(offset, 0)
-        result = bounded_rows(cases[offset : offset + limit])
+        result = bounded_rows(cases, compact=self.compact)
         result.update(
             {
-                "has_more": len(cases) > offset + limit or scanned > 1000 or result["truncated"],
+                "has_more": len(rows) > limit or result["truncated"],
                 "next_offset": offset + len(result["cases"]),
-                "scan_truncated": scanned > 1000,
+                "scan_truncated": False,
             }
         )
         return result

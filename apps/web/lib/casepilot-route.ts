@@ -6,7 +6,8 @@ export type CasePilotRoute =
     }
   | { page: "knowledge" }
   | { page: "library"; collectionId?: string; caseId?: string }
-  | { page: "execution"; collectionId?: string };
+  | { page: "playlists"; playlistId?: string }
+  | { page: "execution"; collectionId?: string; runId?: string; playlistId?: string };
 
 function segment(value: string | undefined): string | undefined {
   return value ? decodeURIComponent(value) : undefined;
@@ -33,7 +34,10 @@ export function parseCasePilotRoute(
       caseId: segment(id),
     };
   }
+  if (section === "playlists") return { page: "playlists", playlistId: segment(resource) };
   if (section === "executions") {
+    if (resource === "tasks" && id) return { page: "execution", runId: segment(id) };
+    if (resource === "new" && id) return { page: "execution", playlistId: segment(id) };
     return { page: "execution", collectionId: segment(resource) };
   }
   return { page: "workbench" };
@@ -45,7 +49,10 @@ function encode(value: string): string {
 
 export function casePilotPath(route: CasePilotRoute): string {
   if (route.page === "knowledge") return "/knowledge";
+  if (route.page === "playlists") return route.playlistId ? `/playlists/${encode(route.playlistId)}` : "/playlists";
   if (route.page === "execution") {
+    if (route.runId) return `/executions/tasks/${encode(route.runId)}`;
+    if (route.playlistId) return `/executions/new/${encode(route.playlistId)}`;
     return route.collectionId
       ? `/executions/${encode(route.collectionId)}`
       : "/executions";

@@ -1753,6 +1753,7 @@ def execution_run_to_view(
     assignees = execution_run_assignees(db, run)
     return ExecutionRunView(
         id=run.id,
+        space_id=run.space_id,
         collection_id=run.collection_id,
         collection_name=collection.name if collection else None,
         playlist_id=run.playlist_id,

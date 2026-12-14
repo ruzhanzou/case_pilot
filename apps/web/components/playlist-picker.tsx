@@ -16,6 +16,8 @@ import {
 } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import {
+  ArrowUp,
+  ArrowDown,
   Check,
   ChevronDown,
   ChevronRight,
@@ -41,6 +43,8 @@ type PlaylistPickerProps = {
   seedCollectionId: string;
   requestId: number;
   creationSessionId?: string;
+  initialId?: string;
+  management?: boolean;
   selectedPlaylistId: string;
   onSelect: (playlist: PlaylistDto | null) => void;
   onError: (message: string) => void;
@@ -122,12 +126,17 @@ function PlaylistPickerSession({
   seedCollectionId,
   requestId,
   creationSessionId,
+  initialId,
+  management,
   selectedPlaylistId,
   onSelect,
   onError,
 }: PlaylistPickerProps) {
   const { pick } = useI18n();
   const [playlists, setPlaylists] = useState<PlaylistDto[]>([]);
+  const [filter, setFilter] = useState("");
+  const visible = playlists.filter(item => item.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const current = selectedPlaylistId ? playlists.find(item => item.id === selectedPlaylistId) : playlists[0];
   const [allCases, setAllCases] = useState<TestCaseDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -136,6 +145,13 @@ function PlaylistPickerSession({
   const [awaitingSeedChoice, setAwaitingSeedChoice] = useState(false);
   const [name, setName] = useState("");
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  function moveCase(index: number, offset: number) {
+    setSelectedCaseIds(ids => {
+      const next = [...ids];
+      next.splice(index + offset, 0, ...next.splice(index, 1));
+      return next;
+    });
+  }
   const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
   const [collapsedSelectedCollectionIds, setCollapsedSelectedCollectionIds] = useState<string[]>([]);
   const [collapsedSearchCollectionIds, setCollapsedSearchCollectionIds] = useState<string[]>([]);
@@ -277,6 +293,13 @@ function PlaylistPickerSession({
           item.cases.flatMap((entry) => entry.test_case ? [entry.test_case] : []),
         )]);
         resetDraft();
+        if (management) return;
+        if (initialId) {
+          const item = playlistItems.find(p => p.id === initialId);
+          onSelect(item ?? null);
+          if (!item) onError(pick("Playlist unavailable in this space.", "当前空间中该 Playlist 不可用。"));
+          return;
+        }
         if (creationSession) {
           if (creationSession.space_id !== spaceId) {
             onError(pick("This Playlist creation session belongs to another space.", "Playlist 创建会话不属于当前空间。"));
@@ -356,6 +379,7 @@ function PlaylistPickerSession({
   }, [editing, loading, spaceId, requestId, query, searchOffset, searchRetry]);
 
   const selectPlaylist = (playlist: PlaylistDto) => {
+    onError("");
     editorEpoch.current += 1;
     setSaving(false);
     setEditing(false);
@@ -502,7 +526,7 @@ function PlaylistPickerSession({
       setPlaylists((current) => current.filter((item) => item.id !== playlist.id));
       if (editorEpoch.current !== epoch) return;
       const next = playlists.filter((item) => item.id !== playlist.id);
-      if (selectedPlaylistId === playlist.id) onSelect(next[0] ?? null);
+      if (current?.id === playlist.id) onSelect(next[0] ?? null);
       if (editingId === playlist.id) resetDraft();
     } catch (caught) {
       if (!mounted.current || editorEpoch.current !== epoch) return;
@@ -539,17 +563,20 @@ function PlaylistPickerSession({
     <div className="playlist-picker">
       <div className="playlist-picker__saved">
         <div className="playlist-picker__title">
-          <div><strong>{pick("Execution Playlist *", "执行 Playlist *")}</strong><span>{pick("Save an explicit case list for reuse", "保存明确用例清单，可反复创建任务")}</span></div>
+          {management ? <strong>{pick("All", "全部清单")} · {playlists.length}</strong> :
+            <div><strong>{pick("Execution Playlist *", "执行 Playlist *")}</strong><span>{pick("Save an explicit case list for reuse", "保存明确用例清单，可反复创建任务")}</span></div>}
           <button type="button" onClick={() => { resetDraft(); setEditing(true); onSelect(null); }}>
             <ListPlus size={15} /> {pick("New Playlist", "新建 Playlist")}
           </button>
         </div>
-        {!playlists.length ? (
+        {management && <input type="search" value={filter} onChange={event => setFilter(event.target.value)}
+          placeholder={pick("Search by name", "搜索 Playlist 名称")} aria-label={pick("Find Playlist", "查找 Playlist")} />}
+        {playlists.length && !visible.length ? <p>{pick("No matches", "没有匹配的清单")}</p> : !playlists.length ? (
           <p className="playlist-empty">{pick("No Playlists yet. Create one first.", "暂无 Playlist，请先创建。")}</p>
         ) : (
           <div className="playlist-saved-list">
-            {playlists.map((playlist) => (
-              <div key={playlist.id} className={playlist.id === selectedPlaylistId ? "is-active" : ""}>
+            {visible.map((playlist) => (
+              <div key={playlist.id} className={playlist.id === (management && !editing ? current?.id : selectedPlaylistId) ? "is-active" : ""}>
                 <button type="button" onClick={() => selectPlaylist(playlist)}>
                   <strong>{playlist.name}</strong>
                   <span>{pick(`From ${playlist.source_collection_ids.length} collections · ${playlist.case_count} cases`, `来自 ${playlist.source_collection_ids.length} 个集合 · ${playlist.case_count} 条用例`)}</span>
@@ -563,12 +590,35 @@ function PlaylistPickerSession({
         )}
       </div>
 
+      {management && !editing && <section className="playlist-details">
+        {!current ? <p>{selectedPlaylistId ? pick("Playlist unavailable in this space.", "当前空间中该 Playlist 不可用。") :
+          pick("Create a Playlist to organize cases in execution order.", "新建 Playlist，按执行顺序整理跨集合用例。")}</p> : <>
+          <header><div><h2>{current.name}</h2><span>{current.source_collection_names.join(" · ")} · {current.case_count} {pick("cases", "条用例")}</span></div>
+            {!current.unavailable_case_ids.length && current.case_count > 0 ?
+              <a className="management-button management-button--primary" href={`/executions/new/${encodeURIComponent(current.id)}`}>{pick("Create task", "创建执行任务")}</a>
+              : <button className="management-button" type="button" onClick={() => editPlaylist(current)}>{pick("Fix unavailable cases", "处理不可用用例")}</button>}
+          </header>
+          <ol>{current.cases.map(({case_id, test_case: item, available}) =>
+            <li key={case_id}>{item && available ? <details>
+              <summary>{item.title} <small>{item.case_key} · v{item.revision_number} · {item.priority}</small></summary>
+              {item.preconditions.length > 0 && <p>{item.preconditions.join(" / ")}</p>}
+              {item.steps.map((step, index) => <p key={index}>{index + 1}. {step.action} → {step.expected}</p>)}
+            </details> : <strong>{pick("Unavailable", "用例不可用")} · {case_id}</strong>}</li>)}</ol>
+        </>}
+      </section>}
       {editing && (
         <section className="playlist-editor">
           <label>
             {pick("Playlist name *", "Playlist 名称 *")}
             <input value={name} maxLength={160} onChange={(event) => setName(event.target.value)} placeholder={pick("e.g. Account login regression", "例如：账号登录回归")} />
           </label>
+          {management && selectedCaseIds.length > 1 && <details className="playlist-order">
+            <summary>{pick("Adjust execution order", "调整执行顺序")} · {selectedCaseIds.length}</summary>
+            {selectedCaseIds.map((id, index) => <div key={id}><span>{index + 1}. {allCaseMap.get(id)?.title ?? id}</span>
+              <button type="button" disabled={index === 0 || saving} aria-label={pick(`Move #${index + 1} up`, `上移第 ${index + 1} 条`)} onClick={() => moveCase(index, -1)}><ArrowUp size={14} /></button>
+              <button type="button" disabled={index === selectedCaseIds.length - 1 || saving} aria-label={pick(`Move #${index + 1} down`, `下移第 ${index + 1} 条`)} onClick={() => moveCase(index, 1)}><ArrowDown size={14} /></button>
+            </div>)}
+          </details>}
           <section className="playlist-selected-picker">
             <header>
               <div>

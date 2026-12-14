@@ -451,3 +451,36 @@ def attach_embeddings(
         if len(vector) != provider.dimensions:
             raise ValueError("embedding_dimension_mismatch")
         chunk["embedding"] = vector
+
+
+def table_preview(blocks: list[ParsedBlock]) -> dict:
+    """Keep the original rows before optional case normalization, with a UI-only budget."""
+    from openpyxl.utils import column_index_from_string
+
+    sheets = {}
+    remaining = 100_000
+    truncated = False
+    for block in blocks:
+        name = block.metadata.get("sheet", "")
+        sheet = sheets.setdefault(name, {"name": name, "rows": []})
+        for row in block.metadata.get("spreadsheet_rows", []):
+            if len(sheet["rows"]) >= 200 or remaining <= 0:
+                truncated = True
+                break
+            cells = []
+            for address, value in row["cells"].items():
+                column = column_index_from_string(address.rstrip("0123456789"))
+                if column > 52:
+                    truncated = True
+                    continue
+                cells.extend([""] * (column - len(cells)))
+                text = str(value)[:min(2000, remaining)]
+                truncated |= len(text) < len(str(value))
+                cells[column - 1] = text
+                remaining -= len(text)
+            sheet["rows"].append({"number": row["row"], "cells": cells})
+            remaining -= len(cells) + 10
+        if remaining <= 0 or len(sheets) >= 20:
+            truncated |= block is not blocks[-1]
+            break
+    return {"sheets": list(sheets.values()), "truncated": truncated}

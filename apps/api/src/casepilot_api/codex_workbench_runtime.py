@@ -14,7 +14,9 @@ from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from casepilot_api.codex_context_envelope import compact_schema, model_projection
 from casepilot_api.workbench_agent import AgentProviderError, AgentResult, FinalAnswer
+from casepilot_api.workbench_progress import progress_fields
 
 # The App Server child must not inherit database, broker or other service secrets.
 _SAFE_ENV = {
@@ -72,6 +74,7 @@ def run_codex_workbench(
     is_cancelled=None,
     on_tool_result=None,
     make_server=CodexAppServer,
+    context_builder=None,
 ) -> AgentResult:
     namespace = uuid4().hex
     registry = {tool.name: tool for tool in tools}
@@ -82,7 +85,7 @@ def run_codex_workbench(
     fatal = None
     dynamic_tools = [
         {"type": "function", "name": tool.name, "description": tool.description,
-         "inputSchema": tool.input_schema, "deferLoading": False}
+         "inputSchema": compact_schema(tool.input_schema), "deferLoading": False}
         for tool in tools
     ]
     input_text = (
@@ -144,7 +147,7 @@ def run_codex_workbench(
         if attempted > tool_limit:
             raise AgentProviderError("agent_tool_budget_exhausted")
         spec = registry[name]
-        event("tool_started", tool=name)
+        event("tool_started", tool=name, **progress_fields(name, args))
         try:
             data = spec.handler(args)
         except HTTPException as error:
@@ -174,7 +177,7 @@ def run_codex_workbench(
                 "id": f"{namespace}:{len(receipts) + 1}", "tool": name, "effect": spec.effect,
             }
             receipts[receipt["id"]] = receipt
-        response = {**data, "_receipt": receipt}
+        response = {**model_projection(name, data), "_receipt": receipt}
         sizes["tool_results_utf8_bytes"] += len(
             json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
         )
@@ -187,7 +190,10 @@ def run_codex_workbench(
         ):
             event("tool_failed", tool=name)
         else:
-            event("tool_rejected" if rejected else "tool_completed", tool=name)
+            if rejected:
+                event("tool_rejected", tool=name)
+            else:
+                event("tool_completed", tool=name, **progress_fields(name, data))
         if on_tool_result:
             on_tool_result(row)
         return response
@@ -224,20 +230,25 @@ def run_codex_workbench(
                     model=model or None,
                     ephemeral=True,
                     disable_environment=True,
-                    dynamic_tools=dynamic_tools,
+                    dynamic_tools=[] if context_builder else dynamic_tools,
                 )
-                event("model_started", turn=1)
-                turn = server.run_turn(
-                    thread_id,
-                    input_text,
-                    on_tool=invoke,
-                    on_event=observe,
-                    output_schema=_FINAL_SCHEMA,
-                )
+                if context_builder:
+                    final = context_builder.run(
+                        server, thread_id, invoke, event, observe, check_cancelled, tool_limit,
+                    )
+                else:
+                    event("model_started", turn=1)
+                    turn = server.run_turn(
+                        thread_id,
+                        input_text,
+                        on_tool=invoke,
+                        on_event=observe,
+                        output_schema=_FINAL_SCHEMA,
+                    )
+                    final = FinalAnswer.model_validate_json(turn.text)
         check_cancelled()
         if fatal:
             raise AgentProviderError(fatal)
-        final = FinalAnswer.model_validate_json(turn.text)
         # Model output is dialogue, not authority; drop superseded or invented receipts.
         ids = list(dict.fromkeys(item for item in final.receipt_ids if item in receipts))
         final = final.model_copy(update={"receipt_ids": ids})

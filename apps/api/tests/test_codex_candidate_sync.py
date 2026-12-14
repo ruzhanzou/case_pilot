@@ -123,7 +123,8 @@ async def test_switch_isolates_active_batch_and_preserves_history(sandbox, keep_
     assert rejection.status_code == 409
     assert rejection.json()["detail"] == "candidate_source_job_changed"
     assert (await c.get(f"/collections/{a}/test-cases")).json() == []
-    committed = await c.post(f"/workspaces/{w}/candidates/commit", json={})
+    committed = await c.post(
+        f"/workspaces/{w}/candidates/commit", json=keys(restored["candidates"]))
     assert committed.is_success and len(committed.json()) == 2
     assert len((await c.get(f"/collections/{b}/test-cases")).json()) == 2
     latest = (await c.get(f"/conversations/{w}")).json()
@@ -240,6 +241,7 @@ async def test_adoption_completes_only_the_producing_job_while_other_batches_sta
         db.commit()
     adopted = await client.post(f"/workspaces/{w}/candidates/commit", json={
         "candidate_ids": turns[0]["action"]["candidate_ids"],
+        "candidate_versions": {item: 1 for item in turns[0]["action"]["candidate_ids"]},
     })
     assert adopted.is_success, adopted.text
     with get_session_factory()() as db:
@@ -253,7 +255,10 @@ async def test_adoption_completes_only_the_producing_job_while_other_batches_sta
     assert {row["id"] for row in remaining["candidates"]} == set(
         turns[1]["action"]["candidate_ids"]
     )
-    done = await client.post(f"/workspaces/{w}/candidates/commit", json={})
+    done = await client.post(f"/workspaces/{w}/candidates/commit", json={
+        "candidate_ids": turns[1]["action"]["candidate_ids"],
+        "candidate_versions": {item: 1 for item in turns[1]["action"]["candidate_ids"]},
+    })
     assert done.is_success, done.text
     with get_session_factory()() as db:
         assert db.get(ConversationOperation, keys[1]).status == "completed"

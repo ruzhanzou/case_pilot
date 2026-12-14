@@ -27,7 +27,7 @@ export function WorkbenchPlaylistComposer({
     distinct.has(row.id) && rows.some(latest => latest.id === row.id && latest.current_revision_id === row.current_revision_id));
   const canonical = parseExecutionProposal(visibleProposal);
   const raw = visibleProposal as { source?: string } | null;
-  const manual = canonical && raw?.source === "workbench";
+  const manual = canonical?.kind === "playlist" && raw?.source === "workbench";
   const proposal = manual ? visibleProposal : (canonical ? null : localProposal);
   const proposalStatus = parseExecutionProposal(proposal)?.status;
   const proposalItems = (proposal as { payload?: { cases?: unknown } } | null)?.payload?.cases;
@@ -68,7 +68,7 @@ export function WorkbenchPlaylistComposer({
   };
 
   return <section className="workbench-playlist-composer" aria-label={pick("Playlist workspace", "Playlist 工作区")}>
-    {Boolean(proposalStatus) && <ol aria-label={pick("Proposed pinned case order", "待确认用例版本及顺序")}>
+    {Boolean(proposalStatus) && !Array.isArray((proposal as {preview?: unknown}).preview) && <ol aria-label={pick("Proposed pinned case order", "待确认用例版本及顺序")}>
       {pins.map(pin => {
         const row = rows.find(item => item.id === pin.id && item.current_revision_id === pin.revision);
         return <li key={pin.id}>{row ? `${row.title} · ${row.case_key} · V${row.revision_number}` : `${pin.id} · ${pin.revision}`}</li>;

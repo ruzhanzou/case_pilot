@@ -115,6 +115,7 @@ from casepilot_api.schemas import (
     IntentConfirmationRequest,
     KnowledgeUploadView,
     PlanningCaseLinkRequest,
+    SendAttachments,
     TaskReviewDecisionUpdate,
     TestBriefConfirmRequest,
     TestBriefContent,
@@ -973,7 +974,8 @@ def _candidate_view(candidate: WorkspaceCandidate) -> WorkspaceCandidateView:
 def _messages_with_attachments(db, conversation, messages, pending=None):
     """Attach uploads to the next sent user message; retain unsent files in the composer."""
     views = [_message_view(message) for message in messages]
-    document_ids = dict(conversation.context).get("document_ids", [])
+    context = dict(conversation.context)
+    document_ids = [*context.get("document_ids", []), *context.get("past_attachment_ids", [])]
     if not document_ids:
         return views
     documents = db.scalars(
@@ -1214,6 +1216,11 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
     candidate_history = list(db.scalars(select(WorkspaceCandidate).where(
         WorkspaceCandidate.conversation_id == conversation.id,
     ).order_by(WorkspaceCandidate.created_at, WorkspaceCandidate.position)))
+    if (settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
+            and conversation.collection_id and conversation.account_id):
+        from casepilot_api.codex_context_build import pack_view
+
+        projected_context["context_pack"] = pack_view(db, conversation)
     return ConversationView(
         generation_reviews=generation_reviews(db, conversation, candidate_history),
         id=conversation.id,
@@ -4279,6 +4286,50 @@ def update_workbench_selection(
     return _conversation_view(db, conversation)
 
 
+def _stop_referencing(context, document_id, source_id, *, keep_history):
+    """A mixed upload can still be referenced by the remaining individual IDs."""
+    doc_id = str(document_id)
+    source_id = str(source_id)
+    if keep_history:
+        context["past_attachment_ids"] = [
+            *context.get("past_attachment_ids", []), doc_id,
+        ]
+    for field, value in (("document_ids", doc_id), ("knowledge_source_ids", source_id)):
+        context[field] = [v for v in context.get(field, []) if str(v) != value]
+    for field, value in (("excluded_document_ids", doc_id), ("excluded_source_ids", source_id)):
+        context[field] = list(dict.fromkeys([*context.get(field, []), value]))
+
+
+@router.post("/conversations/{conversation_id}/attachments/send", response_model=ConversationView)
+def send_attachments(
+    conversation_id: UUID, payload: SendAttachments, account: CurrentAccount, db: DbSession,
+):
+    """Send the exact pending batch without inventing a user prompt or starting an agent."""
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conversation, with_for_update=True)
+    _require_idle_conversation(db, conversation)
+    pending = _conversation_view(db, conversation).context["pending_attachments"]
+    if ({str(item) for item in payload.document_ids} != {item["id"] for item in pending}
+            or any(item["status"] != "ready" for item in pending)):
+        raise HTTPException(409, "attachment_not_ready_or_expired")
+    if payload.preview_only:
+        if not set(payload.preview_only).issubset(payload.document_ids):
+            raise HTTPException(422, "attachment_not_ready_or_expired")
+        context = dict(conversation.context)
+        for document in db.scalars(select(KnowledgeDocument).where(
+            KnowledgeDocument.id.in_(payload.preview_only),
+        )):
+            _stop_referencing(context, document.id, document.source_id, keep_history=True)
+        conversation.context = context
+    db.add(ConversationMessage(
+        conversation_id=conversation.id, role="user", status="completed", content="",
+        message_metadata={"attachment_only": True},
+    ))
+    conversation.updated_at = datetime.now(UTC)
+    db.commit()
+    return _stable_conversation_view(db, conversation)
+
+
 @router.post(
     "/conversations/{conversation_id}/attachments",
     response_model=KnowledgeUploadView,
@@ -4296,7 +4347,14 @@ def upload_conversation_attachments(
         ".jpg": {"image/jpeg"},
         ".jpeg": {"image/jpeg"},
         ".pdf": {"application/pdf"},
-        ".txt": {"text/plain"},
+        ".txt": {"text/plain", "application/octet-stream", ""},
+        ".md": {"text/markdown", "text/plain", "application/octet-stream", ""},
+        ".csv": {"text/csv", "application/vnd.ms-excel", "text/plain", "application/octet-stream"},
+        ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  "application/octet-stream"},
+        ".mp4": {"video/mp4", "application/octet-stream", ""},
+        ".webm": {"video/webm", "application/octet-stream", ""},
+        ".mov": {"video/quicktime", "application/octet-stream", ""},
         ".xlsx": {
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/octet-stream",
@@ -4537,7 +4595,7 @@ def update_workspace_state(
     if base_draft is not None and "draft_text" not in updates:
         raise HTTPException(422, "workspace_draft_text_required")
     model_id = updates.get("model_id")
-    if model_id and not settings.is_agent_model_allowed(model_id):
+    if model_id and not settings.is_conversation_model_allowed(model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     # UI autosaves may have loaded an older snapshot while a model request held
     # the conversation lock. Merge in SQL so they cannot rewind task pointers.
@@ -5345,6 +5403,13 @@ def commit_workspace_candidates(
     _require_idle_conversation(db, conversation)
     if conversation.collection_id is None:
         raise HTTPException(status_code=409, detail="conversation_collection_required")
+    from casepilot_api.codex_workflow import adoption_replay, record_step
+    from casepilot_api.workbench_selection import selection_state
+
+    if payload.candidate_ids and payload.candidate_versions:
+        replay = adoption_replay(db, conversation, payload)
+        if replay is not None:
+            return replay
     query = select(WorkspaceCandidate).where(
         WorkspaceCandidate.conversation_id == conversation.id,
         WorkspaceCandidate.status == "candidate",
@@ -5360,6 +5425,9 @@ def commit_workspace_candidates(
         )
     )
     expected_versions = payload.candidate_versions
+    if expected_versions and (len(payload.candidate_ids) != len(expected_versions)
+                              or set(payload.candidate_ids) != set(expected_versions)):
+        raise HTTPException(409, "candidate_version_conflict")
     if expected_versions and (
         set(expected_versions) != {item.id for item in candidates}
         or any(expected_versions[item.id] != item.version for item in candidates)
@@ -5372,6 +5440,7 @@ def commit_workspace_candidates(
     from casepilot_api.collection_references import assert_reference_binding
     from casepilot_api.workbench_skills import assert_bindings
 
+    codex_batch = False
     for job_id in sorted({c.generation_job_id for c in candidates if c.generation_job_id}, key=str):
         job = db.scalar(
             select(GenerationJob)
@@ -5389,6 +5458,10 @@ def commit_workspace_candidates(
             or original.get("conversation_id") != str(conversation.id)
         ):
             raise HTTPException(409, "candidate_source_job_changed")
+        if original.get("runtime") == "codex_app_server":
+            codex_batch = True
+            if not expected_versions or job.account_id != account.id:
+                raise HTTPException(409, "candidate_version_conflict")
         if original.get("reference_binding"):
             if job.account_id != account.id or original.get("conversation_id") != str(
                 conversation.id
@@ -5628,6 +5701,12 @@ def commit_workspace_candidates(
                 and approval_bindings[generation_job_id] is not None
             },
         )
+    if codex_batch:
+        adopted = [{"candidate_id": str(row.id), "version": row.version, "case_id": str(case.id),
+                    "revision_id": str(case.current_revision_id), "title": row.snapshot["title"]}
+                   for row, case in zip(candidates, created, strict=True)]
+        record_step(conversation, "adopt", count=len(created), adopted=adopted,
+                    adopted_selection_version=(selection_state(conversation) or {}).get("version"))
     conversation.updated_at = datetime.now(UTC)
     db.add(
         ConversationMessage(
@@ -5650,6 +5729,7 @@ def commit_workspace_candidates(
             citations=[],
             message_metadata={
                 "action": "candidates_committed",
+                **({"adopted": adopted} if codex_batch else {}),
                 "generation_review_states": {
                     job_id: {"status": review.status, "independent_quality_verified": False}
                     for job_id, review in review_states.items()
@@ -5954,11 +6034,15 @@ def _resolve_turn_attachments(
     ]
     if image_documents and for_model:
         image_models = {v.strip() for v in settings.image_models.split(",") if v.strip()}
-        supported = settings.codex_image_enabled if codex else (
-            settings.ai_mode != "mock"
-            and settings.agent_provider != "mock"
-            and settings.resolve_agent_model(payload.model_id) in image_models
-        )
+        from casepilot_api.codex_models import selected_settings
+        if codex:
+            supported = selected_settings(settings, payload.model_id).codex_image_enabled
+        else:
+            supported = (
+                settings.ai_mode != "mock"
+                and settings.agent_provider != "mock"
+                and settings.resolve_agent_model(payload.model_id) in image_models
+            )
         if not supported:
             raise HTTPException(
                 status_code=422,
@@ -6025,24 +6109,21 @@ def detach_conversation_attachment(
     context = dict(conversation.context)
     if str(document_id) not in {str(v) for v in context.get("document_ids", [])}:
         return _conversation_view(db, conversation)
-    remaining = [v for v in context.get("document_ids", []) if str(v) != str(document_id)]
     removed = db.get(KnowledgeDocument, document_id)
-    sources = list(context.get("knowledge_source_ids", []))
-    excluded_sources = list(context.get("excluded_source_ids", []))
     if removed and removed.space_id == conversation.space_id:
-        # Keep other files selected by document ID; retaining the whole upload
-        # source would retrieve the removed file again through its sibling.
-        sources = [v for v in sources if str(v) != str(removed.source_id)]
-        excluded_sources.append(str(removed.source_id))
-    conversation.context = {
-        **context,
-        "document_ids": remaining,
-        "knowledge_source_ids": sources,
-        "excluded_document_ids": list(
-            dict.fromkeys([*context.get("excluded_document_ids", []), str(document_id)])
-        ),
-        "excluded_source_ids": list(dict.fromkeys(excluded_sources)),
-    }
+        sent = getattr(removed, "created_at", None) and db.scalar(
+            select(ConversationMessage.id).where(
+                ConversationMessage.conversation_id == conversation_id,
+                ConversationMessage.role == "user",
+                ConversationMessage.created_at >= removed.created_at,
+            ).limit(1)
+        )
+        _stop_referencing(context, document_id, removed.source_id, keep_history=bool(sent))
+    else:
+        context["document_ids"] = [
+            v for v in context.get("document_ids", []) if str(v) != str(document_id)
+        ]
+    conversation.context = context
     conversation.updated_at = datetime.now(UTC)
     db.commit()
     return _conversation_view(db, conversation)
@@ -6489,7 +6570,7 @@ def _send_message(
         ):
             raise HTTPException(409, "workbench_original_authority_mismatch")
     # Reject busy or invalid requests before any paid/slow routing call.
-    if not settings.is_agent_model_allowed(payload.model_id):
+    if not settings.is_conversation_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     if settings.agent_provider != "mock":
         _require_idle_conversation(db, conversation)
@@ -6556,9 +6637,12 @@ def _send_message(
             else {}
         )
     payload = payload.model_copy(update=strategy_update)
+    if (payload.workbench_action in {"build_context", "reference_excel", "generate"}
+            or payload.context_pack_version is not None) and not codex_freeform:
+        raise HTTPException(422, "context_requires_codex")
     attachment_request = payload if codex_freeform else None
     payload = _resolve_turn_attachments(db, conversation, payload, codex=codex_freeform)
-    if not settings.is_agent_model_allowed(payload.model_id):
+    if not codex_freeform and not settings.is_agent_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     conversation.context = {
         **dict(conversation.context),

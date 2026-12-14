@@ -105,7 +105,9 @@ async def test_codex_screenshot_http(monkeypatch, tmp_path, mode):
             "password": "CasePilot123!", "display_name": "Screenshot acceptance",
         })
         sid = account["spaces"][0]["id"]
-        capability, = (await send("GET", "/generation-models"))["models"]
+        catalog = await send("GET", "/generation-models")
+        capability = next(item for item in catalog["models"]
+                          if item["id"] == catalog["default_model_id"])
         assert capability["supports_images"] and capability["provider"] == "Codex App Server"
         cid = (await send("POST", f"/spaces/{sid}/collections", {"name": "截图验收"}))["id"]
 

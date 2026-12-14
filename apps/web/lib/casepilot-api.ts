@@ -1,3 +1,4 @@
+import { isImageAttachment, isVideoAttachment } from "./image-attachments";
 import type { CollectionConfirmationReceipt } from "./workbench-collection-proposal";
 import { createSubmissionSender } from "./submission-retry";
 
@@ -271,6 +272,10 @@ export type SourceRefDto = {
 };
 
 export type AgentTestCaseDraft = {
+  coverage_point?: string;
+  context_pack_version?: number;
+  reference_excel?: boolean;
+  reference_cases?: {ref: string; version: string; label: string}[];
   test_point_ids?: string[];
   id: string;
   title: string;
@@ -706,6 +711,9 @@ export type ConversationTurnDto = {
     type?:
       | "module_created"
       | "generation"
+      | "coverage"
+      | "execution_proposal"
+      | "workbench_agent"
       | "test_brief"
       | "knowledge_qa"
       | "change_set"
@@ -777,6 +785,7 @@ export type ExecutionRecordDto = {
 };
 
 export type ExecutionRunDto = {
+  space_id?: string;
   id: string;
   collection_id: string | null;
   collection_name: string | null;
@@ -819,10 +828,15 @@ export type ExecutionRunSummaryDto = Omit<
 };
 
 const publicErrors: Record<string, string> = {
+  context_pack_changed: "集合上下文或参考资料已变化，请刷新后重新构建。",
+  context_pack_not_ready: "请先完成当前生成方式的上下文构建。",
+  context_pack_not_waiting: "此轮上下文构建已结束，请刷新后查看。",
+  context_select_assets: "请选择 1 至 20 条完整且版本有效的参考用例。",
+  context_excel_required: "请先上传并解析 Excel 参考用例。",
   knowledge_source_not_found: "文件不存在或已被删除。",
   knowledge_document_not_found: "文件不存在或已被删除。",
   knowledge_document_expired: "文件已过期，请重新上传。",
-  conversation_attachment_type_not_supported: "对话附件支持 PDF、TXT、Excel（.xlsx、.xls）。",
+  conversation_attachment_type_not_supported: "支持 PDF、TXT、Markdown、DOCX、CSV、Excel、PNG、JPEG 和 MP4、MOV、WebM。",
   attachment_not_ready_or_expired: "所选附件尚未解析完成、解析失败或已失效，请等待解析完成或移除后重新上传。",
   provider_temporarily_unavailable: "模型服务暂时不可用，请稍后重试。",
   provider_response_invalid: "模型返回内容暂时无法解析，请重试或更换模型。",
@@ -1257,7 +1271,8 @@ export function listConversationHistory(input?: {
 }
 
 export function updateWorkbenchSelection(conversationId: string, input: {
-  base_version: number; action: "replace" | "add" | "remove" | "clear"; targets: ConversationTarget[];
+  base_version: number; action: "replace" | "add" | "remove" | "clear"; targets?: ConversationTarget[];
+  sources?: { ref: string; version: string }[];
 }): Promise<ConversationDto> {
   return apiRequest(`/api/v1/workspaces/${conversationId}/selection`, { method: "PATCH", body: JSON.stringify(input) });
 }
@@ -1271,7 +1286,8 @@ export function updateWorkspaceState(
     model_id?: AgentModelId;
     selected_case_id?: string | null;
     selected_targets?: { label: string; target: ConversationTarget }[];
-    active_view?: "list" | "map" | "plan" | "files";
+    active_view?: "list" | "map" | "plan" | "files" | "context";
+    context_build_enabled?: boolean;
     search_query?: string;
     filters?: Record<string, unknown>;
     chat_width?: number;
@@ -1390,11 +1406,41 @@ export function cancelWorkbenchAgentRun(conversationId: string, requestId: strin
   return apiRequest(`/api/v1/conversations/${conversationId}/agent-runs/${requestId}/cancel`, { method: "POST" });
 }
 
+export type ContextMode = "requirement" | "excel" | "assets";
+export type ContextPack = {
+  version: number;
+  status: "waiting" | "limited" | "ready" | "stale";
+  mode: ContextMode;
+  goal: string;
+  rounds: number;
+  updated_at: string;
+  review?: { scope: string; facts: string[]; assumptions: string[]; test_points: string[]; question: string };
+  answers: { question: string; answer: string }[];
+  sources: { label: string; locator: string }[];
+  pins: { label: string; version: string; ref: string }[];
+  lookups: { query: string; round: number; titles: string[]; failed: boolean }[];
+};
+export type ContextOptions = {
+  contextMode?: ContextMode;
+  contextPackVersion?: number;
+  contextRestart?: boolean;
+};
+export type WorkbenchAction = "generate" | "reference_excel" | "build_context" | "search" | "coverage" | "fill_gaps" | "reference" | "rewrite" | "regenerate";
+
+export function prepareFollowupTask(conversationId: string, playlistId: string, description: string) {
+  return apiRequest<unknown>(`/api/v1/workspaces/${conversationId}/task-proposals`, {
+    method: "POST", body: JSON.stringify({playlist_id: playlistId, description}),
+  });
+}
+
 export function sendConversationMessage(
   conversationId: string,
   input: {
     content: string;
     modelId: AgentModelId;
+    workbenchAction?: WorkbenchAction;
+    contextOptions?: ContextOptions;
+    coverageReportId?: string;
     scope: "current" | "module";
     targetCaseIds?: string[];
     targetCandidateSnapshots?: ConversationTargetSnapshot[];
@@ -1414,6 +1460,11 @@ export function sendConversationMessage(
 ): Promise<ConversationTurnDto> {
   const body = JSON.stringify({
       content: input.content,
+      workbench_action: input.workbenchAction,
+      context_pack_version: input.contextOptions?.contextPackVersion,
+      context_mode: input.contextOptions?.contextMode,
+      context_restart: input.contextOptions?.contextRestart,
+      coverage_report_id: input.coverageReportId,
       generation_strategy: input.generationStrategy,
       source_collection_ids: input.sourceCollectionIds ?? [],
       source_operation_id: input.sourceOperationId,
@@ -1802,6 +1853,10 @@ export function searchSpaceTestCases(
   return apiRequest(`/api/v1/spaces/${spaceId}/test-cases${suffix}`);
 }
 
+export function getPlaylist(playlistId: string): Promise<PlaylistDto> {
+  return apiRequest(`/api/v1/playlists/${encodeURIComponent(playlistId)}`);
+}
+
 export function listPlaylists(spaceId: string): Promise<PlaylistDto[]> {
   return apiRequest(`/api/v1/spaces/${spaceId}/playlists`);
 }
@@ -2052,7 +2107,25 @@ export function saveTaskReview(operationId: string, decisions: TaskReviewDecisio
   });
 }
 
-export function previewKnowledgeDocument(documentId: string, signal?: AbortSignal): Promise<{ content: string; truncated: boolean }> {
+export function sendConversationFiles(id: string, files: {id: string; name: string}[], imageBlocked: boolean): Promise<ConversationDto> {
+  const document_ids = files.map(file => file.id);
+  const preview_only = files.filter(file => isVideoAttachment(file) || (imageBlocked && isImageAttachment(file))).map(file => file.id);
+  return apiRequest(`/api/v1/conversations/${id}/attachments/send`, {
+    method: "POST", body: JSON.stringify({ document_ids, preview_only }),
+  });
+}
+
+export function mediaPreviewUrl(id: string) {
+  return `${apiBaseUrl}/api/v1/knowledge-documents/${encodeURIComponent(id)}/media`;
+}
+
+export type DocumentPreview = {
+  content: string;
+  truncated: boolean;
+  sheets?: { name: string; rows: { number: number; cells: string[] }[] }[];
+};
+
+export function previewKnowledgeDocument(documentId: string, signal?: AbortSignal): Promise<DocumentPreview> {
   return apiRequest(`/api/v1/knowledge-documents/${documentId}/preview`, { signal });
 }
 

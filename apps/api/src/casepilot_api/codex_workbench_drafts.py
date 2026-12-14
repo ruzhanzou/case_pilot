@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
 from casepilot_agent.codex_generation_phases import generate_with_phases
@@ -24,8 +24,14 @@ from pydantic import ValidationError
 from casepilot_api.codex_evidence import CodexEvidence, assert_codex_evidence_spans
 from casepilot_api.codex_image_evidence import CodexImages, assert_image_evidence
 from casepilot_api.codex_workbench_runtime import _SAFE_ENV, _SERVER_ARGS, CodexTool
+from casepilot_api.codex_workflow import CoverageSession, duplicate_titles, record_step, workflow
 from casepilot_api.collection_references import assert_reference_binding
-from casepilot_api.models import GenerationJob, GenerationStatus, WorkspaceCandidate
+from casepilot_api.models import (
+    ConversationMessage,
+    GenerationJob,
+    GenerationStatus,
+    WorkspaceCandidate,
+)
 from casepilot_api.schemas import TestCaseCreate
 from casepilot_api.workbench_selection import selection_state
 
@@ -40,6 +46,12 @@ class CodexCaseDrafts:
         self.phase_report = None
         self.knowledge_hints = []
         self.observed_asset_coverage = {}
+        self.coverage = CoverageSession(bridge)
+        self.reference_rows = {}
+        self.pack = None
+        self.gaps = []
+        self.mode = "generate"
+        self.report = None
         self.result = None
         self.binding = None
         self.scope = None
@@ -123,17 +135,92 @@ class CodexCaseDrafts:
             "submit empty placeholders or use this tool to edit/delete existing cases. "
             "Model self-check is not independent review. Call once after checking the assets "
             "the user requested to reuse or de-duplicate.",
-            self.request.output_schema,
+            self._generation_schema(self.request.output_schema),
             self.stage,
             effect="prepare",
         )
 
+    def _generation_schema(self, schema):
+        schema = deepcopy(schema)
+        schema["properties"]["gap_ids"] = {
+            "type": "array", "items": {"type": "string"}, "maxItems": 20,
+            "description": "For supplementing coverage, one current missing/partial G id per case.",
+        }
+        schema["properties"]["reference"] = {
+            "type": "boolean", "description": "Use selected observed cases as reference only.",
+        }
+        return schema
+
+    def excel_refs(self):
+        return {key for key, ref in self.evidence.refs.items()
+                if ref.label.lower().endswith((".xlsx", ".xls"))}
+
+    def _generation_args(self, raw):
+        args = dict(raw)
+        gaps = args.pop("gap_ids", [])
+        reference = args.pop("reference", False)
+        action = getattr(self.bridge.payload, "workbench_action", None)
+        if (not isinstance(gaps, list) or not all(isinstance(k, str) for k in gaps)
+                or len(gaps) > 20 or type(reference) is not bool):
+            raise HTTPException(422, "invalid_tool_arguments")
+        self.requirement = self.bridge.payload.content
+        if self.pack:
+            answers = [item["answer"] for item in self.pack["answers"]]
+            self.requirement = "\n".join([self.pack["goal"], *answers, self.requirement])
+            if len(self.requirement) > 24000:
+                raise HTTPException(422, "generation_requirement_invalid")
+        self.report = None
+        from_excel = action == "reference_excel" or (
+            reference and not action and self.excel_refs()
+            and not (selection_state(self.bridge.conversation) or {}).get("items")
+        )
+        if from_excel and not self.excel_refs():
+            raise HTTPException(409, "read_excel_references_first")
+        self.mode = ("reference_excel" if from_excel else
+                     "reference" if reference or action == "reference" else
+                     "fill_gaps" if gaps or self.coverage.report or action == "fill_gaps"
+                     else "generate")
+        if action and self.mode != action:
+            raise HTTPException(409, "workbench_action_mismatch")
+        if self.mode == "reference":
+            selected = (selection_state(self.bridge.conversation) or {}).get("items", [])
+            if not selected or any(self.reference_rows.get(row["ref"]) != row["version"]
+                                   for row in selected):
+                raise HTTPException(409, "read_selected_references_first")
+        if self.mode == "fill_gaps":
+            report = self.coverage.report or workflow(self.bridge.conversation).get("coverage")
+            if not report:
+                raise HTTPException(409, "analyze_coverage_first")
+            if (self.bridge.payload.coverage_report_id
+                    and str(self.bridge.payload.coverage_report_id) != report["id"]):
+                raise HTTPException(409, "coverage_scope_changed")
+            self.coverage.validate(report)
+            self.report = report
+            if report["message_id"] != str(self.bridge.durable_run.root_message_id):
+                origin = self.bridge.db.get(ConversationMessage, UUID(report["message_id"]))
+                if (not origin or origin.role != "user"
+                        or origin.conversation_id != self.bridge.conversation.id):
+                    raise HTTPException(409, "coverage_scope_changed")
+                self.requirement = origin.content + "\n" + self.requirement
+            allowed = {p["id"] for p in report["points"] if p["status"] in {"missing", "partial"}}
+            if not allowed or not gaps or set(gaps) - allowed:
+                raise HTTPException(409, "missing_or_invalid_gap_ids")
+        self.gaps = gaps
+        return args
+
     def record_asset_coverage(self, item):
-        if not item.get("receipt") or item["tool"] not in {"query_assets", "search_case_assets"}:
+        if not item.get("receipt") or item["tool"] not in {
+            "query_assets", "search_case_assets", "get_case_asset", "query_candidates",
+        }:
             return
-        for row in item["result"].get("cases", [])[:12]:
+        data = item["result"]
+        rows = [data["case"]] if "case" in data else data.get("cases", [])
+        for row in rows:
+            if row.get("snapshot", {}).get("steps") and not row.get("snapshot_truncated"):
+                self.reference_rows[row["ref"]] = row["version"]
+        for row in rows[:12]:
             ref = row.get("ref")
-            if not isinstance(ref, str) or not ref.startswith("asset:"):
+            if not isinstance(ref, str) or not ref.startswith(("asset:", "candidate:")):
                 continue
             if len(self.observed_asset_coverage) >= 12 and ref not in self.observed_asset_coverage:
                 break
@@ -143,6 +230,8 @@ class CodexCaseDrafts:
                 "version": str(row.get("version", ""))[:80],
                 "title": str(summary.get("title", ""))[:120],
                 "module": str(summary.get("module", ""))[:80],
+                "checks": [str(step.get("expected", ""))[:120]
+                           for step in summary.get("steps", [])[:4]],
             }
 
     def generation_tool(self, cancelled=None):
@@ -153,13 +242,15 @@ class CodexCaseDrafts:
             "Generate a new review-only batch using staged test design and a separate model "
             "review. First inspect relevant records/evidence when required. Provide a compact "
             "design goal, not a replacement requirement. No official cases are created.",
-            {"type": "object", "properties": {"goal": {"type": "string", "maxLength": 500}},
-             "required": ["goal"], "additionalProperties": False},
+            self._generation_schema({"type": "object",
+                "properties": {"goal": {"type": "string", "maxLength": 500}},
+                "required": ["goal"], "additionalProperties": False}),
             lambda args: self.generate(args, cancelled=cancelled),
             effect="prepare",
         )
 
     def generate(self, args, cancelled=None):
+        args = self._generation_args(args)
         if self.phase_attempted or self.result is not None:
             return {"error_code": "one_case_batch_per_turn"}
         goal = args.get("goal")
@@ -177,7 +268,7 @@ class CodexCaseDrafts:
         try:
             def request_for_evidence():
                 return build_generation_request(
-                    self.bridge.payload.content, max_cases=self.request.max_cases,
+                    self.requirement, max_cases=self.request.max_cases,
                     evidence=self.evidence.refs,
                 )
 
@@ -233,6 +324,7 @@ class CodexCaseDrafts:
         )
 
     def stage(self, args):
+        args = self._generation_args(args)
         if self.result is not None:
             return {"error_code": "one_case_batch_per_turn"}
         self.bridge.authorize()
@@ -241,7 +333,7 @@ class CodexCaseDrafts:
             return {"error_code": "conversation_collection_required"}
         try:
             request = build_generation_request(
-                self.bridge.payload.content, max_cases=self.request.max_cases,
+                self.requirement, max_cases=self.request.max_cases,
                 evidence=self.evidence.refs,
             )
             result = validate_generation_output(args, request)
@@ -257,6 +349,30 @@ class CodexCaseDrafts:
         except ValidationError:
             return {"error_code": "generation_candidate_schema_invalid"}
         self.bridge.current_payload()
+        if self.mode == "fill_gaps" and len(self.gaps) != len(snapshots):
+            return {"error_code": "one_gap_id_per_case_required"}
+        if self.mode == "reference_excel" and any(
+            not (self.excel_refs() & {key for step in steps for key in step})
+            for steps in result.step_evidence_ids
+        ):
+            return {"error_code": "cite_excel_reference_per_case"}
+        if self.coverage.read or self.mode in {"fill_gaps", "reference", "reference_excel"}:
+            duplicates = duplicate_titles(self.bridge, snapshots)
+            if duplicates:
+                return {"error_code": "existing_coverage_duplicate", "matches": duplicates}
+        if self.mode == "fill_gaps":
+            for snapshot, gap in zip(snapshots, self.gaps, strict=True):
+                snapshot["coverage_gap"] = gap
+                snapshot["coverage_report_id"] = self.report["id"]
+                snapshot["coverage_point"] = next(
+                    p["point"] for p in self.report["points"] if p["id"] == gap
+                )
+        if self.mode == "reference":
+            selected = selection_state(self.bridge.conversation)["items"]
+            for snapshot in snapshots:
+                snapshot["reference_cases"] = [
+                    {k: row[k] for k in ("ref", "version", "label")} for row in selected
+                ]
         binding = self.bridge.reference_binding
         self.result, self.binding, self.scope = result, binding, self._scope()
         self.snapshots = snapshots
@@ -276,11 +392,19 @@ class CodexCaseDrafts:
             for ref in snapshot["source_refs"]:
                 if ref["source_id"] == "REQ-1":
                     ref["source_id"] = None
-                    message_id = self.bridge.durable_run.root_message_id
+                    message_id = (self.report["message_id"] if self.report
+                                  else self.bridge.durable_run.root_message_id)
+                    if self.pack:
+                        message_id = self.pack["origin"]
+                        ref["label"] = f"Context Pack v{self.bridge.payload.context_pack_version}"
                     ref["locator"] = f"conversation_message:{message_id}"
             TestCaseCreate.model_validate(snapshot)
             snapshots.append({
                 **snapshot,
+                **({"context_pack_version": self.bridge.payload.context_pack_version,
+                    "context_answer_ids": [a["message_id"] for a in self.pack["answers"]]}
+                   if self.pack else {}),
+                **({"reference_excel": True} if self.mode == "reference_excel" else {}),
                 "step_evidence_ids": [list(ids) for ids in evidence_by_step],
             })
         return snapshots
@@ -292,6 +416,8 @@ class CodexCaseDrafts:
         if self.scope != self._scope():
             raise HTTPException(409, "codex_draft_scope_changed")
         db, conversation, account = self.bridge.db, self.bridge.conversation, self.bridge.account
+        if self.report:
+            self.coverage.validate(self.report)
         spans = self.evidence.cited_spans(self.result)
         assert_reference_binding(db, account, conversation, self.binding)
         assert_codex_evidence_spans(db, conversation.space_id, spans, lock=True)
@@ -304,6 +430,9 @@ class CodexCaseDrafts:
             input_payload={
                 "conversation_id": str(conversation.id),
                 "reference_binding": self.binding,
+                **({"context_pack": self.pack,
+                    "context_pack_version": self.bridge.payload.context_pack_version}
+                   if self.pack else {}),
                 "codex_evidence_spans": spans,
                 "codex_image_evidence": image_evidence,
                 "runtime": "codex_app_server",
@@ -330,8 +459,12 @@ class CodexCaseDrafts:
             db.add(candidate)
         db.flush()
         conversation.context = {**(conversation.context or {}), "phase": "candidate_review"}
+        record_step(conversation, self.mode, count=len(candidates),
+                    batch_id=str(job.id), last_edits=[])
         return {
-            "type": "generation", "status": "awaiting_review",
+            "type": "generation", "status": "awaiting_review", "mode": self.mode,
+            **({"context_pack_version": self.bridge.payload.context_pack_version}
+               if self.pack else {}),
             "candidate_ids": [str(candidate.id) for candidate in candidates],
             "candidate_count": len(candidates), "batch_id": str(job.id),
             "requires_human_review": True, "independent_reviewed": self.phase_report is not None,

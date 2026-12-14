@@ -15,11 +15,13 @@ import { WorkbenchAgentActivity, WorkbenchAnswerBoundary } from "@/components/wo
 import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
 import { nanoid } from "nanoid/non-secure";
 
-import { activeConversationAttachments, ConversationAttachments } from "@/components/conversation-attachments";
+import { WorkspaceFiles } from "@/components/workspace-files";
+import { activeConversationAttachments, ConversationAttachments, PreviewDialog, type ConversationAttachment } from "@/components/conversation-attachments";
 
 import {
   confirmConversationOperationCollection,
   listGenerationModels,
+  sendConversationFiles,
   type AgentModelId,
   type GenerationStrategy,
   type CaseCollectionDto,
@@ -151,6 +153,10 @@ export function NewConversation({
   const [prompt, setPrompt] = useState("");
   const [generationStrategy, setGenerationStrategy] = useState<GenerationStrategy>("generate");
   const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
+  const [previewId, setPreviewId] = useState("");
+  const [sendingFiles, setSendingFiles] = useState(false);
+  const [fileError, setFileError] = useState("");
+  const [codex, setCodex] = useState(false);
   const [modelId, setModelId] = useState<AgentModelId>("auto");
   const [models, setModels] = useState([
     { id: "auto" as AgentModelId, label: t("model.auto"), supports_images: false },
@@ -201,13 +207,14 @@ export function NewConversation({
             supports_images: Boolean(model.supports_images),
           })),
         );
-        setModelId(result.default_model_id);
+        setCodex(result.models.some(item => item.provider === "Codex App Server"));
+        setModelId(result.models.find(item => item.id === conversation?.context.model_id)?.id ?? result.default_model_id);
       })
       .catch(() => {
         if (current) setKnowledgeCapability({ spaceId, available: false });
       });
     return () => { current = false; };
-  }, [spaceId]);
+  }, [spaceId, conversation?.context.model_id]);
 
   useEffect(() => {
     if (!hasConversation) return;
@@ -222,7 +229,7 @@ export function NewConversation({
     messageEndRef.current?.scrollIntoView({
       behavior: "smooth",
     });
-  }, [conversation?.messages, hasConversation, hasRunningAssistant]);
+  }, [conversation?.messages, hasConversation, hasRunningAssistant, agentRun.view?.events.length]);
 
   useEffect(
     () => () => {
@@ -248,19 +255,35 @@ export function NewConversation({
       .then(() => setAttachments(current => current.filter(file => !ids.has(file.id))))
       .catch(() => update({ status: "failed" }));
   };
-  const pendingImages = (conversation?.context.pending_attachments ?? []) as {name: string}[];
+  const pendingFiles = (conversation?.context.pending_attachments ?? []) as ConversationAttachment[];
   const activeAttachments = useMemo(
     () => activeConversationAttachments(conversation),
     [conversation],
   );
-  const hasImages = pendingImages.some(isImageAttachment) || activeAttachments.some(isImageAttachment) || attachments.some(isImageAttachment);
-  const hasPendingImage = pendingImages.some(isImageAttachment);
+  const hasImages = pendingFiles.some(isImageAttachment) || activeAttachments.some(isImageAttachment) || attachments.some(isImageAttachment);
+  const filesOnly = !prompt.trim() && pendingFiles.length > 0;
+  const waitingForFiles = pendingFiles.some(file => file.status !== "ready");
   const imageBlocked = hasImages && !models.find(model => model.id === modelId)?.supports_images;
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const sendDisabled = saving || uploading || sendingFiles || waitingForFiles ||
+    (filesOnly ? imageBlocked && !codex : !prompt.trim() || imageBlocked);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const content = prompt.trim() || (hasPendingImage ? pick("Please analyze the attached image.", "请分析附件中的图片。") : "");
-    if (!content || saving || uploading || imageBlocked) return;
+    if (sendDisabled) return;
+    setFileError("");
+    if (filesOnly && conversation) {
+      setSendingFiles(true);
+      try {
+        await sendConversationFiles(conversation.id, pendingFiles, imageBlocked);
+        await onAgentRefresh(conversation.id);
+      } catch (caught) {
+        setFileError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        setSendingFiles(false);
+      }
+      return;
+    }
+    const content = prompt.trim();
     setPrompt("");
     void onSend({ observer: agentRun.createObserver(), content, modelId, useSpaceKnowledge, generationStrategy, sourceCollectionIds: generationStrategy === "generate" ? [] : sourceCollectionIds }).catch(() => {
       setPrompt(content);
@@ -309,11 +332,14 @@ export function NewConversation({
               ))}
             </div>
           )}
-          {!pendingMessage && <ConversationAttachments pending disabled={saving} onRemove={id => { void onRemoveAttachment(id); }} metadata={{ attachments: (
+          {!pendingMessage && <ConversationAttachments onOpenFile={setPreviewId} pending disabled={saving} onRemove={id => { void onRemoveAttachment(id); }} metadata={{ attachments: (
             Array.isArray(conversation?.context.pending_attachments) ? conversation.context.pending_attachments : []
           ).filter((file: { name: string }) => !attachments.some(local => local.name === file.name && local.status !== "failed")) }} />}
-          {!pendingMessage && <ConversationAttachments active disabled={saving} onRemove={id => { void onRemoveAttachment(id); }} metadata={{ attachments: activeAttachments }} />}
-      {imageBlocked && <p role="alert">{pick(
+      {fileError && <p role="alert">{fileError}</p>}
+      {imageBlocked && <p role="alert">{filesOnly && codex ? pick(
+        "Images will be sent for preview only. Select a vision model to analyze them.",
+        "当前模型不支持图片。单独发送可预览，分析图片请切换视觉模型。",
+      ) : pick(
         "The selected model cannot read images. Switch models or remove the image before sending.",
         "当前模型不支持图片，请切换支持图片的模型或移除图片附件后发送。",
       )}</p>}
@@ -322,18 +348,17 @@ export function NewConversation({
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey) {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
+            if (!event.repeat) event.currentTarget.form?.requestSubmit();
           }
         }}
+        title={pick("Enter to send, Shift+Enter for a new line", "回车发送，Shift+回车换行")}
         placeholder={t("conversation.placeholder")}
         aria-label={t("conversation.write")}
         rows={3}
         autoFocus={!hasConversation}
       />
-      <LiveAgentProgress run={agentRun.view} onCancel={() => void agentRun.cancel()} durableRun={durableFromConversation(conversation)} />
-      {conversation && <DurableAgentProgress conversationId={conversation.id} value={durableFromConversation(conversation)} onRefresh={onAgentRefresh} />}
       <footer>
         <input
           ref={fileRef}
@@ -400,8 +425,8 @@ export function NewConversation({
         </label>
         <button
           type="submit"
-          className="new-conversation__send"
-          disabled={(!prompt.trim() && !hasPendingImage) || saving || uploading || imageBlocked}
+          className="new-conversation__send chat-send"
+          disabled={sendDisabled}
           aria-label={saving ? t("conversation.sending") : t("conversation.send")}
         >
           {saving ? (
@@ -445,6 +470,9 @@ export function NewConversation({
         hasConversation ? " new-conversation--active" : ""
       }`}
     >
+      {previewId && conversation && <PreviewDialog title={pick("Workspace files", "工作区文件")} onClose={() => setPreviewId("")}>
+        <WorkspaceFiles initialId={previewId} workspace={conversation} />
+      </PreviewDialog>}
       <button
         type="button"
         className="new-conversation__history"
@@ -557,7 +585,10 @@ export function NewConversation({
                   {message.role === "assistant" && (
                     <strong>CasePilot</strong>
                   )}
-                  <ConversationAttachments metadata={message.metadata} />
+                  <ConversationAttachments onOpenFile={setPreviewId} metadata={message.metadata}
+                    disabled={saving || sendingFiles}
+                    removableIds={activeAttachments.map(file => file.id)}
+                    onRemove={id => { void onRemoveAttachment(id); }} />
                   {message.role === "assistant" && <WorkbenchAnswerBoundary value={message.metadata.workbench_agent} />}
                   {message.status === "running" && !message.content ? (
                     <span className="new-conversation__thinking">
@@ -656,12 +687,12 @@ export function NewConversation({
             {pendingMessage && (
               <article className="new-conversation__message new-conversation__message--user">
                 <div>
-                  <ConversationAttachments metadata={{ attachments: conversation?.context.pending_attachments ?? [] }} />
+                  <ConversationAttachments onOpenFile={setPreviewId} metadata={{ attachments: conversation?.context.pending_attachments ?? [] }} />
                   <p>{pendingMessage}</p>
                 </div>
               </article>
             )}
-            {saving && !uploading && !hasRunningAssistant && (
+            {saving && !uploading && !hasRunningAssistant && !agentRun.view && (
               <article className="new-conversation__message new-conversation__message--assistant">
                 <span className="new-conversation__avatar">
                   <Bot size={17} />
@@ -675,6 +706,8 @@ export function NewConversation({
                 </div>
               </article>
             )}
+            <LiveAgentProgress run={agentRun.view} onCancel={() => void agentRun.cancel()} durableRun={durableFromConversation(conversation)} />
+            {conversation && <DurableAgentProgress conversationId={conversation.id} value={durableFromConversation(conversation)} onRefresh={onAgentRefresh} />}
             <div ref={messageEndRef} />
           </div>
           <div className="new-conversation__dock">{composer}</div>

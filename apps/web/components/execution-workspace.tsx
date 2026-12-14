@@ -61,6 +61,9 @@ type ExecutionWorkspaceProps = {
     mode: "overview" | "create";
   };
   playlistCreationId?: string;
+  linkedRunId?: string;
+  linkedPlaylistId?: string;
+  onLeaveLink?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 };
 
@@ -96,6 +99,9 @@ export function ExecutionWorkspace({
   preferredCollectionId,
   navigationRequest,
   playlistCreationId,
+  linkedRunId,
+  linkedPlaylistId,
+  onLeaveLink,
   onDirtyChange,
 }: ExecutionWorkspaceProps) {
   const { locale, pick } = useI18n();
@@ -213,7 +219,7 @@ export function ExecutionWorkspace({
   }, [pick, spaceId]);
 
   useEffect(() => {
-    if (navigationRequest.id === 0) return;
+    if (linkedRunId || linkedPlaylistId || navigationRequest.id === 0) return;
     const timer = window.setTimeout(() => {
       if (navigationRequest.mode === "create") {
         setRun(null);
@@ -232,7 +238,23 @@ export function ExecutionWorkspace({
       }
     });
     return () => window.clearTimeout(timer);
-  }, [collections, navigationRequest, preferredCollectionId]);
+  }, [collections, navigationRequest, preferredCollectionId, linkedRunId, linkedPlaylistId]);
+
+  useEffect(() => {
+    let active = true;
+    if (linkedRunId) {
+      void getExecutionRun(linkedRunId).then(result => {
+        if (!active) return;
+        setRun(result);
+        setSelectedRecordId(result.records[0]?.id ?? "");
+        setRecordDraft(result.records[0] ? draftFromRecord(result.records[0]) : null);
+        setView("detail");
+      }).catch(() => { if (active) setError(pick("Task unavailable", "任务不可用")); });
+    } else if (linkedPlaylistId) {
+      queueMicrotask(() => { if (active) setView("create"); });
+    }
+    return () => { active = false; };
+  }, [linkedRunId, linkedPlaylistId, pick]);
 
   const readOnly = run?.status !== "active";
   const selectedRecord =
@@ -374,6 +396,10 @@ export function ExecutionWorkspace({
         description: description.trim(),
         assignee_ids: selectedAssigneeIds,
       });
+      if (linkedPlaylistId) {
+        window.location.assign(`/executions/tasks/${result.id}`);
+        return;
+      }
       setRun(result);
       setSelectedRecordId(result.records[0]?.id ?? "");
       setRecordDraft(
@@ -721,12 +747,7 @@ export function ExecutionWorkspace({
             <button
               type="button"
               className="management-button"
-              onClick={() => {
-                setSelectedPlaylist(null);
-                setCreateSeedCollectionId("");
-                setPlaylistRequestId((current) => current + 1);
-                setView("create");
-              }}
+              onClick={() => window.location.assign("/playlists")}
             >
               {pick("Manage Playlists", "管理 Playlist")}
             </button>
@@ -843,7 +864,7 @@ export function ExecutionWorkspace({
               <button
                 type="button"
                 className="execution-back"
-                onClick={() => setView("overview")}
+                onClick={() => linkedPlaylistId ? onLeaveLink?.() : setView("overview")}
               >
                 <ArrowLeft size={15} /> {pick("Back to runs", "返回任务列表")}
               </button>
@@ -863,7 +884,8 @@ export function ExecutionWorkspace({
                 key={playlistRequestId}
                 spaceId={spaceId}
                 collections={collections}
-                seedCollectionId={createSeedCollectionId}
+                seedCollectionId={linkedPlaylistId ? "" : createSeedCollectionId}
+                initialId={linkedPlaylistId}
                 requestId={playlistRequestId}
                 creationSessionId={playlistCreationId}
                 selectedPlaylistId={selectedPlaylist?.id ?? ""}
@@ -983,6 +1005,7 @@ export function ExecutionWorkspace({
                 onClick={() => {
                   if (!confirmDiscardRecordDraft()) return;
                   discardRecordDraft();
+                  if (linkedRunId) { onLeaveLink?.(); return; }
                   setView("overview");
                   void refreshHistory();
                 }}

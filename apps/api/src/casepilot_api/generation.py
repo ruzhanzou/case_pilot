@@ -67,16 +67,12 @@ def list_generation_models(
             except ValueError:
                 endpoint = None
             available = endpoint is not None and space_id in endpoint.space_ids
-        model = settings.codex_app_server_model.strip()
+        from casepilot_api.codex_models import model_options
+
         return {
             "default_model_id": "auto",
             "knowledge_search_available": available,
-            "models": [{
-                "id": "auto",
-                "label": f"Codex App Server · {model}" if model else "Codex App Server",
-                "provider": "Codex App Server",
-                "supports_images": settings.codex_image_enabled,
-            }],
+            "models": model_options(settings),
         }
     if settings.ai_mode == "mock" or settings.agent_provider == "mock":
         return {

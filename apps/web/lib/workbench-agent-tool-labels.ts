@@ -1,10 +1,12 @@
 export function agentToolLabels(pick: (english: string, chinese: string) => string): Record<string, string> {
   return {
+    outline_work: pick("Outline steps", "制定计划"),
     search_case_assets: pick("Search case assets", "检索用例资产"),
     get_case_asset: pick("Read case version", "查看用例版本"),
     search_internal_knowledge: pick("Search internal knowledge (MCP)", "查询内部知识库（MCP）"),
     inspect_screenshot: pick("Inspect screenshot", "检查截图"),
     load_voice_design_skill: pick("Load generation Skill", "加载生成 Skill"),
+    revise_case_drafts: pick("Revise drafts", "更新候选版本"),
     stage_case_drafts: pick("Prepare case drafts", "准备待审草稿"),
     generate_case_drafts: pick("Generate case drafts", "生成待审用例"),
     query_playlists: pick("Find playlists", "查询 Playlist"),

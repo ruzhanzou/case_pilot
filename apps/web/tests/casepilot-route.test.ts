@@ -39,3 +39,10 @@ test("builds bookmarkable CasePilot paths", () => {
     "/executions/collection-1",
   );
 });
+
+test("Playlist and task links preserve resource IDs and distinguish task creation", () => {
+  for (const path of ["/playlists", "/playlists/p1", "/executions/new/p1", "/executions/tasks/r1"]) {
+    assert.equal(casePilotPath(parseCasePilotRoute(path.slice(1).split("/"))), path);
+  }
+  assert.deepEqual(parseCasePilotRoute(["executions", "tasks", "r1"]), { page: "execution", runId: "r1" });
+});

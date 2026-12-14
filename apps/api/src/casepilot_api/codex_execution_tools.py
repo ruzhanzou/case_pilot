@@ -27,6 +27,7 @@ from casepilot_api.case_management import (
     write_audit,
 )
 from casepilot_api.codex_workbench_runtime import CodexTool
+from casepilot_api.codex_workflow import adopted_pins, record_step, workflow
 from casepilot_api.database import get_db_session
 from casepilot_api.models import (
     CaseCollection,
@@ -219,6 +220,7 @@ def _resolve_proposal(db, account, conversation, proposal, *, lock=False):
         selection = effective_selection(db, account, conversation)
         allowed = {item["case_id"]: item["version"] for item in selection["items"]
                    if item["kind"] == "asset"}
+        allowed = allowed or adopted_pins(conversation)
         if any(allowed.get(str(pin.case_id)) != str(pin.revision_id) for pin in pins):
             raise HTTPException(409, "execution_selection_scope_conflict")
     playlist = None
@@ -274,7 +276,8 @@ class CodexExecutionTools:
                                ))}
                 if explicit_ids:
                     allowed = {key: value for key, value in allowed.items() if key in explicit_ids}
-                self.selection_limit = allowed
+                self.selection_limit = allowed or (adopted_pins(bridge.conversation)
+                                                   if not explicit_ids else {})
         except HTTPException as error:
             self.selection_error = error.detail
 
@@ -291,6 +294,7 @@ class CodexExecutionTools:
                                           self.bridge.conversation)
             allowed = {item["case_id"]: item["version"] for item in current["items"]
                        if item["kind"] == "asset"}
+            allowed = allowed or adopted_pins(self.bridge.conversation)
             if any(allowed.get(str(pin.case_id)) != str(pin.revision_id) for pin in pins):
                 raise HTTPException(409, "execution_selection_scope_conflict")
 
@@ -367,6 +371,7 @@ class CodexExecutionTools:
             "id": str(uuid4()), "version": 1, "kind": kind, "status": "pending",
             "scope": _scope(self.bridge.conversation), "payload": payload,
             "requires_confirmation": True, "execution_started": False,
+            "preview": _preview(self.bridge.db, payload["cases"]),
         }
         return {**deepcopy(self.proposal), "status": "staged"}
 
@@ -456,6 +461,10 @@ def confirm_proposal(db, account, conversation_id, proposal_id, version):
                   proposal_id=str(proposal_id), proposal_version=version)
     proposal.update(status="confirmed", result=result)
     conversation.context = {**(conversation.context or {}), _KEY: proposal}
+    record_step(conversation, proposal["kind"], count=len(pins),
+                **{proposal["kind"]: {
+                    **result, "label": payload.get("description", result.get("name")),
+                }})
     _touch(conversation)
     db.flush()
     return result
@@ -499,11 +508,54 @@ def prepare_workspace_playlist(
         "id": str(uuid4()), "version": 1, "kind": "playlist", "status": "pending",
         "source": "workbench", "request_id": request.request_id, "scope": scope, "payload": body,
         "requires_confirmation": True, "execution_started": False,
+        "preview": _preview(db, body["cases"]),
     }
     conversation.context = {**(conversation.context or {}), _KEY: proposal}
+    record_step(conversation, "prepare_playlist", count=len(request.cases))
     _touch(conversation)
     db.commit()
     return proposal
+
+
+def _preview(db, cases):
+    revisions = {str(r.id): r for r in db.scalars(select(TestCaseRevision).where(
+        TestCaseRevision.id.in_([UUID(row["revision_id"]) for row in cases]),
+    ))}
+    return [{"title": revisions[row["revision_id"]].title,
+             "version": revisions[row["revision_id"]].revision_number,
+             **row} for row in cases]
+
+
+class FollowupTask(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    playlist_id: UUID
+    description: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/workspaces/{conversation_id}/task-proposals")
+def prepare_followup_task(conversation_id: UUID, request: FollowupTask,
+                          account: CurrentAccount, db: DbSession):
+    from types import SimpleNamespace
+
+    from casepilot_api.conversations import _require_idle_conversation
+
+    conversation = _locked_conversation(db, account, conversation_id)
+    _require_idle_conversation(db, conversation)
+    latest = workflow(conversation).get("playlist", {})
+    if latest.get("resource_id") != str(request.playlist_id):
+        raise HTTPException(409, "playlist_changed")
+    bridge = SimpleNamespace(db=db, conversation=conversation, account=account,
+                             authorize=lambda: authorize(db, account, conversation))
+    tools = CodexExecutionTools(bridge)
+    staged = tools.prepare_task(request.model_dump(mode="json"))
+    if staged["payload"]["cases"] != latest["revision_pins"]:
+        raise HTTPException(409, "playlist_changed")
+    tools.proposal["source"] = "workbench"
+    result = tools.persist()
+    record_step(conversation, "prepare_execute_task", count=len(staged["payload"]["cases"]))
+    _touch(conversation)
+    db.commit()
+    return result
 
 
 @router.post("/workspaces/{conversation_id}/codex-execution-proposals/{proposal_id}/confirm")

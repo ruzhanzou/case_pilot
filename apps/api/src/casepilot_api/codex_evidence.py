@@ -40,8 +40,13 @@ class CodexEvidence:
             UUID(doc["id"]): (source, doc)
             for source in binding["sources"] if source["available"]
             for doc in source["documents"]
-            if UUID(doc["id"]) in allowed and not doc["mime_type"].startswith("image/")
+            if UUID(doc["id"]) in allowed and not doc["mime_type"].startswith(("image/", "video/"))
         }
+        if (getattr(payload, "workbench_action", None) == "reference_excel" or
+                (getattr(payload, "workbench_action", None) == "build_context"
+                 and payload.context_mode == "excel")):
+            metadata = {key: value for key, value in metadata.items()
+                        if value[1]["name"].lower().endswith((".xls", ".xlsx"))}
         query = args.get("query", "")
         if (set(args) - {"query"} or not isinstance(query, str) or len(query) > 100):
             return {"error_code": "invalid_evidence_query"}
