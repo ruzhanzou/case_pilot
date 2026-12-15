@@ -30,6 +30,7 @@ for (const view of ["list", "map"]) {
     const inspector = page.locator(".principle-inspector");
     const tab = page.getByRole("button", { name: view === "list" ? "Test case list" : "Mind map", exact: true });
     await expect(tab).toHaveClass(/is-active/);
+    if (view === "list") await page.locator(".principle-case-row > button").first().click();
     await inspector.getByRole("button", { name: "Edit", exact: true }).click();
     const editor = inspector.getByRole("region", { name: "Edit structured test case" });
     await expect(editor).toBeVisible();

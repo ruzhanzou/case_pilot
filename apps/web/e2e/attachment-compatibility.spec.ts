@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const api = process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000";
 
 for (const entry of ["new conversation", "existing workspace"] as const) {
-  test(`${entry} uploads multiple attachments without crypto.randomUUID`, async ({ page }) => {
+  test(`${entry} uploads multiple attachments without crypto.randomUUID`, async ({ page }, info) => {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -29,7 +29,7 @@ for (const entry of ["new conversation", "existing workspace"] as const) {
     const composer = page.locator(entry === "new conversation" ? ".new-conversation__composer" : ".principle-composer");
     await expect(composer).toBeVisible();
     await expect(composer.locator("textarea")).toBeEnabled();
-    const names = ["login.txt", "logout.txt"];
+    const names = ["login.txt", "logout-acceptance-criteria-for-mobile-and-desktop.txt"];
     const uploaded = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/attachments"));
     await composer.locator('input[type="file"]').setInputFiles(names.map(name => ({
       name, mimeType: "text/plain", buffer: Buffer.from(`${name}: 用户可以登录和退出系统。`),
@@ -43,6 +43,14 @@ for (const entry of ["new conversation", "existing workspace"] as const) {
     const saved = await (await page.request.get(response.url().replace(/\/attachments$/, ""))).json();
     expect(saved.context.pending_attachments.map((file: { name: string }) => file.name).sort()).toEqual(names.sort());
     expect(saved.messages).toHaveLength(0);
+    const pending = composer.getByLabel("待发送附件");
+    await expect(pending.locator('[data-status="ready"]')).toHaveCount(2);
+    await expect(pending.getByLabel(`移除 ${names[1]}`)).toBeEnabled();
+    expect(await pending.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await composer.screenshot({ path: info.outputPath("pending-documents.png") });
+    await pending.getByLabel(`移除 ${names[1]}`).click();
+    await expect(pending.locator(".principle-attachment")).toHaveCount(1);
+    await expect(pending.getByLabel("预览 login.txt")).toBeEnabled();
     expect(errors).toEqual([]);
   });
 }

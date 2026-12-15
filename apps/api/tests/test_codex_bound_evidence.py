@@ -275,8 +275,8 @@ async def test_real_phased_codex_generates_bound_draft(monkeypatch, tmp_path):
         print("casepilot_phased_usage:", phase["usage"], flush=True)
         assert phase["mode"] == "separate_model_context"
         labels = [row["phase"] for row in phase["usage"]]
-        assert labels[:5] == ["context", "points", "review_checklist", "cases", "review"]
-        assert labels[5:] in ([], ["cases_rework", "review_rework"])
+        assert labels[:4] == ["points", "review_checklist", "cases", "review"]
+        assert labels[4:] in ([], ["cases_rework", "review_rework"])
         [candidate] = (await req("GET", f"/conversations/{wid}"))["candidates"]
         assert any(ref["document_id"] == docs[0] for ref in candidate["snapshot"]["source_refs"])
         assert await req("GET", f"/collections/{cid}/test-cases") == []

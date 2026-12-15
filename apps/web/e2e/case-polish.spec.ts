@@ -33,6 +33,7 @@ for (const candidateMode of [false, true]) {
     });
     await page.goto("/workbench/collections/alpha");
     const inspector = page.locator(".principle-inspector");
+    await page.getByRole("button", { name: "Show case details", exact: true }).click();
     await inspector.getByRole("button", { name: "Close case details", exact: true }).click();
     await expect(inspector).toHaveCount(0);
     const rows = page.locator(".principle-case-row");
@@ -45,6 +46,8 @@ for (const candidateMode of [false, true]) {
       await rows.first().getByRole("button").first().click();
     }
     if (candidateMode) {
+      await expect(inspector.getByRole("heading", { name: "Registered user login" })).toBeVisible();
+      await inspector.getByRole("button", { name: "Edit", exact: true }).click();
       await expect(inspector.getByLabel("Title", { exact: true })).toHaveValue("Registered user login");
       await inspector.getByLabel("Title", { exact: true }).fill("Updated login title");
     } else await expect(inspector).toContainText("Registered user login");

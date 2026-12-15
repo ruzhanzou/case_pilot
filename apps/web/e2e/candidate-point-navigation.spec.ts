@@ -33,8 +33,8 @@ for (const width of [1280, 768]) test(`candidate navigation preserves version an
   const result = page.locator('.task-result-cases');
   await expect(result).toContainText('new用例');
   await expect(result).not.toContainText('old用例');
-  await expect(result.locator('summary').first()).toContainText('关联测试点 1 个');
-  await result.locator('summary').first().click();
+  await expect(result.locator('summary[data-review-item]').first()).toContainText('关联测试点 1 个');
+  await result.locator('summary[data-review-item]').first().click();
   const pointLinks = result.getByRole('region', { name: '候选关联测试点' });
   await expect(pointLinks).toContainText('直接复用');
   expect((await pointLinks.boundingBox())!.height).toBeLessThan(60);

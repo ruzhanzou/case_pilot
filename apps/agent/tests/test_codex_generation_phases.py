@@ -99,7 +99,8 @@ def test_one_bounded_rework_keeps_the_review_veto():
 
 
 @pytest.mark.parametrize("found", [True, False])
-def test_one_evidence_repair_rewrites_only_affected_cases(found):
+@pytest.mark.parametrize("workbench_context", [None, {}, {"scope": "提醒", "constraints": []}])
+def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_context):
     from casepilot_agent.contracts import SourceRef
 
     repaired = {**CASE, "steps": [{
@@ -121,6 +122,9 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found):
         {"findings": [], "blocking": False, "evidence_gap": None},
     ]
     calls = []
+    if workbench_context is not None:
+        del outputs[5]  # No context-builder repair for workbench requests.
+        del outputs[0]  # Start directly at the point designer.
 
     class EvidenceServer(Server):
         def run_turn(self, thread_id, text, **kwargs):
@@ -142,14 +146,21 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found):
     skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
     result = generate_with_phases(
         EvidenceServer(), base, skills, allow_rework=True, refresh_evidence=refresh,
+        workbench_context=workbench_context,
     )
     assert queries == ["marker-7"]
+    if workbench_context is not None:
+        assert result.context is None
+        assert all(not use.phase.startswith("context") for use in result.usage)
+        point_input = calls[0][1]
+        assert point_input["source"]["requirement"] == "现场主题及正常对照"
+        assert point_input.get("context_guidance_not_evidence") == (workbench_context or None)
     if not found:
         assert result.review.blocking
-        assert len(calls) == 5
+        assert len(calls) == (5 if workbench_context is None else 4)
     else:
         assert not result.review.blocking
-        assert len(calls) == 9
+        assert len(calls) == (9 if workbench_context is None else 7)
         assert list(calls[-2][1]["points"]) == ["TP-1"]
         assert calls[-1][1]["cases"]["cases"][0] == stable
         assert calls[-1][1]["new_authorized_evidence"][0]["id"] == "E-rule"

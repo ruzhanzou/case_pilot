@@ -39,6 +39,16 @@ test("image attachment remains reviewable and cannot be sent to a text-only mode
   await expect(composer.getByLabel("待发送附件")).toContainText("login-screen.png", {
     timeout: 90_000,
   });
+  const preview = composer.getByLabel("预览 login-screen.png");
+  await expect(preview).toBeEnabled();
+  await expect(preview.locator("img")).toBeVisible();
+  const bounds = (await preview.boundingBox())!;
+  expect(bounds.width).toBeLessThanOrEqual(80);
+  expect(bounds.height).toEqual(bounds.width);
+  await preview.click();
+  await expect(page.getByRole("dialog", { name: "login-screen.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(composer.getByRole("alert")).toContainText("当前模型不支持图片");
   await expect(composer.getByRole("button", { name: "发送", exact: true })).toBeDisabled();
   await composer.locator("textarea").fill("根据截图生成登录用例");

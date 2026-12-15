@@ -16,6 +16,7 @@ def build(monkeypatch, *, blocking):
     )
     bridge = SimpleNamespace(
         payload=SimpleNamespace(content="合成要求"),
+        conversation=SimpleNamespace(context={}),
         reference_binding={"binding": 1}, authorize=lambda: None,
         current_payload=lambda: None,
     )
@@ -39,6 +40,7 @@ def build(monkeypatch, *, blocking):
         assert request.prompt and supplied_skills is skills
         assert kwargs["goal"] == "生成草稿"
         assert kwargs["knowledge_hints"] is drafts.knowledge_hints
+        assert kwargs["workbench_context"] == (drafts.pack["review"] if drafts.pack else {})
         return SimpleNamespace(
             drafts=object(), usage=[],
             review=SimpleNamespace(blocking=blocking, findings=["检查观察结果"], evidence_gap=None),
@@ -51,6 +53,8 @@ def build(monkeypatch, *, blocking):
 @pytest.mark.parametrize("blocking", [True, False])
 def test_phase_tool_dispatch_respects_review(monkeypatch, blocking):
     drafts = build(monkeypatch, blocking=blocking)
+    if not blocking:
+        drafts.pack = {"goal": "提醒", "answers": [], "review": {"scope": "现场提醒"}}
     staged = []
     monkeypatch.setattr(
         drafts, "_stage_result",

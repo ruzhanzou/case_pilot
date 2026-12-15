@@ -1,5 +1,9 @@
 "use client";
 
+import { CaseFilterBar } from "@/components/case-filter-bar";
+import { ChevronRight } from "lucide-react";
+import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
+import { useTaskCaseNavigation } from "@/lib/use-case-navigation";
 import { CandidateReviewNotice } from "@/components/candidate-review-notice";
 
 import { CaseSource } from "@/components/workspace-case-sources";
@@ -7,7 +11,7 @@ import { CandidatePointLinks } from "@/components/candidate-point-links";
 import { useState } from "react";
 import { candidateBrief } from "@/lib/candidate-planning";
 import { pointAction } from "@/lib/planning-consumption";
-import { Streamdown } from "streamdown";
+import { CaseReviewDrawer, ReviewCaseContent, ReviewDisclosure } from "@/components/case-review-drawer";
 import type { GenerationStage, ConversationDto, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
 import { candidatesForTask, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { useI18n } from "@/lib/i18n";
@@ -33,6 +37,12 @@ type Props = {
 export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, cases, onLocate, onToggleCandidate, onCommit, onBrief, onPoint, onGenerate, onRefine, onReviewChanges, generationProgress, pendingCandidateRefs = [] }: Props) {
   const { pick } = useI18n();
   const [candidateSearch, setCandidateSearch] = useState("");
+  const [filters, setFilters] = useState(emptyCaseFilters);
+  const candidates = candidatesForTask(task, conversation);
+  const visibleCandidates = candidates.filter(item =>
+    [item.ref, item.snapshot.title, item.snapshot.module].join(" ").toLocaleLowerCase().includes(candidateSearch.trim().toLocaleLowerCase()) &&
+    matchesCaseFilters({ ...item.snapshot, case_key: item.ref }, filters));
+  const review = useTaskCaseNavigation(visibleCandidates.map(item => item.id));
   if (task.message.intent === "CASE_QUERY") {
     const snapshots = task.operation?.result.query_cases;
     if (!Array.isArray(snapshots)) return null;
@@ -40,14 +50,21 @@ export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, 
   }
   const generation = task.message.intent === "CASE_GENERATE" ? task : task.versions?.findLast(round => round.operation?.intent === "CASE_GENERATE");
   if (!generation) return null;
-  const candidates = candidatesForTask(task, conversation);
-  const visibleCandidates = candidates.filter(item => [item.ref, item.snapshot.title, item.snapshot.module].join(" ").toLocaleLowerCase().includes(candidateSearch.trim().toLocaleLowerCase()));
   const brief = conversation.test_briefs.filter((item) => item.source_operation_id === generation.operation?.id).at(-1);
   const currentBrief = conversation.test_briefs.at(-1);
   const canConfirmBrief = !readOnly && brief && brief.id === currentBrief?.id && conversation.context.phase === "brief_review" && !brief.content.open_questions.some((item) => item.blocking);
   const canEdit = !readOnly && candidates.some((item) => item.status === "candidate") && !["cancelled", "not_applied"].includes(task.status);
-  const needsReview = candidates.some(item => item.status === "candidate" && item.included && pendingCandidateRefs.includes(item.ref));
-  const canCommit = canEdit && !needsReview && candidates.some((item) => item.status === "candidate" && item.included);
+  const selected = candidates.filter(item => item.status === "candidate" && item.included);
+  const needsReview = selected.some(item => pendingCandidateRefs.includes(item.ref));
+  const canCommit = canEdit && !needsReview && selected.length > 0;
+  const hiddenSelection = selected.length - visibleCandidates.filter(item => item.status === "candidate" && item.included).length;
+  const statusLabels: Record<string, string> = {
+    generating: pick("Preview", "生成预览"),
+    incorporated: pick("Added", "已纳入"),
+    discarded: pick("Deleted candidate", "已删除候选"),
+    excluded: pick("Not included", "未纳入"),
+    archived: pick("Historical candidate", "历史候选"),
+  };
   return <div className="task-generation-results">
     {brief && <details key={`${brief.id}-${Boolean(canConfirmBrief)}`} className="task-brief-result" open={Boolean(canConfirmBrief) || brief.content.open_questions.length > 0}>
       <summary><strong>{pick("Test scope", "测试范围")} · V{brief.version}</strong><span>{brief.content.test_object}</span></summary>
@@ -66,29 +83,73 @@ export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, 
       {!!generationProgress.retry_attempt && <p role="status">{pick("Repairing incomplete cases; completed cases are preserved.", "正在修复未完成用例，已完成结果已保留。")}</p>}
       <small>{pick("Completed cases appear below after basic checks. Review them before accepting; unresolved items will be listed.", "通过基础校验的用例会展示在下方；生成结束后请人工审核再采纳，未完成项会单独列出。")}</small>
     </section>}
-    {candidates.length > 0 && <section className="task-result-cases" data-testid="workspace-case-sources" aria-label={pick("Candidate results", "候选结果")}>
+    {candidates.length > 0 && <section id={review.listId} className="task-result-cases" data-testid="workspace-case-sources" aria-label={pick("Candidate results", "候选结果")}>
       <CandidateReviewNotice conversation={conversation} candidates={candidates} />
       <header>
         <div className="task-candidate-overview"><h4><span className="task-candidate-count">{candidates.filter(item => !["archived", "discarded"].includes(item.status)).length}</span> {pick("candidate cases", "条候选用例")}</h4><span className="task-candidate-stats">{pick(`${candidates.filter(item => item.status === "candidate").length} awaiting review · ${candidates.filter(item => item.status === "incorporated").length} added`, `待审阅 ${candidates.filter(item => item.status === "candidate").length} · 已纳入 ${candidates.filter(item => item.status === "incorporated").length}`)}</span></div>
         {canEdit && <div className="task-candidate-actions">
           {onRefine && <button type="button" disabled={busy} onClick={onRefine}>{pick("Edit cases", "修改用例")}</button>}
-          <button type="button" className="is-primary" disabled={busy || !canCommit} onClick={() => onCommit(candidates.filter(item => item.status === "candidate" && item.included).map(item => item.id))}>
-            {pick(`Add selected to collection (${candidates.filter(item => item.status === "candidate" && item.included).length})`, `纳入正式集合（${candidates.filter(item => item.status === "candidate" && item.included).length}）`)}
+          <button type="button" className="is-primary" disabled={busy || !canCommit} onClick={() => onCommit(selected.map(item => item.id))}>
+            {pick(`Add selected to collection (${selected.length})`, `纳入正式集合（${selected.length}）`)}
           </button>
         </div>}
       </header>
       {candidates.some(item => item.status === "generating") && <p role="status" data-testid="generation-batch-preview">{pick("Batch preview — results appear as they finish. Adoption is available after generation and validation complete.", "分批预览：已生成内容会逐批更新，整轮生成和校验完成后可采纳。")}</p>}
       {needsReview && <div><p role="status">{pick("Review the AI changes for selected candidates before adding them to the official collection.", "所选候选存在待审阅的 AI 修改，请先采纳或丢弃建议，再纳入正式集合。")}</p>{!readOnly && onReviewChanges && <button type="button" disabled={busy} onClick={onReviewChanges}>{pick("Review AI changes", "审阅 AI 修改")}</button>}</div>}
-      <div className="task-candidate-filter"><input type="search" aria-label={pick("Search candidate results", "搜索候选结果")} placeholder={pick("Search title, ID or module", "搜索标题、编号或模块")} value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} /><span role="status">{visibleCandidates.length} / {candidates.length}</span>{candidateSearch && <button type="button" onClick={() => setCandidateSearch("")}>{pick("Clear filter", "清除筛选")}</button>}</div>
-      {candidateSearch && !readOnly && <p className="task-filter-note">{pick("Filtering does not change selection. Acceptance includes selected cases outside these results.", "筛选不改变勾选状态，采纳包含筛选外已选的候选用例。")}</p>}
+      <CaseFilterBar value={filters} onChange={setFilters}
+        onClearExtra={candidateSearch ? () => setCandidateSearch("") : undefined}
+        summary={visibleCandidates.length < candidates.length ? `${visibleCandidates.length} / ${candidates.length}` : undefined}>
+        <input type="search" aria-label={pick("Search candidate results", "搜索候选结果")}
+          placeholder={pick("Search title, ID or module", "搜索标题、编号或模块")}
+          value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} />
+      </CaseFilterBar>
+      {hiddenSelection > 0 && canEdit && <p className="task-filter-note">{pick(
+        `Selection includes ${hiddenSelection} cases outside these results.`,
+        `已选范围包含筛选外的 ${hiddenSelection} 条候选用例。`,
+      )}</p>}
       {!visibleCandidates.length && <p role="status">{pick("No matching candidates. Clear the filter to view all.", "没有匹配的候选用例，可清除筛选查看全部。")}</p>}
-      {visibleCandidates.map((candidate) => <details key={candidate.id}><summary>{!readOnly && candidate.status === "candidate" && <input type="checkbox" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)} checked={candidate.included} disabled={busy} onClick={(event) => event.stopPropagation()} onChange={() => onToggleCandidate(candidate)} />}<strong className="task-candidate-title">{candidates.indexOf(candidate) + 1}. {String(candidate.snapshot.title ?? "")}</strong><CandidateSource candidate={candidate} conversation={conversation} compact /><small>关联测试点 {(candidate.snapshot.test_point_ids ?? []).length} 个 · V{candidate.version} · {candidate.status === "generating" ? pick("Preview · not yet adoptable", "生成预览 · 暂不可采纳") : candidate.status === "incorporated" ? pick("Added", "已纳入") : candidate.status === "discarded" ? pick("Deleted candidate", "已删除候选") : candidate.status === "excluded" ? pick("Not included", "未纳入") : candidate.status === "archived" ? pick("Historical candidate", "历史候选") : pick("Awaiting review", "待审阅")}</small></summary><CaseSource item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} /><p className="task-candidate-reference">{pick("Candidate ID", "候选编号")}：{candidate.ref}</p><CandidatePointLinks candidate={candidate} conversation={conversation} onOpen={onPoint} /><p>{String(candidate.snapshot.module ?? "")} · {pick("Priority", "优先级")}：<span className={`priority-badge priority-badge--${String(candidate.snapshot.priority).toLowerCase()}`}>{String(candidate.snapshot.priority ?? "—")}</span> · {String(candidate.snapshot.case_type ?? "")}</p><p><strong>{pick("Preconditions", "前置条件")}</strong>：{((candidate.snapshot.preconditions ?? []) as string[]).join("；") || "—"}</p><strong>{pick("Procedure", "操作步骤")}</strong><Streamdown>{candidate.snapshot.steps.filter(step => step.action.trim()).map((step, index) => `${index + 1}. ${step.action}`).join("\n\n")}</Streamdown><strong>{pick("Case checkpoints", "用例校验点")}</strong><Streamdown>{candidate.snapshot.steps.filter(step => step.expected.trim()).map((step, index) => `${index + 1}. ${step.expected}`).join("\n\n")}</Streamdown>{!readOnly && candidate.status === "candidate" && <button type="button" onClick={() => onLocate(candidate.id)}>{pick("Edit candidate", "编辑候选")}</button>}</details>)}
+      {visibleCandidates.map(candidate => {
+        const editable = !readOnly && candidate.status === "candidate";
+        const pointCount = candidate.snapshot.test_point_ids?.length ?? 0;
+        const priority = candidate.snapshot.priority;
+        const status = statusLabels[candidate.status];
+        return <ReviewDisclosure key={candidate.id} review={review} id={candidate.id} summary={<>
+          {editable && <input type="checkbox" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
+            checked={candidate.included} disabled={busy} onClick={event => event.stopPropagation()}
+            onChange={() => onToggleCandidate(candidate)} />}
+          <span className="task-candidate-summary">
+            <strong className="task-candidate-title" title={candidate.ref}>{candidate.snapshot.title}</strong>
+            <span className="task-candidate-context">
+              <CandidateSource candidate={candidate} conversation={conversation} />
+              {pointCount > 0 && <span>{pick(`${pointCount} linked test points`, `关联测试点 ${pointCount} 个`)}</span>}
+            </span>
+          </span>
+          {status && <span className="task-candidate-state">{status}</span>}
+          {priority && <span className={`priority-badge priority-badge--${priority.toLowerCase()}`}>{priority}</span>}
+          <ChevronRight size={15} aria-hidden="true" />
+        </>}>
+          <CaseReviewDrawer navigation={review} label={`${candidate.ref} · V${candidate.version}`} title={candidate.snapshot.title}
+            actions={editable && <>
+              <label><input type="checkbox" checked={candidate.included} disabled={busy}
+                onChange={() => onToggleCandidate(candidate)} />{pick("Include this case", "纳入此用例")}</label>
+              <button type="button" onClick={() => { review.dismiss(); onLocate(candidate.id); }}>
+                {pick("Edit candidate", "编辑候选")}
+              </button>
+            </>}>
+            <ReviewCaseContent item={candidate.snapshot} />
+            {!!candidate.snapshot.source_refs?.length &&
+              <CaseSource item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} />}
+            {pointCount > 0 && <CandidatePointLinks candidate={candidate} conversation={conversation}
+              onOpen={(version, point) => { review.dismiss(); onPoint(version, point); }} />}
+          </CaseReviewDrawer>
+        </ReviewDisclosure>;
+      })}
     </section>}
   </div>;
 }
 
 
-function CandidateSource({ candidate, conversation, compact = false }: Pick<Props, "conversation"> & { candidate: WorkspaceCandidateDto; compact?: boolean }) {
+function CandidateSource({ candidate, conversation }: Pick<Props, "conversation"> & { candidate: WorkspaceCandidateDto }) {
   const { pick } = useI18n();
   const brief = candidateBrief(conversation, candidate);
   const planning = brief?.content.planning;
@@ -101,57 +162,61 @@ function CandidateSource({ candidate, conversation, compact = false }: Pick<Prop
     return [[`${action}-${label}`, { action, label }] as const];
   })).values()];
   const refs = [...new Set((candidate.snapshot.source_refs ?? []).map(ref => [ref.label, ref.locator].filter(Boolean).join(" / ")).filter(Boolean))];
-  if (compact) {
-    const primary = sources.find(source => source.label);
-    const sourceLabels = sources.map(source => source.label).filter(Boolean);
-    return <span className="task-candidate-sources is-compact">
-      {sources.length ? [...new Set(sources.map(source => source.action))].map(action => <span key={action} className="task-source-badge" data-action={action}>{labels[action]}</span>) : <span className="task-source-badge">{refs.length ? pick("Generated", "全新生成") : pick("Source not recorded", "未记录来源")}</span>}
-      {primary?.label && <span className="task-source-document" title={sourceLabels.join("；")}>{primary.label}{sourceLabels.length > 1 ? ` +${sourceLabels.length - 1}` : ""}</span>}
-      {!sources.length && refs.length > 0 && <span className="task-source-document" title={refs.join("；")}>{refs[0]}{refs.length > 1 ? ` +${refs.length - 1}` : ""}</span>}
-    </span>;
-  }
-  return <span className="task-candidate-sources">
-    <span className="task-source-caption">{pick("Source", "用例来源")}</span>
-    {sources.map(({ action, label }) => <span className="task-source-item" key={`${action}-${label}`}><span className="task-source-badge" data-action={action}>{labels[action]}</span>{label && <span>{label}</span>}</span>)}
-    {refs.map(ref => <span key={ref} className="task-source-document">{ref}</span>)}
-    {!sources.length && !refs.length && <span>{pick("Source not recorded", "未记录来源")}</span>}
-    {brief && <span className="task-source-version">{pick("Test brief", "测试说明")} V{brief.version}</span>}
-  </span>;
+  const sourceLabels = sources.length ? sources.map(source => source.label).filter(Boolean) : refs;
+  const actions = new Set(sources.map(source => source.action));
+  return <>
+    {[...actions].map(action => <span key={action} className="task-source-badge" data-action={action}>{labels[action]}</span>)}
+    {sourceLabels.length > 0 && <span className="task-source-document" title={sourceLabels.join("；")}>
+      {sourceLabels[0]}{sourceLabels.length > 1 ? ` +${sourceLabels.length - 1}` : ""}
+    </span>}
+  </>;
 }
 
 
 function QueryResults({ snapshots, cases, onLocate }: Pick<Props, "cases" | "onLocate"> & { snapshots: TestCaseDto[] }) {
   const { pick } = useI18n();
   const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState(emptyCaseFilters);
   const [module, setModule] = useState("");
   const [page, setPage] = useState(0);
   const available = new Set(cases.map((item) => item.id));
   const modules = [...new Set(snapshots.map((item) => item.module))];
-  const filtered = snapshots.filter((item) => (!module || (item.module || "__unassigned__") === module) &&
+  const filtered = snapshots.filter((item) => matchesCaseFilters(item, filters) && (!module || (item.module || "__unassigned__") === module) &&
     [item.case_key, item.title, item.module, item.priority].join(" ").toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const pageCount = Math.max(1, Math.ceil(filtered.length / 20));
   const visible = filtered.slice(page * 20, (page + 1) * 20);
+  const review = useTaskCaseNavigation(filtered.map(item => item.id), index => setPage(Math.floor(index / 20)));
   return <section className="task-query-results" aria-label={pick("Query results", "查询结果")}>
     <div className="task-query-toolbar">
       <strong>{pick(`${snapshots.length} matching cases`, `匹配 ${snapshots.length} 条用例`)}</strong>
       <span>{pick("Read-only result", "只读查询结果")}</span>
+    </div>
+    <CaseFilterBar value={filters} onChange={next => { setFilters(next); setPage(0); }}
+      onClearExtra={search || module ? () => { setSearch(""); setModule(""); } : undefined}>
       <input type="search" aria-label={pick("Search query results", "搜索查询结果")} placeholder={pick("Search ID or title", "搜索编号或标题")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
       <select aria-label={pick("Filter by module", "按模块筛选")} value={module} onChange={(event) => { setModule(event.target.value); setPage(0); }}>
         <option value="">{pick("All modules", "全部模块")}</option>
         {modules.map((name) => <option key={name} value={name || "__unassigned__"}>{name || pick("Unassigned", "未分配模块")}</option>)}
       </select>
-      {(search || module) && <button type="button" onClick={() => { setSearch(""); setModule(""); setPage(0); }}>{pick("Clear filters", "清除筛选")}</button>}
-    </div>
-    <div className="task-query-table-scroll">
+    </CaseFilterBar>
+    <div id={review.listId} className="task-query-table-scroll">
       <table className="task-query-table">
         <caption>{pick("Cases at the time of this query. Open a case to see its current version.", "以下为查询时的用例快照，定位用例可查看当前版本。")}</caption>
         <thead><tr>{[pick("Case ID", "用例编号"), pick("Title / details", "用例标题 / 详情"), pick("Module", "所属模块"), pick("Priority", "优先级"), pick("Action", "操作")].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{visible.map((item) => <tr key={item.id}>
           <td>{item.case_key}</td>
-          <td><details><summary>{item.title}</summary>
-            {!!item.preconditions?.length && <p><strong>{pick("Preconditions", "前置条件")}</strong><br />{item.preconditions.join("；")}</p>}
-            <ol>{item.steps?.map((step, index) => <li key={index}>{step.action}<p>{pick("Expected", "预期")}：{step.expected}</p></li>)}</ol>
-          </details></td>
+          <td>
+            <ReviewDisclosure review={review} id={item.id} summary={item.title}>
+              <CaseReviewDrawer navigation={review} title={item.title}
+                label={`${item.case_key} · ${pick("Query snapshot", "查询时快照")}`}
+                actions={<button type="button" disabled={!available.has(item.id)}
+                  onClick={() => { review.dismiss(); onLocate(item.id); }}>
+                  {available.has(item.id) ? pick("Locate case", "定位用例") : pick("Unavailable", "已不可用")}
+                </button>}>
+                <ReviewCaseContent item={item} />
+              </CaseReviewDrawer>
+            </ReviewDisclosure>
+          </td>
           <td>{item.module}</td><td><span className="task-query-priority" data-priority={item.priority}>{item.priority}</span></td>
           <td><button type="button" disabled={!available.has(item.id)} onClick={() => onLocate(item.id)}>{available.has(item.id) ? pick("Locate case", "定位用例") : pick("Unavailable", "已不可用")}</button></td>
         </tr>)}</tbody>

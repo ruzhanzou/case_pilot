@@ -54,8 +54,8 @@ export function ConversationTaskFlow({ tasks, labels, statusLabels, busy, onResu
         <p>{String(generationRound?.operation?.payload.instruction ?? generationRound?.request?.content ?? task.operation?.payload.instruction ?? task.request?.content ?? "")}</p>
         {plan?.target_text && <p>{pick("Scope", "范围")}：{workspaceScopeLabel(generationRound?.operation?.payload ?? task.operation?.payload)}</p>}
         {!!plan?.constraints?.length && <p>{pick("Preserve", "约束")}：{plan.constraints.join("；")}</p>}
-        </details>
         <div className="task-workflow" aria-label={pick("Task workflow", "任务工作流")}>{steps.map((label, index) => <div key={label} aria-current={index === stepIndex && !terminalFailure && task.status !== "completed" ? "step" : undefined} data-state={terminalFailure ? "pending" : index < stepIndex || task.status === "completed" ? "done" : index === stepIndex ? "current" : "pending"}><span>{index + 1}</span>{label}</div>)}</div>
+        </details>
         {task.status === "awaiting_confirmation" && <p className="conversation-task-flow__boundary">{pick("Pending changes are previews. Only confirmed changes are saved.", "待确认变更仅为预览，确认后才会保存。")}</p>}
         <div className="conversation-task-flow__actions">
           {!["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? "") && <button type="button" onClick={() => onResult(task.id)}>{pick("View result", "查看结果")}</button>}

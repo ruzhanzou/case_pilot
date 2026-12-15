@@ -34,19 +34,15 @@ def message(**fields):
 
 def review(inputs):
     answered = bool(inputs["answers"])
-    facts = [
-        "已开启主题提醒，已配置主题「火车换乘」。",
-        "现场发言命中主题时只提醒一次。",
-    ]
-    points = ["现场发言命中主题，检查提醒次数。"]
+    facts = ["现场发言命中主题时只提醒一次。"]
     if answered:
         facts.append("只有音箱回放时不触发提醒。")
-        points.append("外置音箱回放同一句话，检查无新增提醒。")
     return message(
         scope="会议中的主题提醒",
         facts=facts,
+        constraints=["已开启主题提醒，已配置主题「火车换乘」。"],
+        exclusions=[],
         assumptions=[],
-        test_points=points,
         question="" if answered else "只有外置音箱回放同一句话时，是否也要触发提醒？",
         query="" if answered else "主题提醒 回放规则",
     )

@@ -1485,6 +1485,7 @@ export function CaseManagementApp({
             playlistId={playlistId} onChoose={setPlaylistId} />
         ) : page === "library" ? (
           <CaseLibrary
+            initialCaseId={routeCaseId}
             collections={collections}
             selectedCollection={selectedCollection}
             cases={cases}

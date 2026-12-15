@@ -45,11 +45,29 @@ def review(question="", query=""):
     return dict(
         scope="会议提醒",
         facts=["开启提醒"],
+        constraints=["已配置主题"],
+        exclusions=[],
         assumptions=[],
-        test_points=["现场提醒"],
         question=question,
         query=query,
     )
+
+
+def test_legacy_pack_keeps_saved_points_out_of_design_inputs(monkeypatch):
+    from casepilot_api import codex_context_build as context
+
+    legacy = {
+        "status": "ready", "mode": "requirement", "goal": "测试提醒",
+        "origin": "original", "answers": [],
+        "review": {"scope": "会议提醒", "facts": ["开启提醒"], "question": "",
+                   "assumptions": [], "test_points": ["旧版设计建议"]},
+    }
+    monkeypatch.setattr(context, "_checked", lambda _: legacy)
+    bridge = SimpleNamespace(payload=SimpleNamespace(workbench_action="generate"))
+    design = context.generation_context(bridge)
+    assert design["review"]["scope"] == "会议提醒"
+    assert "test_points" not in design["review"]
+    assert legacy["review"]["test_points"] == ["旧版设计建议"]
 
 
 @pytest.mark.asyncio
@@ -106,9 +124,12 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
     assert (await c.post(send, json=context_req("旧答复", 0, "excel"))).status_code == 409
     second = await post(send, context_req("重放不提醒", 1, "excel"))
     assert second["action"]["status"] == "ready"
+    assert "测试点" not in second["assistant_message"]["content"]
     state = (await c.get(path)).json()
     pack = state["context"]["context_pack"]
     assert pack["version"] == 2 and pack["rounds"] == 1
+    assert pack["review"]["constraints"] == ["已配置主题"]
+    assert "test_points" not in pack["review"]
     assert pack["sources"][0]["label"] == "examples.xlsx"
     assert not state["candidates"]
     fresh = await post("/conversations", {"collection_id": other})
@@ -127,6 +148,83 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
     await c.delete(path + "/attachments/" + file.json()["document_ids"][0])
     stale = (await c.get(path)).json()["context"]["context_pack"]
     assert stale["status"] == "stale" and "review" not in stale
+
+
+@pytest.mark.asyncio
+async def test_workspace_context_switch_controls_new_batches(sandbox, monkeypatch):  # noqa: F811
+    c, post, collection, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    send = path + "/messages"
+    calls = []
+
+    async def switch(enabled):
+        response = await c.patch(f"/workspaces/{wid}", json={
+            "context_build_enabled": enabled, "expected_collection_id": collection,
+        })
+        assert response.is_success
+
+    def respond(text, call):
+        if "Context builder" in text:
+            calls.append("build")
+            return review()
+        assert '"context_pack":' not in text
+        staged = call(dict(
+            tool="stage_case_drafts", callId="draft",
+            arguments={"cases": [draft("新用例")], "review_notes": []},
+        ))
+        calls.append(staged.get("error_code") or staged["status"])
+        return dict(kind="action", message="完成", effect="prepare", receipt_ids=[])
+
+    attach_server(monkeypatch, respond)
+    await switch(True)
+    result = await post(send, context_req("检验主题提醒"))
+    assert result["action"]["status"] == "ready" and calls == ["build"]
+    for action in ("generate", "reference", "reference_excel"):
+        blocked = await c.post(send, json={"content": "新建", "workbench_action": action})
+        assert blocked.status_code == 409 and blocked.json()["detail"] == "context_pack_not_ready"
+    direct = await post(send, {"content": "生成新的用例"})
+    assert "关闭 Context" in direct["assistant_message"]["content"]
+    assert not (await c.get(path)).json()["candidates"]
+    await switch(False)
+    stale = await c.post(send, json={
+        "content": "生成", "workbench_action": "generate", "context_pack_version": 1,
+    })
+    assert stale.status_code == 409
+    assert (await c.post(send, json=context_req("重新梳理", 1))).status_code == 409
+    generated = await post(send, {"content": "直接生成", "workbench_action": "generate"})
+    assert generated["action"]["candidate_count"] == 1
+    assert calls == ["build", "context_pack_not_ready", "staged"]
+    (row,) = (await c.get(path)).json()["candidates"]
+    assert "context_pack_version" not in row["snapshot"]
+    assert not (await c.get(f"/collections/{collection}/test-cases")).json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", [
+    {"hits": []},
+    {"error_code": "knowledge_mcp_unavailable"},
+    {"hits": [{"title": "指南", "excerpt": "未说明重放规则"}]},
+])
+async def test_unresolved_mcp_gap_asks_once(sandbox, monkeypatch, result):  # noqa: F811
+    c, post, _, _, wid = sandbox
+    calls = []
+
+    def lookup(args):
+        calls.append(args["query"])
+        return result
+
+    monkeypatch.setattr(entry, "knowledge_mcp_tool", lambda *_: runtime.CodexTool(
+        "search_internal_knowledge", "search", {"type": "object"}, lookup,
+    ))
+    attach_server(monkeypatch, lambda *_: review("重放是否提醒？", "重放提醒"))
+    path = f"/conversations/{wid}"
+    msg = await post(path + "/messages", context_req("测试会议提醒"))
+    assert msg["action"]["status"] == "waiting"
+    assert "重放是否提醒" in msg["assistant_message"]["content"]
+    assert calls == ["重放提醒"]
+    state = (await c.get(path)).json()
+    assert not state["candidates"]
+    assert len(state["context"]["context_pack"]["lookups"]) == 1
 
 
 @pytest.mark.asyncio

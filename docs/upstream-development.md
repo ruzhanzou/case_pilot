@@ -17,6 +17,10 @@
 | 用户操作 | 对话区 | 工作区与写入条件 | 主要回归 |
 | --- | --- | --- | --- |
 | 从新对话发起生成 | 保留首条需求，提示确认目标集合 | 选择已有集合或确认新建后进入对应工作台。重复确认不得重复建会话或任务 | [确认重放](../apps/api/tests/test_collection_confirmation_replay.py) |
+| 在新对话或已有工作区添加附件 | 待发送区显示文件卡片或图片缩略图，可预览、逐项移除。发送后附件在消息正文上方独立展示 | 上传不创建消息。刷新保留已发送的附件，停止引用后历史消息仍可预览 | [附件收发](../apps/web/e2e/attachment-composer.spec.ts) · [多附件](../apps/web/e2e/attachment-compatibility.spec.ts) · [图片预览](../apps/web/e2e/image-attachment-capability.spec.ts) |
+| 筛选并用 ↑ ↓ 连续审阅用例 | 输入框和编辑器保留原生按键行为，筛选和切换用例不改变已勾选的对话目标 | 工作区、任务和用例集合支持 AND / OR 组合，忽略空条件。方向键按结果顺序移动，查询列表可跨页，未保存的修改受保护。切换和筛选不触发采纳或执行 | [工作区与任务](../apps/web/e2e/case-review-navigation.spec.ts) · [查询结果](../apps/web/e2e/workspace-query-role.spec.ts) · [用例集合](../apps/web/e2e/case-navigation.spec.ts) · [执行任务](../apps/web/e2e/execution-compact.spec.ts) |
+| 从列表或审阅结果打开用例详情 | 审阅期间保留当前对话、筛选条件和勾选范围 | 审阅抽屉在桌面右侧、手机底部展开，短内容自适应高度。可用按钮或方向键切换。关闭或按 Esc 回到当前条目。变更保留逐字段勾选，查询和执行显示对应快照。宽屏列表保留编辑和调宽操作，筛选外有勾选时提示数量 | [抽屉与键盘](../apps/web/e2e/case-review-navigation.spec.ts) · [长文本](../apps/web/e2e/long-review-accessibility.spec.ts) · [编辑](../apps/web/e2e/case-inline-edit.spec.ts) · [批量审阅](../apps/web/e2e/bulk-review-recovery.spec.ts) |
+| 在 Codex 工作区生成候选 | 输入框上方的 Context 开关默认关闭，可直接生成。开启后有关键缺口先查授权资料，无法确定就追问，补充后自动显示结果 | Context Pack 先展示范围、规则、约束与依据，暂不生成测试点。一次操作生成候选并跳到列表。候选记录所用版本，直接生成不引用 Pack，入库仍需明确确认 | [上下文与引用](../apps/web/e2e/context-pack.spec.ts) · [真实模型](../apps/web/e2e/context-live.spec.ts) · [开关与检索](../apps/api/tests/test_codex_context_build.py) |
 | 需求不完整，随后补充测试对象 | 追问缺失信息，允许继续提问 | 阻塞项未解决时禁止确认规划。补充后按新版本审阅测试点，旧版本不能覆盖当前规划 | [知识与澄清](../apps/web/e2e/agent-knowledge-flow.spec.ts) |
 | 选择测试点并生成 | 进度、完成与失败对应当前请求 | 候选保留测试点归属，可单独审阅。只有用户明确采纳的内容才进入正式集合，刷新可追溯 | [语音通话](../apps/web/e2e/doubao-voice-flow.spec.ts) · [部分采纳](../apps/api/tests/test_partial_generation_commit.py) |
 | 勾选后连续调整、切换或刷新 | 发起操作时使用已确认的范围和版本 | 保存中禁止带旧目标执行。失败后恢复服务端选择，失效或混合选择禁止扩展按子集执行 | [选择恢复](../apps/web/e2e/workbench-selection-recovery.spec.ts) · [示例扩展](../apps/web/e2e/enterprise-example.spec.ts) |
@@ -46,7 +50,11 @@ pnpm --dir apps/web exec playwright test --workers=1 \
   e2e/agent-knowledge-flow.spec.ts e2e/doubao-voice-flow.spec.ts \
   e2e/case-modification-acceptance.spec.ts e2e/case-intent-workflows.spec.ts \
   e2e/workbench-selection-recovery.spec.ts e2e/workbench-use-case-mvp.spec.ts \
-  e2e/candidate-point-navigation.spec.ts e2e/test-planning.spec.ts
+  e2e/candidate-point-navigation.spec.ts e2e/test-planning.spec.ts \
+  e2e/attachment-composer.spec.ts e2e/attachment-compatibility.spec.ts e2e/image-attachment-capability.spec.ts \
+  e2e/case-navigation.spec.ts e2e/case-review-navigation.spec.ts e2e/case-task-workspace.spec.ts \
+  e2e/workspace-query-role.spec.ts e2e/long-review-accessibility.spec.ts e2e/execution-compact.spec.ts \
+  e2e/case-inline-edit.spec.ts e2e/case-polish.spec.ts e2e/bulk-review-recovery.spec.ts e2e/workspace-user-flow.spec.ts
 ```
 
 以上浏览器清单覆盖日常主线回归。安装示例后另跑 [示例验收脚本](../examples/enterprise/ci/check.sh)。真实模型场景需单独启用，例如 [待确认改写期间查询](../apps/web/e2e/qa-dialogue-depth.spec.ts) 的 S1，验收时检查原提案和追问目标是否保持不变。

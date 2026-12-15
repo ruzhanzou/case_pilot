@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
 from casepilot_agent.codex_generation_phases import generate_with_phases
 from casepilot_agent.codex_voice_generation import (
-    VOICE_SKILL_IDS,
     VoiceGenerationError,
     VoiceSkillBundle,
     build_generation_request,
@@ -82,7 +81,7 @@ class CodexCaseDrafts:
             )
         return (
             "\nVoice AI procedures are optional and available via load_voice_design_skill. "
-            "Use context-builder when evidence is missing, test-point-designer to organize "
+            "Use test-point-designer to organize "
             "coverage, and test-case-generator for detailed cases. For a simple explicit "
             "requirement avoid fetching unnecessary documents. Independent review and "
             "human-approved context maintenance are separate, not part of this turn. "
@@ -93,7 +92,8 @@ class CodexCaseDrafts:
     def skill_tool(self):
         if self.skills is None:
             return None
-        supported = list(VOICE_SKILL_IDS[:3])
+        # Context Builder belongs exclusively to the explicit, read-only build turn.
+        supported = ["test-point-designer", "test-case-generator"]
 
         def load(args):
             skill_id = args.get("skill_id")
@@ -182,6 +182,9 @@ class CodexCaseDrafts:
                      else "generate")
         if action and self.mode != action:
             raise HTTPException(409, "workbench_action_mismatch")
+        if (self.mode != "fill_gaps" and not self.pack
+                and self.bridge.conversation.context.get("context_build_enabled")):
+            raise HTTPException(409, "context_pack_not_ready")
         if self.mode == "reference":
             selected = (selection_state(self.bridge.conversation) or {}).get("items", [])
             if not selected or any(self.reference_rows.get(row["ref"]) != row["version"]
@@ -289,6 +292,7 @@ class CodexCaseDrafts:
                         server, request, self.skills,
                         model_id=self.settings.codex_app_server_model or None, goal=goal,
                         knowledge_hints=self.knowledge_hints,
+                        workbench_context=self.pack["review"] if self.pack else {},
                         existing_coverage=list(self.observed_asset_coverage.values()),
                         allow_rework=True,
                         cancelled=cancelled, refresh_evidence=refresh,

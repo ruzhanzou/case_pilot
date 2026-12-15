@@ -25,7 +25,11 @@ import {
   type PlaylistDto,
   type SpaceMemberDto,
 } from "@/lib/casepilot-api";
-import { executionFilterFields, matchesExecutionFilters, type ExecutionFilter, type ExecutionFilterMode, type ExecutionFilterField, type ExecutionFilterOperator } from "@/lib/execution-filters";
+import { adjacentIndex, useCaseNavigation, useTaskCaseNavigation } from "@/lib/use-case-navigation";
+import { CaseReviewDrawer, ReviewCaseContent } from "@/components/case-review-drawer";
+import { CaseFilterBar } from "@/components/case-filter-bar";
+import { emptyCaseFilters, type CaseFilters } from "@/lib/case-filters";
+import { executionFilterFields, matchesExecutionFilters, type ExecutionFilterField } from "@/lib/execution-filters";
 import { matchesExecutionSearch } from "@/lib/execution-search";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -33,8 +37,6 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Circle,
   ClipboardCheck,
   Clock3,
@@ -135,12 +137,7 @@ export function ExecutionWorkspace({
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([]);
   const [memberEmail, setMemberEmail] = useState("");
   const [recordFilter, setRecordFilter] = useState("all");
-  const [caseFilters, setCaseFilters] = useState<ExecutionFilter[]>([]);
-  const [filtersExpanded, setFiltersExpanded] = useState(true);
-  const [filterMode, setFilterMode] = useState<ExecutionFilterMode>("and");
-  const nextFilterId = useRef(0);
-  const updateCaseFilter = (id: number, patch: Partial<ExecutionFilter>) =>
-    setCaseFilters((current) => current.map((filter) => filter.id === id ? { ...filter, ...patch } : filter));
+  const [filters, setFilters] = useState<CaseFilters<ExecutionFilterField>>(emptyCaseFilters);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -246,6 +243,8 @@ export function ExecutionWorkspace({
       void getExecutionRun(linkedRunId).then(result => {
         if (!active) return;
         setRun(result);
+        setFilters(emptyCaseFilters);
+        setRecordFilter("all");
         setSelectedRecordId(result.records[0]?.id ?? "");
         setRecordDraft(result.records[0] ? draftFromRecord(result.records[0]) : null);
         setView("detail");
@@ -267,9 +266,11 @@ export function ExecutionWorkspace({
     return run.records.filter((record) => {
       const assigneeMatches = recordFilter === "mine" ? record.assignee_id === accountId
         : recordFilter.startsWith("assignee:") ? record.assignee_id === recordFilter.slice("assignee:".length) : true;
-      return assigneeMatches && matchesExecutionFilters(record, caseFilters, filterMode);
+      return assigneeMatches && matchesExecutionFilters(record, filters.conditions, filters.mode);
     });
-  }, [accountId, recordFilter, run, caseFilters, filterMode]);
+  }, [accountId, recordFilter, run, filters]);
+  const review = useTaskCaseNavigation(filteredRecords.map(record => record.id));
+  const snapshot = filteredRecords[review.index]?.test_case;
   const recordDraftDirty = Boolean(
     selectedRecord &&
       recordDraft?.recordId === selectedRecord.id &&
@@ -401,6 +402,8 @@ export function ExecutionWorkspace({
         return;
       }
       setRun(result);
+      setFilters(emptyCaseFilters);
+      setRecordFilter("all");
       setSelectedRecordId(result.records[0]?.id ?? "");
       setRecordDraft(
         result.records[0] ? draftFromRecord(result.records[0]) : null,
@@ -425,6 +428,8 @@ export function ExecutionWorkspace({
     try {
       const result = await getExecutionRun(runId);
       setRun(result);
+      setFilters(emptyCaseFilters);
+      setRecordFilter("all");
       setSelectedRecordId(result.records[0]?.id ?? "");
       setRecordDraft(
         result.records[0] ? draftFromRecord(result.records[0]) : null,
@@ -568,27 +573,13 @@ export function ExecutionWorkspace({
     keyboardSelection.current = null;
   }, [selectedRecordId]);
 
-  useEffect(() => {
-    if (view !== "detail" || loading || saving) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
-        event.metaKey || event.shiftKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target?.isContentEditable || target?.closest(
-        'input, textarea, select, [role="combobox"], [role="listbox"], [role="menu"], [role="slider"]',
-      ) || document.querySelector('[aria-modal="true"], dialog[open], [role="menu"]')) return;
-      if (!filteredRecords.length) return;
-      event.preventDefault();
-      const index = filteredRecords.findIndex((record) => record.id === selectedRecordId);
-      const nextIndex = index < 0 ? 0 : Math.max(0, Math.min(
-        filteredRecords.length - 1, index + (event.key === "ArrowDown" ? 1 : -1),
-      ));
-      const next = filteredRecords[nextIndex];
-      if (selectExecutionRecord(next.id)) keyboardSelection.current = next.id;
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [view, loading, saving, filteredRecords, selectedRecordId, selectExecutionRecord]);
+  useCaseNavigation(view === "detail" && !loading && !saving, direction => {
+    if (!filteredRecords.length) return false;
+    const index = filteredRecords.findIndex(record => record.id === selectedRecordId);
+    const next = filteredRecords[adjacentIndex(filteredRecords.length, index, direction)];
+    if (selectExecutionRecord(next.id)) keyboardSelection.current = next.id;
+    return true;
+  });
 
   const saveRecordDraft = async () => {
     if (!selectedRecord || !recordDraft || recordReadOnly) return;
@@ -1048,74 +1039,19 @@ export function ExecutionWorkspace({
             </div>
           </header>
 
-          <section className="execution-filters" aria-label={pick("Case filters", "用例筛选")}>
-            <div className="execution-filters__toolbar">
-              <details className="execution-run-info" key={run.id}>
-                <summary>{pick("Run details", "任务信息")}</summary>
-                <div>
-                  <strong>{run.description}</strong>
-                  <p>{run.source_name} · {pick(`from ${run.source_collection_count} collections · ${run.records.length} cases`, `来自 ${run.source_collection_count} 个集合 · ${run.records.length} 条用例`)}</p>
-                  <p>{pick("Created by", "创建人")}：{run.creator_name}</p>
-                  <p>{pick("Participants", "参与成员")}：{run.assignee_names.join("、")}</p>
-                </div>
-              </details>
-              {caseFilters.length > 1 && <select aria-label={pick("Filter combination", "条件组合方式")} value={filterMode}
-                onChange={(event) => setFilterMode(event.target.value as ExecutionFilterMode)}>
-                <option value="and">{pick("AND · Match all", "AND · 满足全部条件")}</option>
-                <option value="or">{pick("OR · Match any", "OR · 满足任一条件")}</option>
-              </select>}
-              <button type="button" className="management-button" onClick={() => {
-                const id = nextFilterId.current++;
-                setCaseFilters((current) => [...current, { id, field: "title", operator: "contains", value: "" }]);
-                setFiltersExpanded(true);
-              }}>
-                <Plus size={14} />{pick("Add filter", "添加条件")}
-              </button>
-              {caseFilters.length > 0 && <button type="button" className="management-button execution-filters__toggle"
-                aria-expanded={filtersExpanded} aria-controls="execution-filter-conditions"
-                onClick={() => setFiltersExpanded((current) => !current)}>
-                {filtersExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                {filtersExpanded
-                  ? pick(`Collapse (${caseFilters.length})`, `收起条件 (${caseFilters.length})`)
-                  : pick(`Expand (${caseFilters.length})`, `展开条件 (${caseFilters.length})`)}
-              </button>}
-              {(caseFilters.length > 0 || recordFilter !== "all") && <button type="button" className="management-button"
-                onClick={() => { setCaseFilters([]); setRecordFilter("all"); setFilterMode("and"); }}>
-                {pick("Clear filters", "清空筛选")}
-              </button>}
-              <span role="status">{pick(`${filteredRecords.length} / ${run.records.length} cases`, `${filteredRecords.length} / ${run.records.length} 条用例`)}</span>
-            </div>
-            {caseFilters.length > 0 && <div id="execution-filter-conditions" className="execution-filters__rows" hidden={!filtersExpanded}>
-              {caseFilters.map((filter, index) => <div className="execution-filters__row" key={filter.id}>
-                <span>{index === 0 ? pick("Where", "条件") : filterMode.toUpperCase()}</span>
-                <select aria-label={pick(`Filter ${index + 1} field`, `条件 ${index + 1} 字段`)} value={filter.field}
-                  onChange={(event) => updateCaseFilter(filter.id, { field: event.target.value as ExecutionFilterField, value: "" })}>
-                  {executionFilterFields.map(([value, en, zh]) => <option key={value} value={value}>{pick(en, zh)}</option>)}
-                </select>
-                <select aria-label={pick(`Filter ${index + 1} operator`, `条件 ${index + 1} 运算符`)} value={filter.operator}
-                  onChange={(event) => updateCaseFilter(filter.id, { operator: event.target.value as ExecutionFilterOperator })}>
-                  <option value="contains">{pick("CONTAINS", "CONTAINS · 包含")}</option>
-                  <option value="not_contains">{pick("NOT CONTAINS", "NOT CONTAINS · 不包含")}</option>
-                  <option value="equals">{pick("EQUALS", "EQUALS · 等于")}</option>
-                  <option value="not_equals">{pick("NOT EQUALS", "NOT EQUALS · 不等于")}</option>
-                </select>
-                {filter.field === "status" || filter.field === "priority" ?
-                  <select aria-label={pick(`Filter ${index + 1} value`, `条件 ${index + 1} 值`)} value={filter.value}
-                    onChange={(event) => updateCaseFilter(filter.id, { value: event.target.value })}>
-                    <option value="">{pick("Choose a value", "请选择")}</option>
-                    {filter.field === "status" ? executionOptions.map((option) =>
-                      <option key={option.value} value={option.value}>{pick(option.en, option.zh)}</option>)
-                      : ["P0", "P1", "P2"].map((value) => <option key={value} value={value}>{value}</option>)}
-                  </select> :
-                  <input aria-label={pick(`Filter ${index + 1} value`, `条件 ${index + 1} 值`)} value={filter.value}
-                    placeholder={pick("Enter a value", "输入筛选内容")}
-                    onChange={(event) => updateCaseFilter(filter.id, { value: event.target.value })} />}
-                <button type="button" className="management-button" aria-label={pick(`Remove filter ${index + 1}`, `删除条件 ${index + 1}`)}
-                  onClick={() => setCaseFilters((current) => current.filter((item) => item.id !== filter.id))}><Trash2 size={14} /></button>
-              </div>)}
-              <small>{pick("Empty conditions are ignored. Assignee selection applies to all results.", "空条件不参与筛选；执行人筛选始终作用于全部结果。")}</small>
-            </div>}
-          </section>
+          <CaseFilterBar value={filters} onChange={setFilters} fields={executionFilterFields} statuses={executionOptions}
+            onClearExtra={recordFilter !== "all" ? () => setRecordFilter("all") : undefined}
+            summary={pick(`${filteredRecords.length} / ${run.records.length} cases`, `${filteredRecords.length} / ${run.records.length} 条用例`)}>
+            <details className="execution-run-info" key={run.id}>
+              <summary>{pick("Run details", "任务信息")}</summary>
+              <div>
+                <strong>{run.description}</strong>
+                <p>{run.source_name} · {pick(`from ${run.source_collection_count} collections · ${run.records.length} cases`, `来自 ${run.source_collection_count} 个集合 · ${run.records.length} 条用例`)}</p>
+                <p>{pick("Created by", "创建人")}：{run.creator_name}</p>
+                <p>{pick("Participants", "参与成员")}：{run.assignee_names.join("、")}</p>
+              </div>
+            </details>
+          </CaseFilterBar>
 
           {loading ? (
             <div className="management-loading">
@@ -1180,6 +1116,10 @@ export function ExecutionWorkspace({
                 ))}
               </aside>
 
+              {snapshot && <CaseReviewDrawer navigation={review} title={snapshot.title}
+                label={`${snapshot.case_key} · ${pick("Run snapshot", "执行快照")} V${snapshot.revision_number}`}>
+                <ReviewCaseContent item={snapshot} />
+              </CaseReviewDrawer>}
               <section className="execution-case">
                 {selectedRecord ? (
                   <>
@@ -1190,6 +1130,9 @@ export function ExecutionWorkspace({
                         <span className="management-kicker">
                           {selectedRecord.test_case.case_key} · {pick("Result in this run", "本任务执行结果")}
                         </span>
+                        <button className="execution-case-preview" type="button" aria-haspopup="dialog"
+                          disabled={!filteredRecords.some(record => record.id === selectedRecord.id)}
+                          onClick={() => review.open(selectedRecord.id)}>{pick("Case details", "用例详情")}</button>
                         <h2>{selectedRecord.test_case.title}</h2>
                         <p>
                           {selectedRecord.test_case.module} ·{" "}

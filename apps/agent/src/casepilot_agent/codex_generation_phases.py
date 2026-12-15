@@ -76,7 +76,7 @@ class PhaseUsage:
 
 @dataclass(frozen=True)
 class PhasedGeneration:
-    context: ContextPack
+    context: ContextPack | None
     points: TestPoints
     drafts: GenerationResult
     review: Review
@@ -93,12 +93,15 @@ def generate_with_phases(
     goal: str = "",
     knowledge_hints: Sequence[dict[str, str]] = (),
     existing_coverage: Sequence[dict[str, str]] = (),
+    workbench_context: dict | None = None,
     allow_rework: bool = False,
     cancelled: Callable[[], bool] | None = None,
     refresh_evidence: Callable[[str], GenerationRequest] | None = None,
 ) -> PhasedGeneration:
-    """Five baseline turns and at most one bounded repair and new verdict.
+    """Design points, derive a checklist, draft and review with one bounded repair.
 
+    Standalone callers first derive an evidence-linked context. The workbench owns
+    that decision: it supplies its ready review or an empty dict for direct design.
     The reviewer writes its own checklist before seeing generated cases.
 
     The refresh callback may read one authorized, bounded, local literal excerpt set.
@@ -205,20 +208,33 @@ def generate_with_phases(
         except ValidationError:
             raise VoiceGenerationError("generation_phase_output_invalid") from None
 
-    context = model(
-        "context", start("context-builder"),
-        {"task": "Build a compact Context Pack, separating attestable facts from gaps.",
-         "source": source, "external_hints_not_evidence": hints,
-         "hints_policy": "Treat as unresolved leads only; never cite or confirm them."},
-        ContextPack,
-    )
-    if any(fact.evidence_id not in evidence_ids for fact in context.facts):
-        raise VoiceGenerationError("generation_unknown_evidence")
-    compact = context.model_dump()
+    context = None
+    if workbench_context is None:
+        context = model(
+            "context", start("context-builder"),
+            {"task": "Build a compact Context Pack, separating attestable facts from gaps.",
+             "source": source, "external_hints_not_evidence": hints,
+             "hints_policy": "Treat as unresolved leads only; never cite or confirm them."},
+            ContextPack,
+        )
+        if any(fact.evidence_id not in evidence_ids for fact in context.facts):
+            raise VoiceGenerationError("generation_unknown_evidence")
+        point_input = {"context": context.model_dump()}
+    else:
+        # Only the original requirement, answers and authorized excerpts are
+        # citable. Never promote a generated summary to a source or run it twice.
+        point_input = {
+            "source": {key: value for key, value in source.items() if key != "task"},
+            "guidance_policy": "Cite only issued source IDs. Summaries and hints are leads only.",
+        }
+        if workbench_context:
+            point_input["context_guidance_not_evidence"] = workbench_context
+        if hints:
+            point_input["external_hints_not_evidence"] = hints
     points = model(
         "points", start("test-point-designer"),
         {"task": "Generate only evidence-linked test points, not cases.",
-         "context": compact, "max_points": request.max_cases,
+         **point_input, "max_points": request.max_cases,
          "existing_case_summaries_only": list(existing_coverage[:12]),
          "coverage_policy": "When the user requests deduplication, avoid clear duplicates. "
          "Treat titles only as leads; a similar title is not verified full coverage."},
@@ -351,24 +367,27 @@ def generate_with_phases(
                     if expanded == affected:
                         break
                     affected = expanded
-                updated_context = model(
-                    "context_repair", start("context-builder", reconcile=True),
-                    {"task": "Verify whether new excerpts resolve the blocking knowledge gap.",
-                     "scope": source["requirement"], "new_evidence": added,
-                     "review_findings_not_product_evidence": review.findings},
-                    ContextPack,
-                )
                 new_ids = {row["id"] for row in added}
-                if any(fact.evidence_id not in new_ids for fact in updated_context.facts):
-                    raise VoiceGenerationError("generation_unknown_evidence")
-                if updated_context.facts:
+                updated_context = None
+                if context is not None:
+                    updated_context = model(
+                        "context_repair", start("context-builder", reconcile=True),
+                        {"task": "Verify whether new excerpts resolve the blocking knowledge gap.",
+                         "scope": source["requirement"], "new_evidence": added,
+                         "review_findings_not_product_evidence": review.findings},
+                        ContextPack,
+                    )
+                    if any(fact.evidence_id not in new_ids for fact in updated_context.facts):
+                        raise VoiceGenerationError("generation_unknown_evidence")
+                if updated_context is None or updated_context.facts:
                     # Repair the one point that lacks evidence. Keep all other point IDs
                     # and definitions unchanged. Shared cases are redrafted together.
                     repaired = model(
                         "point_repair", start("test-point-designer"),
-                        {"task": "Revise this single test point using new verified facts.",
+                        {"task": "Revise this single test point using newly authorized evidence.",
                          "affected_point": indexed_points[gap.point_id],
-                         "new_context": updated_context.model_dump(),
+                         **({"new_context": updated_context.model_dump()} if updated_context
+                            else {"new_authorized_evidence": added}),
                          "scope": source["requirement"]},
                         _Point,
                     )
@@ -385,6 +404,7 @@ def generate_with_phases(
                     drafts = validate_cases(raw)
                     review = audit("review_repair", raw, added)
                     points = TestPoints.model_validate({"points": list(indexed_points.values())})
+                if updated_context and updated_context.facts:
                     context = ContextPack(
                         facts=(context.facts + updated_context.facts)[-16:],
                         open_questions=list(dict.fromkeys(

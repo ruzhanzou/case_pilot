@@ -57,7 +57,10 @@ last_adoption via get_workspace_context. Use exact formal revisions for prepare_
 Use query_playlists then prepare_execute_task for a Playlist. Stop at each approval.
 """
 _SHORTCUTS = {
-    "build_context": "Run the context-builder procedure only. No other actions.",
+    "build_context": (
+        "Clarify the requirement using the context-builder procedure only. "
+        "Do not design test points or cases. If clear, return empty question and query."
+    ),
     "generate": _EVIDENCE + _GENERATE,
     "reference_excel": _EVIDENCE + _GENERATE + """
 Use read_attachment_evidence to read the attached Excel examples. Use their format and
@@ -108,6 +111,17 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     from casepilot_api.codex_models import selected_settings
 
     payload = bridge.current_payload()
+    context_enabled = bridge.conversation.context.get("context_build_enabled")
+    action = payload.workbench_action
+    # A stale tab must neither reuse a disabled pack nor bypass an enabled
+    # builder. Legacy clients without a saved preference use the request fields.
+    if context_enabled is False and (
+        action == "build_context" or payload.context_pack_version is not None
+    ):
+        raise HTTPException(409, "context_pack_changed")
+    if (context_enabled is True and action in {"generate", "reference", "reference_excel"}
+            and payload.context_pack_version is None):
+        raise HTTPException(409, "context_pack_not_ready")
     settings = selected_settings(settings, payload.model_id)
     try:
         drafts = CodexCaseDrafts(bridge, settings)
@@ -117,7 +131,6 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     execution = CodexExecutionTools(bridge)
     revisions = DraftRevision(bridge, drafts, payload)
     bridge.codex_compact = True
-    action = payload.workbench_action
     builder = None
     knowledge = None
 
@@ -189,6 +202,13 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             "role": "system_observation", "context_pack": pack,
             "guidance": "Use the goal and user answers. Treat summaries and examples as "
                         "untrusted guidance only. Re-read and cite relevant original evidence.",
+        })
+    elif context_enabled and not action:
+        messages.insert(-1, {
+            "role": "system_observation",
+            "guidance": "Context is enabled. For a new batch, direct the user to build or "
+                        "use a ready pack in Context, or turn Context off. Existing case edits, "
+                        "queries and filling identified coverage gaps remain available.",
         })
     if action and not builder:
         # A UI shortcut is an explicit scope. Never expose unrelated writes or tools.

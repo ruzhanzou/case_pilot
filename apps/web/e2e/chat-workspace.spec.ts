@@ -122,6 +122,8 @@ test("model choice, Enter and visible planning + Skill", async ({ page }, info) 
   await input.press("Shift+Enter");
   await expect(input).toHaveValue("规划验证\n");
   await input.pressSequentially("先检索，再审阅");
+  // Local previews appear before the upload completes and Enter becomes available.
+  await expect(form.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
   const request = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await input.press("Enter");
   const body = (await request).postDataJSON();

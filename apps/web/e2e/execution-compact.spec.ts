@@ -57,6 +57,27 @@ for (const locale of ['zh-CN', 'en']) for (const width of [1280, 1024, 768, 390]
     await page.getByRole('button', { name: /Add filter|添加条件/, exact: true }).click();
     await page.getByRole('combobox', { name: /Filter combination|条件组合方式/ }).selectOption('or');
     await page.getByRole('button', { name: /Clear filters|清空筛选/, exact: true }).click();
+    if (width === 1280) {
+      await page.getByRole('button', { name: /Add filter|添加条件/ }).click();
+      await page.getByLabel(/Filter 1 field|条件 1 字段/).selectOption('case_key');
+      await page.getByLabel(/Filter 1 value|条件 1 值/).fill('CASE-1');
+      const queue = page.locator('.execution-queue button');
+      await queue.first().click();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.locator('.execution-queue [aria-current="true"]')).toContainText('CASE-10');
+      await page.keyboard.press('ArrowUp');
+      await expect(queue.first()).toBeFocused();
+      await page.getByRole('button', {name: /Case details|用例详情/}).click();
+      const drawer = page.getByRole('dialog', {name: /Case details|用例详情/});
+      await expect(drawer).toContainText('CASE-1');
+      await page.keyboard.press('ArrowDown');
+      await expect(drawer).toContainText('CASE-10');
+      await expect(drawer).toContainText('Logging starts');
+      await page.keyboard.press('Escape');
+      await expect(drawer).toHaveCount(0);
+      await expect(queue.first()).toHaveAttribute('aria-current', 'true');
+      await page.getByRole('button', { name: /Clear filters|清空筛选/ }).click();
+    }
     const caseTitle = page.locator('.execution-case h2');
     await caseTitle.scrollIntoViewIfNeeded();
     await expect(caseTitle).toContainText('Life Logger');

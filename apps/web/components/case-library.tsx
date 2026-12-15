@@ -12,6 +12,10 @@ import type {
   TestCaseDto,
   TestCaseInput,
 } from "@/lib/casepilot-api";
+import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-drawer";
+import { CaseFilterBar } from "@/components/case-filter-bar";
+import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
+import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { matchesCaseSearch, matchesCollectionSearch } from "@/lib/case-search";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -42,6 +46,7 @@ type CaseLibraryProps = {
   selectedCollection: CaseCollectionDto | null;
   cases: TestCaseDto[];
   selectedCase: TestCaseDto | null;
+  initialCaseId?: string;
   loading: boolean;
   importingCollectionId?: string;
   onSelectCollection: (collectionId: string) => void;
@@ -64,6 +69,7 @@ export function CaseLibrary({
   selectedCollection,
   cases,
   selectedCase,
+  initialCaseId,
   loading,
   importingCollectionId,
   onSelectCollection,
@@ -82,24 +88,36 @@ export function CaseLibrary({
 }: CaseLibraryProps) {
   const { pick } = useI18n();
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(emptyCaseFilters);
+  const [filterCollection, setFilterCollection] = useState(selectedCollection?.id);
   const [collectionQuery, setCollectionQuery] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "mind-map">("list");
   const [currentPage, setCurrentPage] = useState(1);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(240);
-  const [detailWidth, setDetailWidth] = useState(38);
-  const [mobileDetailId, setMobileDetailId] = useState<string | null>(null);
+  const [detailWidth, setDetailWidth] = useState(30);
+  const [detailOpen, setDetailOpen] = useState(Boolean(initialCaseId));
+  const detailRef = useRef<HTMLElement>(null);
   const libraryRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const selectCase = (id: string) => {
-    setMobileDetailId(id);
+    setDetailOpen(viewMode === "list");
+    if (viewMode === "list") requestAnimationFrame(() => detailRef.current?.focus({ preventScroll: true }));
     onSelectCase(id);
   };
   const tableRef = useRef<HTMLDivElement>(null);
   const keyboardSelection = useRef<string | null>(null);
+  if (filterCollection !== selectedCollection?.id) {
+    setFilterCollection(selectedCollection?.id);
+    if (filterCollection) setDetailOpen(false);
+    setFilters(emptyCaseFilters);
+    setQuery("");
+    setCurrentPage(1);
+  }
   const filteredCases = useMemo(() => {
-    return cases.filter((testCase) => matchesCaseSearch(testCase, query));
-  }, [cases, query]);
+    return cases.filter(item => matchesCaseSearch(item, query) &&
+      (viewMode !== "list" || matchesCaseFilters(item, filters)));
+  }, [cases, query, filters, viewMode]);
   const filteredCollections = useMemo(
     () =>
       collections.filter((collection) =>
@@ -122,37 +140,39 @@ export function CaseLibrary({
   );
 
   useEffect(() => {
+    detailRef.current?.scrollTo({ top: 0 });
     if (keyboardSelection.current !== selectedCase?.id) return;
     const button = tableRef.current?.querySelector<HTMLButtonElement>("tr.is-selected .case-table__title");
-    if (!button) return;
-    button.focus({ preventScroll: true });
-    button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (button?.getClientRects().length) {
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else detailRef.current?.focus({ preventScroll: true });
     keyboardSelection.current = null;
-  }, [selectedCase?.id, effectivePage]);
+  }, [selectedCase?.id, effectivePage, detailOpen]);
 
-  useEffect(() => {
-    if (viewMode !== "list" || loading || !selectedCollection) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
-        event.metaKey || event.shiftKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      // Leave editing, dialogs, and controls with their own arrow navigation alone.
-      if (target?.isContentEditable || target?.closest(
-        'input, textarea, select, [role="combobox"], [role="listbox"], [role="menu"], [role="slider"], [role="separator"], .collection-sidebar',
-      ) || document.querySelector('[aria-modal="true"], dialog[open], [role="menu"]')) return;
-      if (!filteredCases.length) return;
-      event.preventDefault();
-      const index = filteredCases.findIndex((item) => item.id === selectedCase?.id);
-      const nextIndex = index < 0 ? (effectivePage - 1) * CASES_PER_PAGE :
-        Math.max(0, Math.min(filteredCases.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
-      const next = filteredCases[nextIndex];
-      keyboardSelection.current = next.id;
-      setCurrentPage(Math.floor(nextIndex / CASES_PER_PAGE) + 1);
-      onSelectCase(next.id);
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [viewMode, loading, selectedCollection, filteredCases, selectedCase?.id, effectivePage, onSelectCase]);
+  const detailIndex = filteredCases.findIndex(item => item.id === selectedCase?.id);
+  const closeDetail = () => {
+    setDetailOpen(false);
+    requestAnimationFrame(() => {
+      const target = tableRef.current?.querySelector<HTMLElement>("tr.is-selected .case-table__title") ?? tableRef.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const moveCase = (direction: -1 | 1, keyboard = false) => {
+    const next = adjacentIndex(filteredCases.length, detailIndex, direction, (effectivePage - 1) * CASES_PER_PAGE);
+    const item = filteredCases[next];
+    if (!item) return;
+    if (keyboard) keyboardSelection.current = item.id;
+    setCurrentPage(Math.floor(next / CASES_PER_PAGE) + 1);
+    setDetailOpen(true);
+    onSelectCase(item.id);
+  };
+  useCaseNavigation(viewMode === "list" && !loading && !!selectedCollection, (direction, target) => {
+    if (!filteredCases.length || target.closest(".collection-sidebar")) return false;
+    moveCase(direction, true);
+    return true;
+  });
 
   return (
     <div className="case-library" ref={libraryRef} style={{ "--collection-width": `${sidebarWidth}px`, "--detail-width": `${detailExpanded ? 60 : detailWidth}%` } as CSSProperties}>
@@ -326,18 +346,22 @@ export function CaseLibrary({
         </header>
 
         <div className="case-library__toolbar">
-          {viewMode === "list" && <label className="case-search">
-            <Search size={17} />
-            <input
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setCurrentPage(1);
-              }}
-              placeholder={pick("Search ID, title, target, or creator", "搜索编号、标题、test_target、创建人等")}
-              aria-label={pick("Search test cases", "搜索用例资产")}
-            />
-          </label>}
+          {viewMode === "list" && <CaseFilterBar value={filters}
+            onChange={next => { setFilters(next); setCurrentPage(1); }}
+            onClearExtra={query ? () => setQuery("") : undefined}>
+            <label className="case-search">
+              <Search size={17} />
+              <input
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setCurrentPage(1);
+                }}
+                placeholder={pick("Search ID, title, target, or creator", "搜索编号、标题、test_target、创建人等")}
+                aria-label={pick("Search test cases", "搜索用例资产")}
+              />
+            </label>
+          </CaseFilterBar>}
           <div className="case-library__view-controls">
             <span>{loading ? pick("Loading…", "正在读取…") : pick(`${filteredCases.length} cases`, `${filteredCases.length} 条用例`)}</span>
             <div className="view-segment" aria-label={pick("Case view", "用例视图")}>
@@ -363,7 +387,10 @@ export function CaseLibrary({
 
         <div
           ref={bodyRef}
-          data-detail-open={!!selectedCase && mobileDetailId === selectedCase.id}
+          data-detail-open={!!selectedCase && detailOpen && viewMode === "list"}
+          onKeyDown={event => {
+            if (event.key === "Escape" && detailOpen && viewMode === "list" && !event.defaultPrevented) closeDetail();
+          }}
           className={
             viewMode === "mind-map"
               ? "case-library__body case-library__body--mind-map"
@@ -413,6 +440,8 @@ export function CaseLibrary({
                       <button
                         type="button"
                         className="case-table__title"
+                        aria-expanded={detailOpen && selectedCase?.id === testCase.id}
+                        aria-keyshortcuts="ArrowUp ArrowDown"
                         onClick={() => selectCase(testCase.id)}
                       >
                         <code>{testCase.case_key}</code>
@@ -483,122 +512,66 @@ export function CaseLibrary({
             )}
           </div>
 
-          <LibraryDivider
-            label={pick("Resize case details", "调整用例详情宽度")}
-            value={detailExpanded ? 60 : detailWidth} min={25} max={65} reverse
-            onChange={(value) => { setDetailExpanded(false); setDetailWidth(value); }}
-            onDrag={(x) => {
-              const bounds = bodyRef.current?.getBoundingClientRect();
-              return bounds ? Math.max(25, Math.min(65, (bounds.right - x) / bounds.width * 100)) : detailWidth;
-            }}
-          />
-          <aside className="case-detail">
-            <button type="button" className="management-button case-detail__back" onClick={() => setMobileDetailId(null)}>
-              <ChevronLeft size={16} /> {pick("Back to cases", "返回用例列表")}
-            </button>
-            {selectedCase ? (
-              <>
-                <header className="case-detail__header">
-                  <div>
-                    <span className="management-kicker">
-                      {selectedCase.case_key} · V{selectedCase.revision_number}
-                    </span>
-                    <h2>{selectedCase.title}</h2>
-                  </div>
-                  <div>
-                    {viewMode === "list" && (
-                      <button
-                        className="management-icon-button"
-                        type="button"
-                        onClick={() => setDetailExpanded((value) => !value)}
-                        aria-label={detailExpanded ? pick("Restore detail width", "恢复详情宽度") : pick("Expand case details", "扩大用例详情")}
-                        aria-pressed={detailExpanded}
-                      >
-                        {detailExpanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
-                      </button>
-                    )}
-                    <button
-                      className="management-icon-button"
-                      type="button"
-                      onClick={() => onEditCase(selectedCase)}
-                      aria-label={pick("Edit current case", "编辑当前用例")}
-                      title={pick("Edit case", "编辑用例")}
-                    >
-                      <Edit3 size={17} />
-                    </button>
-                    <button
-                      className="management-icon-button management-icon-button--danger"
-                      type="button"
-                      onClick={() => onDeleteCase(selectedCase)}
-                      aria-label={pick("Delete current case", "删除当前用例")}
-                      title={pick("Delete case", "删除用例")}
-                    >
-                      <Trash2 size={17} />
-                    </button>
-                  </div>
-                </header>
-
-                <div className="case-detail__meta">
-                  <span>{selectedCase.module || pick("Uncategorized", "未分类")}</span>
-                  <span>{selectedCase.case_type}</span>
-                  <span>{selectedCase.priority}</span>
-                </div>
-
-                {selectedCase.description && (
-                  <section className="case-detail__section">
-                    <h3>{pick("Case description", "用例描述")}</h3>
-                    <p className="case-detail__description">{selectedCase.description}</p>
-                  </section>
-                )}
-                <section className="case-detail__section">
-                  <h3>{pick("Preconditions", "前置条件")}</h3>
-                  <ol>
-                    {selectedCase.preconditions.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ol>
-                </section>
-
-                <section className="case-detail__section">
-                  <h3>{pick("Test steps", "测试步骤")}</h3>
-                  <div className="case-detail__steps">
-                    {selectedCase.steps.map((step, index) => (
-                      <article key={step.id}>
-                        <span>{index + 1}</span>
-                        <div>
-                          <strong>{step.action}</strong>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="case-detail__section">
-                  <h3>{pick("Expected results", "预期结果")}</h3>
-                  <div className="case-detail__steps">
-                    {selectedCase.steps.map((step, index) => (
-                      <article key={step.id}>
-                        <span>{index + 1}</span>
-                        <div>
-                          <p>{step.expected}</p>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="case-detail__source">
-                  <Tags size={15} />
-                  <span>{pick("Source", "来源")}：{selectedCase.source || pick("Not recorded", "未记录")}</span>
-                </section>
-              </>
-            ) : (
-              <div className="management-empty management-empty--detail">
-                <ClipboardList size={26} />
-                <strong>{pick("Select a case to view details", "选择一条用例查看详情")}</strong>
+          {detailOpen && viewMode === "list" && selectedCase && <>
+            <LibraryDivider
+              label={pick("Resize case details", "调整用例详情宽度")}
+              value={detailExpanded ? 60 : detailWidth} min={25} max={65} reverse
+              onChange={(value) => { setDetailExpanded(false); setDetailWidth(value); }}
+              onDrag={(x) => {
+                const bounds = bodyRef.current?.getBoundingClientRect();
+                return bounds ? Math.max(25, Math.min(65, (bounds.right - x) / bounds.width * 100)) : detailWidth;
+              }}
+            />
+            <aside className="case-detail case-panel-drawer" ref={detailRef} tabIndex={-1} aria-label={pick("Case details", "用例详情")}>
+              <div className="case-drawer-bar">
+                <strong title={selectedCase.case_key}>{selectedCase.case_key} · V{selectedCase.revision_number}</strong>
+                <CaseDrawerControls index={detailIndex} count={filteredCases.length} move={moveCase} close={closeDetail} />
               </div>
-            )}
-          </aside>
+              {detailIndex < 0 && (
+                <p role="status" className="case-filter-note">{pick("The open case is outside the current filters.", "当前打开的用例不在筛选结果中。")}</p>
+              )}
+              <header className="case-detail__header">
+                <div>
+                  <h2>{selectedCase.title}</h2>
+                </div>
+                <div>
+                  <button
+                    className="management-icon-button"
+                    type="button"
+                    onClick={() => setDetailExpanded((value) => !value)}
+                    aria-label={detailExpanded ? pick("Restore detail width", "恢复详情宽度") : pick("Expand case details", "扩大用例详情")}
+                    aria-pressed={detailExpanded}
+                  >
+                    {detailExpanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                  </button>
+                  <button
+                    className="management-icon-button"
+                    type="button"
+                    onClick={() => onEditCase(selectedCase)}
+                    aria-label={pick("Edit current case", "编辑当前用例")}
+                    title={pick("Edit case", "编辑用例")}
+                  >
+                    <Edit3 size={17} />
+                  </button>
+                  <button
+                    className="management-icon-button management-icon-button--danger"
+                    type="button"
+                    onClick={() => onDeleteCase(selectedCase)}
+                    aria-label={pick("Delete current case", "删除当前用例")}
+                    title={pick("Delete case", "删除用例")}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              </header>
+
+              <ReviewCaseContent item={selectedCase} />
+              {selectedCase.source && <section className="case-detail__source">
+                <Tags size={15} />
+                <span>{pick("Source", "来源")} · {selectedCase.source}</span>
+              </section>}
+            </aside>
+          </>}
         </div>
       </section>
     </div>

@@ -37,5 +37,6 @@ def test_full_voice_skills_are_not_injected_when_configured(tmp_path):
     assert "unique body test-point-designer" in results["procedure"]
     assert "unique body context-builder" not in results["procedure"]
     assert results["is_product_evidence"] is False
+    assert tool.handler({"skill_id": "context-builder"}).get("error_code")
     assert tool.handler({"skill_id": "test-case-reviewer"}).get("error_code")
     assert tool.handler({"skill_id": "context-maintainer"}).get("error_code")

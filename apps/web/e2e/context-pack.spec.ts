@@ -53,7 +53,9 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await expect(context).toContainText("v2 · 待核对");
   await expect(context).toContainText("外置音箱回放");
   const state = async () => (await page.request.get(api + url)).json();
-  expect((await state()).candidates).toHaveLength(0);
+  const preview = await state();
+  expect(preview.candidates).toHaveLength(0);
+  expect(preview.context.context_pack.review.test_points).toBeUndefined();
   await page.screenshot({ path: info.outputPath("pack.png") });
   await context.getByRole("button", { name: "按 Context 生成", exact: true }).click();
   await expect(page.locator(".draft-choice")).toHaveCount(2);
@@ -71,6 +73,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   }, null, 2));
   await page.screenshot({ path: info.outputPath("candidates.png") });
   await page.getByRole("button", { name: "Context", exact: true }).click();
+  await expect(context).toContainText("v2 · 已用于生成");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await context.getByRole("button", { name: /需求生成/ }).click();

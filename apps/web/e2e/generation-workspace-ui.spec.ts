@@ -33,12 +33,12 @@ for (const width of [1280, 768]) test(`generation workspace keeps scope compact 
   const result = page.locator('.task-result-cases');
   await expect(result).toContainText('new用例');
   await expect(result).not.toContainText('old用例');
-  await expect(result.locator('summary').first()).toContainText('关联测试点 1 个');
+  await expect(result.locator('summary[data-review-item]').first()).toContainText('关联测试点 1 个');
   await expect(result.locator('.task-candidate-count')).toHaveText('1');
   await expect(result.locator('.task-candidate-stats')).toBeVisible();
-  await expect(result.locator('summary').first()).toContainText('直接复用');
-  await expect(result.locator('summary').first()).toContainText('历史Excel / Sheet1第2行');
-  await expect(result.locator('summary').first()).not.toContainText('TC-new');
+  await expect(result.locator('summary[data-review-item]').first()).toContainText('直接复用');
+  await expect(result.locator('summary[data-review-item]').first()).toContainText('历史Excel / Sheet1第2行');
+  await expect(result.locator('summary[data-review-item]').first()).not.toContainText('TC-new');
   const scope = page.locator('details.task-brief-result');
   await expect(scope).not.toHaveAttribute('open');
   await scope.locator('summary').click();
@@ -46,7 +46,7 @@ for (const width of [1280, 768]) test(`generation workspace keeps scope compact 
   await scope.locator('summary').click();
   await expect(scope).not.toHaveAttribute('open');
   await page.screenshot({ path: `../../output/generation-workspace-ui/summary-${width}.png`, fullPage: true });
-  await result.locator('summary').first().click();
+  await result.locator('summary[data-review-item]').first().click();
   const pointLinks = result.getByRole('region', { name: '候选关联测试点' });
   await expect(pointLinks).toContainText('直接复用');
   expect((await pointLinks.boundingBox())!.height).toBeLessThan(60);

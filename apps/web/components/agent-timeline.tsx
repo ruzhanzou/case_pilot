@@ -17,7 +17,7 @@ export function AgentTimeline({ events, live = false }: { events: AgentEvent[]; 
   return <section className="agent-timeline" aria-label={pick("Agent steps", "执行步骤")}>
     {building && !plan && <div className="agent-plan">
       <strong><ListOrdered size={15} />{pick("Context plan", "上下文规划")}</strong>
-      <ol><li>{pick("Read inputs", "读取资料")}</li><li>{pick("Clarify gaps", "核对缺口")}</li><li>{pick("Organize test points", "整理测试点")}</li></ol>
+      <ol><li>{pick("Read inputs", "读取资料")}</li><li>{pick("Clarify gaps", "核对缺口")}</li><li>{pick("Summarize requirements", "整理需求")}</li></ol>
     </div>}
     {plan && <div className="agent-plan">
       <strong><ListOrdered size={15} />{pick("Plan", "规划")}</strong>

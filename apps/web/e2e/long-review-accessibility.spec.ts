@@ -25,6 +25,8 @@ for (const status of ['ready'] as string[]) {
     await page.getByRole('button', { name: 'Case workspace', exact: true }).click();
     const review = page.locator('.collection-changes__review');
     await expect(review).toBeVisible();
+    await review.locator('summary[data-review-item]').click();
+    await expect(review.getByRole('dialog', {name:'Case details'})).toBeVisible();
     const before=review.getByRole('region',{name:'Before · Steps and expected results',exact:true});
     await before.focus();
     await expect(before).toBeFocused();

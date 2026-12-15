@@ -711,6 +711,7 @@ export type ConversationTurnDto = {
   action: {
     type?:
       | "module_created"
+      | "context_pack"
       | "generation"
       | "coverage"
       | "execution_proposal"
@@ -721,6 +722,7 @@ export type ConversationTurnDto = {
       | "case_query"
       | "small_talk"
       | "clarification";
+    status?: string;
     job_id?: string;
     change_set_id?: string;
   };
@@ -1438,7 +1440,10 @@ export type ContextPack = {
   goal: string;
   rounds: number;
   updated_at: string;
-  review?: { scope: string; facts: string[]; assumptions: string[]; test_points: string[]; question: string };
+  review?: {
+    scope: string; facts: string[]; assumptions: string[]; question: string;
+    constraints?: string[]; exclusions?: string[]; test_points?: string[];
+  };
   answers: { question: string; answer: string }[];
   sources: { label: string; locator: string }[];
   pins: { label: string; version: string; ref: string }[];

@@ -51,3 +51,22 @@ test("extension actions only receive the complete confirmed selection in server 
     ...unavailable, selectionVersion: 4,
   });
 });
+
+test("case conditions combine with search and priority while preserving the order of matches", () => {
+  const rows: TestCaseDto[] = cases.map((row, index) => ({
+    ...row,
+    preconditions: ["设备就绪"],
+    steps: [{ id: "step", action: "开始播放", expected: index ? "静音" : "正常播放" }],
+  }));
+  const conditions = [
+    { id: 1, field: "expected", operator: "contains", value: "播放" },
+    { id: 2, field: "tags", operator: "equals", value: "ＣＯＮＴＲＯＬ" },
+    { id: 3, field: "action", operator: "not_contains", value: "暂停" },
+    { id: 4, field: "preconditions", operator: "equals", value: "设备就绪" },
+    { id: 5, field: "title", operator: "not_equals", value: "  " },
+  ] as const;
+  assert.deepEqual(filterWorkbenchCases(rows, "voice", "", { conditions: [...conditions], mode: "and" }), [rows[0]]);
+  assert.deepEqual(filterWorkbenchCases(rows, "", "P1", { conditions: [...conditions], mode: "and" }), []);
+  assert.deepEqual(filterWorkbenchCases(rows, "", "P1", { conditions: [...conditions], mode: "or" }), [rows[1]]);
+  assert.deepEqual(filterWorkbenchCases(rows, "", "", { conditions: [conditions[4]], mode: "or" }), rows);
+});

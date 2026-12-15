@@ -82,13 +82,14 @@ test("knowledge clarification candidate review and formal revision survive refre
   await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
   await row.getByRole("button").click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/cases\/[^/]+\/[^/]+$/);
   await demoPause(page);
 
   await page.reload();
   await expect(collection).toHaveClass(/is-active/);
   await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
-  await row.getByRole("button").click();
-  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  const drawer = page.getByRole("complementary", { name: "用例详情" });
+  await expect(drawer.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await demoPause(page);
   expect(browserErrors).toEqual([]);
 });

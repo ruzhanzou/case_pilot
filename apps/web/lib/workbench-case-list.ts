@@ -1,10 +1,13 @@
 import type { TestCaseDto } from "./casepilot-api";
+import { emptyCaseFilters, matchesCaseFilters } from "./case-filters";
 import type { WorkbenchSelection } from "./workbench-selection";
 
-export function filterWorkbenchCases(cases: TestCaseDto[], query: string, priority: string) {
+export function filterWorkbenchCases(cases: TestCaseDto[], query: string, priority: string, filters = emptyCaseFilters) {
   const tokens = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   return cases.filter(testCase => {
     if (priority && testCase.priority !== priority) return false;
+    if (!matchesCaseFilters(testCase, filters)) return false;
+    if (!tokens.length) return true;
     const searchable = [testCase.case_key, testCase.title, testCase.module, testCase.case_type, ...testCase.tags]
       .join(" ").normalize("NFKC").toLowerCase();
     return tokens.every(token => searchable.includes(token));

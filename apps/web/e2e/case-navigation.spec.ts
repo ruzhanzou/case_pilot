@@ -21,7 +21,7 @@ test("collection and case navigation preserves the authenticated workspace", asy
         id: `${collection}-${n}`, case_key: `${collection}-${n}`,
         collection_ids: [collection], title: `Case ${collection} ${n}`,
         current_revision_id: `revision-${n}`, revision_number: 1,
-        module: "Navigation", priority: "P1", case_type: "功能", tags: [],
+        module: "Navigation", priority: n % 2 ? "P1" : "P0", case_type: "功能", tags: [],
         preconditions: [], steps: [], source: "test", source_refs: [],
         created_at: "2026-09-18T00:00:00Z",
       }));
@@ -106,4 +106,27 @@ test("collection and case navigation preserves the authenticated workspace", asy
   await expect(page).toHaveURL(/\/cases\/beta\/beta-20$/);
   await search.fill("");
   await page.screenshot({ path: testInfo.outputPath("case-list-layout.png") });
+  const filters = page.getByRole("region", { name: "Case filters" });
+  await filters.getByRole("button", { name: "Add filter" }).click();
+  await filters.getByLabel("Filter 1 field").selectOption("priority");
+  await filters.getByLabel("Filter 1 value").selectOption("P0");
+  await expect(page.locator(".case-table tbody tr")).toHaveCount(12);
+  await page.locator(".case-table tr.is-selected button").press("ArrowDown");
+  await expect(page).toHaveURL(/\/cases\/beta\/beta-22$/);
+  const drawer = page.getByRole("complementary", { name: "Case details" });
+  await expect(drawer.locator("h2")).toHaveText("Case beta 22");
+  await drawer.getByLabel("Previous case", { exact: true }).click();
+  await expect(drawer.locator("h2")).toHaveText("Case beta 20");
+  await drawer.getByLabel("Next case", { exact: true }).click();
+  await expect(drawer.locator("h2")).toHaveText("Case beta 22");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator(".case-table tr.is-selected button")).toBeFocused();
+  await filters.getByRole("button", { name: "Remove filter 1" }).click();
+  await expect(page.locator(".case-table tbody tr")).toHaveCount(20);
+  await filters.getByRole("button", { name: "Add filter" }).click();
+  await filters.getByLabel("Filter 1 value").fill("no match");
+  await page.locator(".collection-item").filter({ hasText: "alpha" }).click();
+  await expect(page.locator(".case-table tbody tr")).toHaveCount(20);
+  await expect(filters.getByLabel("Filter 1 value")).toHaveCount(0);
 });

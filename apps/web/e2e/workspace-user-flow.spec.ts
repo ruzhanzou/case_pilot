@@ -80,6 +80,9 @@ test("chat shows process and summary; review evidence lives in workspace", async
   const plan = page.locator(".case-review-plan");
   await plan.getByRole("radio", { name: "TC-0", exact: true }).check();
   await plan.getByRole("button", { name: "TC-0", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Case details" });
+  await expect(drawer).toContainText("Login succeeds");
+  await drawer.getByRole("button", { name: "Locate case" }).click();
   await expect(page.locator('[data-id="case-case0"]')).toHaveClass(/selected/);
   await page.getByRole("button", { name: "Case workspace", exact: true }).click();
   await expect(plan.getByRole("radio", { name: "TC-0", exact: true })).toBeChecked();
@@ -92,8 +95,11 @@ for (const kind of ["modify", "delete"] as const) {
     const review = page.locator(".collection-changes__review");
     await expect(review).toBeVisible();
     expect(state.submitted()).toBeUndefined();
-    await review.locator("details").nth(1).evaluate((el: HTMLDetailsElement) => { el.open = true; });
-    await review.locator('input[type="checkbox"]').nth(1).uncheck();
+    await review.locator("summary[data-review-item]").nth(1).click();
+    const drawer = page.getByRole("dialog", { name: "Case details" });
+    await drawer.getByRole("checkbox").uncheck();
+    await page.keyboard.press("Escape");
+    expect(state.submitted()).toBeUndefined();
     await review.getByRole("button", { name: kind === "delete" ? "Apply selected deletions" : "Apply selected changes" }).click();
     await expect(page.locator('.collection-changes__badge')).toHaveText('Applied');
     await expect(review.getByRole('button', { name: /Apply selected/ })).toHaveCount(0);
@@ -142,7 +148,7 @@ test("manual edit stays in the current view and saves a new revision", async ({ 
   expect(state.cases()[0].revision_number).toBe(2);
   await expect(page.getByRole("button", { name: "Mind map", exact: true })).toHaveClass(/is-active/);
   await page.getByRole("button", { name: "Test case list", exact: true }).click();
-  await expect(page.locator(".principle-inspector").getByRole("heading")).toHaveText("Login succeeds with MFA");
+  await expect(page.locator(".principle-inspector").getByRole("heading", { level: 2 })).toHaveText("Login succeeds with MFA");
 });
 
  test("coverage findings offer an editable follow-up without submitting a mutation", async ({ page }) => {

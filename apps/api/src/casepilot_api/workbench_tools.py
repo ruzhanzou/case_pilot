@@ -1639,6 +1639,12 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                    else "模型服务暂时不可用，未提交修改，请检查模型配置或稍后重试。")
     elif result.status == "cancelled":
         content = "本次任务已停止，未提交修改。"
+    elif (not codex_action and any(row["result"].get("error_code") == "context_pack_not_ready"
+                                   for row in result.tool_results)):
+        content = (
+            "未生成新用例。请在 Context 中梳理需求或使用已有的 Context Pack，"
+            "也可以关闭 Context 直接生成。"
+        )
     elif (settings.workbench_agent_runtime == "codex_app_server" and not codex_action
           and any(row["result"].get("error_code") == "existing_coverage_duplicate"
                   for row in result.tool_results)):

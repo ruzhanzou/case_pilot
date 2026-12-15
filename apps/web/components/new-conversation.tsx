@@ -16,7 +16,7 @@ import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/imag
 import { nanoid } from "nanoid/non-secure";
 
 import { WorkspaceFiles } from "@/components/workspace-files";
-import { activeConversationAttachments, ConversationAttachments, PreviewDialog, type ConversationAttachment } from "@/components/conversation-attachments";
+import { activeConversationAttachments, ConversationAttachments, PreviewDialog, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 
 import {
   confirmConversationOperationCollection,
@@ -42,9 +42,6 @@ import {
   Library,
   LoaderCircle,
   Plus,
-  FileUp,
-  CheckCircle2,
-  CircleAlert,
   Sparkles,
 } from "lucide-react";
 import {
@@ -167,7 +164,7 @@ export function NewConversation({
   const messageEndRef = useRef<HTMLDivElement>(null);
   const streamScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [attachments, setAttachments] = useState<{ id: string; name: string; size: number; percent: number; status: "uploading" | "processing" | "ready" | "failed" }[]>([]);
+  const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const uploading = attachments.some(file => file.status === "uploading" || file.status === "processing");
   const [collectionChoice, setCollectionChoice] = useState("");
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -252,7 +249,7 @@ export function NewConversation({
 
   const uploadFiles = (files: File[]) => {
     if (!files.length || saving || uploading) return;
-    const entries = files.map(file => ({ id: nanoid(), name: file.name, size: file.size, percent: 0, status: "uploading" as const }));
+    const entries = files.map(file => ({ id: nanoid(), localFile: file, name: file.name, size: file.size, percent: 0, status: "uploading" as const }));
     const ids = new Set(entries.map(file => file.id));
     setAttachments(current => [...current, ...entries]);
     const update = (values: Partial<(typeof attachments)[number]>) => setAttachments(current => current.map(file => ids.has(file.id) ? { ...file, ...values } : file));
@@ -322,24 +319,9 @@ export function NewConversation({
 
   const composer = (
     <form className="new-conversation__composer" onSubmit={submit}>
-          {attachments.length > 0 && (
-            <div className="principle-attachments">
-              {attachments.map((file) => (
-                <div key={file.id} className="principle-attachment" data-status={file.status}>
-                  <FileUp size={20} aria-hidden="true" />
-                  <div className="principle-attachment__body">
-                    <strong title={file.name}>{file.name}</strong>
-                    <small role="status">{Math.max(1, Math.round(file.size / 1024))} KB · {file.status === "ready" ? pick("Ready", "已就绪") : file.status === "failed" ? pick("Failed · select file to retry", "失败 · 请重新选择文件") : file.status === "processing" ? (/\.xlsx?$/i.test(file.name) ? pick("Uploaded · organizing Excel cases…", "已上传 · 正在识别整理 Excel 用例…") : pick("Uploaded · processing document", "已上传 · 正在解析资料")) : pick(`Uploading ${file.percent}%`, `上传中 ${file.percent}%`)}</small>
-                    {file.status === "uploading" && <progress aria-label={pick(`Upload progress for ${file.name}`, `${file.name} 上传进度`)} value={file.percent} max={100} />}
-                  </div>
-                  {file.status === "ready" ? <CheckCircle2 size={16} aria-label={pick("Ready", "已就绪")} /> : file.status === "failed" ? <CircleAlert size={16} /> : <LoaderCircle size={16} className="auth-spinner" aria-hidden="true" />}
-                </div>
-              ))}
-            </div>
-          )}
-          {!pendingMessage && <ConversationAttachments onOpenFile={setPreviewId} pending disabled={saving} onRemove={id => { void onRemoveAttachment(id); }} metadata={{ attachments: (
-            Array.isArray(conversation?.context.pending_attachments) ? conversation.context.pending_attachments : []
-          ).filter((file: { name: string }) => !attachments.some(local => local.name === file.name && local.status !== "failed")) }} />}
+      {!pendingMessage && <ConversationAttachments pending onOpenFile={setPreviewId} disabled={saving || sendingFiles}
+        metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void onRemoveAttachment(id)}
+        onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
       {fileError && <p role="alert">{fileError}</p>}
       {imageBlocked && <p role="alert">{filesOnly && codex ? pick(
         "Images will be sent for preview only. Select a vision model to analyze them.",
@@ -601,7 +583,8 @@ export function NewConversation({
                       {t("conversation.thinking")}
                     </span>
                   ) : (
-                    <Streamdown
+                    message.content && <Streamdown
+                      className={message.role === "user" ? "chat-user-text" : undefined}
                       animated={{
                         animation: "fadeIn",
                         duration: 90,
@@ -693,7 +676,7 @@ export function NewConversation({
               <article className="new-conversation__message new-conversation__message--user">
                 <div>
                   <ConversationAttachments onOpenFile={setPreviewId} metadata={{ attachments: conversation?.context.pending_attachments ?? [] }} />
-                  <p>{pendingMessage}</p>
+                  <p className="chat-user-text">{pendingMessage}</p>
                 </div>
               </article>
             )}
