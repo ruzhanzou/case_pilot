@@ -2,6 +2,12 @@
 
 内部团队在仓库根目录的 `enterprise/` 开发。主线只自动加载两个可选入口，[Web 加载器](../apps/web/extensions/installed.ts) 读取 `enterprise/web/register.tsx`，[API 加载器](../apps/api/src/casepilot_api/extensions.py) 读取 `enterprise/api/register.py`。第一次自建功能时，只需创建本次业务需要的入口，可直接使用自己的模块名。已有入口就追加注册。**仅新建功能目录不会自动上线。**
 
+## 用例关系
+
+在「用例集合」导入窗口填写 FR number，或在对话上传 Excel 后回答待发送区的编号提示。识别 `FR number`、`FR`、`FR No.`、`FR ID` 和 `FR 编号` 列。每行自带的编号优先，手填编号只补空行。编号以文本保存，建议将长编号列设置为文本。
+
+侧栏「用例关系」的 [Web 注册](web/register.tsx) 和 [API 注册](api/register.py) 分别接入列表和查询。访问 `/case-relations` 查看当前空间已关联 FR 的用例，`/case-relations/other` 查看未关联的用例。编号来源包括导入值、所属项目的 FR 目标和已关联 FR。搜索支持编号、标题和集合名，点击用例可打开详情。查询通过 `GET /api/v1/spaces/{space_id}/extensions/case-relations` 读取本地关系，不向外部系统写入。
+
 ## 我要改什么，文件放哪里
 
 以“缺陷中心”为例。下表路径都相对仓库根目录。两个注册文件的位置固定，其余是内部开发建议，已有模块可以保留现有结构。点击示例链接可查看相同职责的可运行代码。

@@ -1,0 +1,59 @@
+.page, .panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--management-surface);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--management-line);
+  color: var(--management-muted);
+  font-size: 13px;
+}
+.toolbar button[role="tab"] { padding-inline: 16px; font-size: 13px; }
+.toolbar label { flex: 1 1 250px; max-width: 410px; height: 38px; margin-left: auto; }
+.toolbar input { min-width: 0; }
+
+.scroll { flex: 1; overflow: auto; }
+.table { width: 100%; table-layout: fixed; text-align: left; font-size: 13px; }
+.table th, .table td { padding: 10px 22px; border-bottom: 1px solid #edf1f6; }
+.table th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  color: #576981;
+  font-size: 12px;
+  font-weight: 600;
+}
+.table th:first-child { width: 36%; }
+.table td { color: #52637a; overflow-wrap: anywhere; }
+.table tbody tr:hover { background: #f7faff; }
+.table a { display: block; width: fit-content; }
+.table a:hover, .table a:focus-visible { color: var(--management-blue); text-decoration: underline; }
+.table strong { color: var(--management-ink); font-weight: 600; font-size: 14px; }
+.key { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; color: var(--management-muted); font-size: 12px; }
+.key span { height: 19px; }
+.numbers { display: flex; flex-wrap: wrap; gap: 4px; max-height: 104px; overflow: auto; }
+.numbers span { padding: 3px 8px; border-radius: 6px; background: var(--management-blue-soft); color: #1d4ed8; font-size: 12px; }
+.table summary { cursor: pointer; color: var(--management-blue); }
+.info { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+.panel nav { flex-wrap: wrap; gap: 8px; min-height: 48px; font-size: 12px; }
+
+@media (max-width: 790px) {
+  .toolbar { padding: 10px 14px; }
+  .toolbar label { max-width: none; }
+  .table, .table tbody, .table tr, .table td { display: block; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tr { padding: 12px 14px; border-bottom: 1px solid var(--management-line); }
+  .table td { padding: 2px 0; border: 0; }
+  .table td[data-label] { display: grid; grid-template-columns: 6rem minmax(0, 1fr); }
+  .table td[data-label]::before { content: attr(data-label); color: var(--management-muted); font-size: 12px; }
+  .table td[data-label] > * { grid-column: 2; }
+  .panel nav { padding: 8px 12px; }
+}
