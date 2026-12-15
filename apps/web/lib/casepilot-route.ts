@@ -1,4 +1,7 @@
+export type ExtensionRoute = { page: "extension"; slug: string; segments: readonly string[] };
+
 export type CasePilotRoute =
+  | ExtensionRoute
   | {
       page: "workbench";
       conversationId?: string;
@@ -9,12 +12,25 @@ export type CasePilotRoute =
   | { page: "playlists"; playlistId?: string }
   | { page: "execution"; collectionId?: string; runId?: string; playlistId?: string };
 
+const reserved = new Set([
+  "workbench", "knowledge", "cases", "playlists", "executions", "case-projects", "api",
+]);
+
+export function isExtensionSlug(slug: string): boolean {
+  return /^[a-z][a-z0-9-]*$/.test(slug) && !reserved.has(slug);
+}
+
+function validSegment(value: string): boolean {
+  return value !== "" && value !== "." && value !== "..";
+}
+
 function segment(value: string | undefined): string | undefined {
   return value ? decodeURIComponent(value) : undefined;
 }
 
 export function parseCasePilotRoute(
   routeSegments: string[] | undefined,
+  extensionRoutes?: ReadonlyMap<string, unknown>,
 ): CasePilotRoute {
   const [section, resource, id] = routeSegments ?? [];
   if (!section || section === "workbench") {
@@ -40,6 +56,14 @@ export function parseCasePilotRoute(
     if (resource === "new" && id) return { page: "execution", playlistId: segment(id) };
     return { page: "execution", collectionId: segment(resource) };
   }
+  if (extensionRoutes?.has(section) && isExtensionSlug(section)) {
+    try {
+      const segments = (routeSegments ?? []).slice(1).map(decodeURIComponent);
+      if (segments.every(validSegment)) return { page: "extension", slug: section, segments };
+    } catch {
+      // Fall back just like an unknown route for malformed percent-encoded links.
+    }
+  }
   return { page: "workbench" };
 }
 
@@ -48,6 +72,12 @@ function encode(value: string): string {
 }
 
 export function casePilotPath(route: CasePilotRoute): string {
+  if (route.page === "extension") {
+    if (!isExtensionSlug(route.slug) || !route.segments.every(validSegment)) {
+      throw new Error("Invalid extension route");
+    }
+    return "/" + [route.slug, ...route.segments.map(encode)].join("/");
+  }
   if (route.page === "knowledge") return "/knowledge";
   if (route.page === "playlists") return route.playlistId ? `/playlists/${encode(route.playlistId)}` : "/playlists";
   if (route.page === "execution") {

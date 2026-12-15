@@ -1,5 +1,6 @@
 "use client";
 
+import type { WorkbenchScope } from "@/extensions/sdk";
 import { CodexWorkflow, workspaceFlow } from "@/components/codex-workflow";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { WorkbenchPlaylistComposer } from "@/components/workbench-playlist-composer";
@@ -131,6 +132,7 @@ import {
   type CSSProperties,
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -149,6 +151,7 @@ const defaultReviewFields = (changeSet: CaseChangeSetDto) => Object.fromEntries(
 );
 
 type CaseWorkbenchProps = {
+  renderActions?: (scope: WorkbenchScope) => ReactNode;
   spaceId: string;
   spaceName: string;
   selectedCollection: CaseCollectionDto | null;
@@ -338,6 +341,7 @@ function messageLabel(
 }
 
 export function CaseWorkbench({
+  renderActions,
   spaceId,
   spaceName,
   selectedCollection,
@@ -3059,6 +3063,13 @@ export function CaseWorkbench({
             </p>
           </div>
           <div className="principle-canvas-actions">
+            {renderActions?.({
+              mode: "workspace",
+              collectionId: selectedCollection.id,
+              conversationId: workspace?.id ?? conversationId,
+              selectedCaseIds: cases.filter(row => selectedIds.has(row.id)).map(row => row.id),
+              busy: loading || !workspace || conversationRunning,
+            })}
             {visibleCases.length > 0 && !artifactOpen && (viewMode === "list" || viewMode === "map") && (
               <button
                 type="button"

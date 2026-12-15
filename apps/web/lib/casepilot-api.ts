@@ -962,6 +962,23 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** Call an extension in the current space using the same session and errors as core APIs. */
+export function extensionRequest<T>(
+  spaceId: string,
+  path: readonly string[],
+  { query, ...init }: RequestInit & { query?: URLSearchParams } = {},
+): Promise<T> {
+  const encodeSegment = (value: string) => {
+    if (!value || value === "." || value === ".." || /[/\\]/.test(value)) {
+      throw new Error("Invalid extension API path segment");
+    }
+    return encodeURIComponent(value);
+  };
+  const prefix = `/api/v1/spaces/${encodeSegment(spaceId)}/extensions`;
+  const suffix = query?.size ? `?${query}` : "";
+  return apiRequest<T>(`${prefix}/${path.map(encodeSegment).join("/")}${suffix}`, init);
+}
+
 export function startGeneration(input: {
   prompt: string;
   fileNames: string[];

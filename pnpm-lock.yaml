@@ -138,6 +138,19 @@ importers:
         specifier: 4.92.0
         version: 4.92.0(@cloudflare/workers-types@5.20260902.1)
 
+  enterprise/web:
+    dependencies:
+      lucide-react:
+        specifier: ^1.25.0
+        version: 1.26.0(react@19.2.6)
+      react:
+        specifier: 19.2.6
+        version: 19.2.6
+    devDependencies:
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+
 packages:
 
   '@ai-sdk/gateway@4.0.28':

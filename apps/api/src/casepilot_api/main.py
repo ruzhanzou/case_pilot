@@ -20,6 +20,7 @@ from casepilot_api.collection_references import router as collection_references_
 from casepilot_api.config import get_settings
 from casepilot_api.conversations import router as conversation_router
 from casepilot_api.database import check_database
+from casepilot_api.extensions import install_extensions
 from casepilot_api.generation import router as generation_router
 from casepilot_api.integrations import router as integrations_router
 from casepilot_api.knowledge import router as knowledge_router
@@ -59,6 +60,8 @@ app.include_router(candidate_router)
 app.include_router(conversation_router)
 app.include_router(workbench_events_router)
 app.include_router(integrations_router)
+app.include_router(planning_review_router)
+install_extensions(app)
 
 
 @app.middleware("http")
@@ -130,5 +133,3 @@ async def ready() -> Response:
     status_code = 200 if all(value == "ok" for value in checks.values()) else 503
     status_text = "ok" if status_code == 200 else "degraded"
     return JSONResponse(status_code=status_code, content={"status": status_text, **checks})
-
-app.include_router(planning_review_router)

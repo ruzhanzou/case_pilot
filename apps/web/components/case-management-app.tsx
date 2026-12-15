@@ -12,6 +12,8 @@ import { PlaylistManager } from "@/components/playlist-manager";
 import { KnowledgeBase } from "@/components/knowledge-base";
 import { NewConversation } from "@/components/new-conversation";
 import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
+import { extensions } from "@/extensions/installed";
+import type { ExtensionContext, WorkbenchScope } from "@/extensions/sdk";
 import {
   cancelConversationOperation,
   continueOperationInNewConversation,
@@ -50,7 +52,7 @@ import {
   type TestCaseDto,
   type TestCaseInput,
 } from "@/lib/casepilot-api";
-import { casePilotPath, type CasePilotRoute } from "@/lib/casepilot-route";
+import { casePilotPath, type CasePilotRoute, type ExtensionRoute } from "@/lib/casepilot-route";
 import { LanguageSwitcher, useI18n } from "@/lib/i18n";
 import {
   BookOpen,
@@ -72,7 +74,9 @@ type CaseManagementAppProps = {
   route: CasePilotRoute;
 };
 
-type ManagementPage = CasePilotRoute["page"];
+// Built-in pages derive their paths from the current selection. Extension pages
+// keep their own path segments intact through navigation and history changes.
+type ManagementPage = Exclude<CasePilotRoute["page"], "extension"> | ExtensionRoute;
 
 function nextRunnableOperation(conversation: ConversationDto) {
   const operations = conversation.operation_plan?.operations ?? [];
@@ -110,14 +114,14 @@ export function CaseManagementApp({
   onLogout,
   route,
 }: CaseManagementAppProps) {
-  const { t, pick } = useI18n();
+  const { t, pick, locale } = useI18n();
   const router = useRouter();
   const applyingRouteRef = useRef(true);
   const internalRoutePathRef = useRef("");
   const loadedSpaceRef = useRef("");
   const collectionSelectionRef = useRef(0);
   const routePath = casePilotPath(route);
-  const routePage = route.page;
+  const routePage = route.page === "extension" ? route : route.page;
   const routeConversationId =
     route.page === "workbench" ? route.conversationId : undefined;
   const routeCollectionId =
@@ -132,7 +136,7 @@ export function CaseManagementApp({
     account.spaces.find((item) => item.id === selectedSpaceId) ??
     account.spaces[0];
   const activeSpaceId = space?.id;
-  const [page, setPage] = useState<ManagementPage>(route.page);
+  const [page, setPage] = useState<ManagementPage>(routePage);
   const [playlistId, setPlaylistId] = useState(routePlaylistId);
   const [runId, setRunId] = useState(routeRunId);
   const [workbenchMode, setWorkbenchMode] = useState<
@@ -194,6 +198,25 @@ export function CaseManagementApp({
       window.confirm(t("common.unsaved"))
     );
   };
+
+  const extension = typeof page === "object" ? extensions.pages.get(page.slug) : undefined;
+  const extensionContext: ExtensionContext = {
+    accountId: account.id,
+    spaceId: space?.id ?? "",
+    spaceRole: space?.role ?? "",
+    locale,
+    openPage(slug, ...segments) {
+      if (!extensions.pages.has(slug)) throw new Error(`Unknown extension page: ${slug}`);
+      if (!confirmDiscardPageChanges()) return;
+      setHistoryOpen(false);
+      setPage({ page: "extension", slug, segments });
+    },
+  };
+  const renderWorkbenchActions = space && extensions.workbenchActions.length
+    ? (scope: WorkbenchScope) => extensions.workbenchActions.map(({ id, component: Action }) => (
+        <Action key={id} {...extensionContext} {...scope} />
+      ))
+    : undefined;
 
   const refreshCollections = async (preferredId?: string) => {
     if (!space) return [];
@@ -775,6 +798,7 @@ export function CaseManagementApp({
   ]);
 
   const activeRoute = useMemo<CasePilotRoute>(() => {
+    if (typeof page === "object") return page;
     if (page === "playlists") return { page, playlistId };
     if (page === "knowledge") return { page: "knowledge" };
     if (page === "execution") {
@@ -835,8 +859,8 @@ export function CaseManagementApp({
       internalRoutePathRef.current = "";
       return;
     }
-    // Conversation routes load their own collection and cases atomically above.
-    if (routeConversationId) return;
+    // Extension pages load their own data and don't depend on a default collection.
+    if (routeConversationId || typeof routePage === "object") return;
     let active = true;
     if (!activeSpaceId) return;
     void (async () => {
@@ -912,7 +936,9 @@ export function CaseManagementApp({
     pick,
   ]);
 
+  const isExtensionRoute = typeof routePage === "object";
   useEffect(() => {
+    if (isExtensionRoute) return;
     const searchParams = new URLSearchParams(window.location.search);
     const creationId = searchParams.get("playlist_creation_id");
     const caseProjectId = searchParams.get("case_project_id");
@@ -953,7 +979,7 @@ export function CaseManagementApp({
     return () => {
       active = false;
     };
-  }, [pick]);
+  }, [isExtensionRoute, pick]);
 
   const switchSpace = (spaceId: string) => {
     if (spaceId === space?.id) return;
@@ -1238,6 +1264,18 @@ export function CaseManagementApp({
             <PlayCircle size={20} />
             <span>{t("nav.execute")}</span>
           </button>
+          {space && Array.from(extensions.pages.values(), ({ slug, title, icon: Icon }) => Icon && (
+            <button
+              key={slug}
+              type="button"
+              className={extension?.slug === slug ? "is-active" : ""}
+              onClick={() => extensionContext.openPage(slug)}
+              aria-label={title[locale]}
+            >
+              <Icon size={20} />
+              <span>{title[locale]}</span>
+            </button>
+          ))}
         </nav>
         <div className="management-nav__footer">
           <LanguageSwitcher compact />
@@ -1274,7 +1312,7 @@ export function CaseManagementApp({
           <div>
             <span>{space?.name ?? t("common.localSpace")}</span>
             <strong>
-              {page === "workbench"
+              {extension ? extension.title[locale] : page === "workbench"
                 ? workbenchMode === "create"
                   ? t("page.newConversation")
                   : t("page.workbench")
@@ -1286,6 +1324,17 @@ export function CaseManagementApp({
                   : t("page.execution")}
             </strong>
           </div>
+          {page === "workbench" && workbenchMode === "create" && renderWorkbenchActions && (
+            <div className="principle-canvas-actions">
+              {renderWorkbenchActions({
+                mode: "create",
+                conversationId: landingConversation?.id,
+                collectionId: landingConversation?.collection_id ?? undefined,
+                selectedCaseIds: [],
+                busy: saving || loading,
+              })}
+            </div>
+          )}
           <div className="management-topbar__status">
             {account.spaces.length > 1 && (
               <label className="management-space-switcher">
@@ -1332,7 +1381,15 @@ export function CaseManagementApp({
           onOpenConversation={openHistoryConversation}
         />
 
-        {(routeConversationId && landingConversation?.id !== routeConversationId) || (loading && !collections.length) ? (
+        {extension && typeof page === "object" ? (
+          space ? (
+            <extension.component
+              key={`${space.id}:${casePilotPath(page)}`}
+              {...extensionContext}
+              segments={page.segments}
+            />
+          ) : <div role="alert">{pick("Space access required", "需要加入质量空间")}</div>
+        ) : (routeConversationId && landingConversation?.id !== routeConversationId) || (loading && !collections.length) ? (
           <div className="management-loading management-loading--page">
             <LoaderCircle className="auth-spinner" size={24} />
             {t("common.loadingWorkspace")}
@@ -1376,6 +1433,7 @@ export function CaseManagementApp({
           />
         ) : page === "workbench" ? (
           <CaseWorkbench
+            renderActions={renderWorkbenchActions}
             key={`${selectedCollectionId}:${landingConversation?.collection_id === selectedCollectionId ? landingConversation.id : "workspace"}`}
             spaceId={space?.id ?? ""}
             spaceName={space?.name ?? t("common.localSpace")}

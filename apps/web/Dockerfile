@@ -3,8 +3,10 @@ WORKDIR /workspace
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/package.json
+COPY enterprise/web/package.json enterprise/web/package.json
 RUN pnpm install --frozen-lockfile
 COPY apps/web apps/web
+COPY enterprise/web enterprise/web
 ARG NEXT_PUBLIC_CASEPILOT_API_URL=http://localhost:8000
 ENV NEXT_PUBLIC_CASEPILOT_API_URL=$NEXT_PUBLIC_CASEPILOT_API_URL
 RUN pnpm --dir apps/web build

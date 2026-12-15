@@ -193,7 +193,8 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseWorkbench, /改写完成，等待审阅/);
   assert.match(caseWorkbench, /修改已应用/);
   assert.match(caseWorkbench, /描述你希望如何修改/);
-  assert.match(caseWorkbench, /让 AI 修改/);
+  assert.match(caseWorkbench, /用自然语言修改选中用例/);
+  assert.match(caseWorkbench, /type="submit"\s+className="chat-send"[^>]*"发送"/);
   assert.match(caseWorkbench, /sendConversationMessage/);
   assert.match(caseWorkbench, /watchGeneration/);
   assert.match(caseWorkbench, /return \(\) => window.clearInterval\(timer\)/);

@@ -78,11 +78,19 @@ apps/
   agent/                  独立 Agent、Mock Provider 和测试
   api/                    FastAPI 服务、模型、迁移和测试
   web/                    React Web 应用
+enterprise/               内部仓库的 Web 和 API 注册入口，外部版留空
+examples/enterprise/      工作台按钮、执行任务页、API 示例及 Git 同步脚本
 docs/
   acceptance-case-management-execution-v0.2.md
   development-progress.md
 compose.yaml              本地 Docker Compose
 ```
+
+## 内部发行版
+
+外部主线使用 `master`。内部仓库保留完整 Git 历史，在 `enterprise/` 下注册工作台按钮、
+独立页面和空间 API。未安装扩展时，主线保留原有导航和接口。
+参见[企业扩展与上游同步指南](./docs/enterprise-extensions.md)。
 
 ## 使用 Docker 启动
 
@@ -114,7 +122,7 @@ docker compose version
 进入现有项目根目录：
 
 ```powershell
-git clone --branch main https://github.com/ruzhanzou/case_pilot.git
+git clone --branch master https://github.com/ruzhanzou/case_pilot.git
 Set-Location .\case_pilot
 ```
 

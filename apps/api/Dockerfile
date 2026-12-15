@@ -12,6 +12,7 @@ RUN mkdir -p /tmp/casepilot-api/src/casepilot_api \
     && pip install --no-cache-dir /tmp/casepilot-api
 
 COPY apps/api /app/apps/api
+COPY enterprise/api /app/enterprise/api
 # API Responses adapters and uploaded-case validation share pure Agent contracts.
 COPY apps/agent/src /app/apps/agent/src
 
