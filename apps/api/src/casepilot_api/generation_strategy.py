@@ -3,6 +3,9 @@
 import json
 import re
 from contextvars import ContextVar
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from casepilot_api.collection_reference import (
     CollectionReference,
@@ -168,6 +171,55 @@ def asset_choice_from_text(content: str, case_ids: list[str]) -> list[str] | Non
     return None
 
 
+class RetryChoice(BaseModel):
+    retry_requested: bool = False
+    retry_kind: (
+        Literal[
+            "CASE_GENERATE",
+            "CASE_MODIFY",
+            "CASE_DELETE",
+            "CASE_QUERY",
+            "CASE_REVIEW",
+            "CASE_DEDUP",
+            "COVERAGE_ANALYZE",
+            "KNOWLEDGE_QA",
+            "SMALL_TALK",
+        ]
+        | None
+    ) = None
+
+
+class GenerationChoice(CollectionReference, RetryChoice):
+    strategy: Literal["generate", "select", "select_and_generate"] = "generate"
+    strategy_change_requested: bool = Field(
+        default=False,
+        description="仅当前用户明确要求切换生成策略、搜索或选择历史用例资产时为true；编辑测试规划、保留测试点、复用登录会话均为false。",
+    )
+    strategy_question: bool = False
+    brief_action: Literal["none", "revise", "confirm"] = Field(
+        default="none",
+        description=(
+            "当前对测试规划的动作：增删改测试点、补充需求是revise；"
+            "明确接受现有规划且无任何修改要求、直接开始生成候选才是confirm；其他none。"
+        ),
+    )
+    continue_cases: bool = Field(
+        default=False,
+        description=(
+            "对已生成用例要求继续追加、补足数量或增加覆盖，且没有修改测试点、"
+            "更换测试对象、新模块或新增业务规则时为true；询问、否定、重做规划为false。"
+        ),
+    )
+    confirms_brief: bool = False
+    test_object: str = ""
+    new_module: str = ""
+    create_empty_module: bool = False
+    rewrite_existing_assets: bool = False
+    selected_ids: list[str] | None = None
+    ambiguous: bool = False
+    requested_count: int | None = Field(default=None, ge=0)
+
+
 def _interpret_generation_choice(
     content,
     settings,
@@ -179,64 +231,13 @@ def _interpret_generation_choice(
     retry_only=False,
 ):
     """Interpret strategy and selection without interpreting numeric text locally."""
-    import json
-    from typing import Literal
-
     from agents import Agent, Runner, set_tracing_disabled
     from openai import AsyncOpenAI
-    from pydantic import BaseModel, Field
 
     from casepilot_api.agent_router import _run_routing_agent
 
-    class RetryChoice(BaseModel):
-        retry_requested: bool = False
-        retry_kind: (
-            Literal[
-                "CASE_GENERATE",
-                "CASE_MODIFY",
-                "CASE_DELETE",
-                "CASE_QUERY",
-                "CASE_REVIEW",
-                "CASE_DEDUP",
-                "COVERAGE_ANALYZE",
-                "KNOWLEDGE_QA",
-                "SMALL_TALK",
-            ]
-            | None
-        ) = None
-
-    class Choice(CollectionReference, RetryChoice):
-        strategy: Literal["generate", "select", "select_and_generate"] = "generate"
-        strategy_change_requested: bool = Field(
-            default=False,
-            description="仅当前用户明确要求切换生成策略、搜索或选择历史用例资产时为true；编辑测试规划、保留测试点、复用登录会话均为false。",
-        )
-        strategy_question: bool = False
-        brief_action: Literal["none", "revise", "confirm"] = Field(
-            default="none",
-            description=(
-                "当前对测试规划的动作：增删改测试点、补充需求是revise；"
-                "明确接受现有规划且无任何修改要求、直接开始生成候选才是confirm；其他none。"
-            ),
-        )
-        continue_cases: bool = Field(
-            default=False,
-            description=(
-                "对已生成用例要求继续追加、补足数量或增加覆盖，且没有修改测试点、"
-                "更换测试对象、新模块或新增业务规则时为true；询问、否定、重做规划为false。"
-            ),
-        )
-        confirms_brief: bool = False
-        test_object: str = ""
-        new_module: str = ""
-        create_empty_module: bool = False
-        rewrite_existing_assets: bool = False
-        selected_ids: list[str] | None = None
-        ambiguous: bool = False
-        requested_count: int | None = Field(default=None, ge=0)
-
     if settings.agent_provider == "mock":
-        return Choice(
+        return GenerationChoice(
             strategy=generation_strategy_from_text(content),
             strategy_question=is_strategy_question(content),
             selected_ids=asset_choice_from_text(content, case_ids) if case_ids else None,
@@ -312,7 +313,7 @@ def _interpret_generation_choice(
         if retry_only
         else CollectionReference
         if collection_only
-        else Choice,
+        else GenerationChoice,
     )
     result = _run_routing_agent(
         Runner,
@@ -337,7 +338,7 @@ def _interpret_generation_choice(
         client=client,
     )
     if collection_only or retry_only:
-        result = Choice.model_validate(result.model_dump())
+        result = GenerationChoice.model_validate(result.model_dump())
     result.confirms_brief = result.confirms_brief and result.brief_action == "confirm"
     result.target_collection_id = validate_collection_reference(
         result,

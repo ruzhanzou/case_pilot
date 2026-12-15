@@ -547,7 +547,7 @@ type CaseMindMapProps = {
   focusVersion?: number;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
-  onSelectCase: (caseId: string) => void;
+  onSelectCase: (caseId: string, source: "navigation" | "node") => void;
   onCreateCase: (module?: string) => void;
   onCreateCaseInline?: (input: TestCaseInput) => Promise<void>;
   onEditCase: (testCase: TestCaseDto) => void;
@@ -1187,7 +1187,7 @@ export function CaseMindMap({
   }, [cases, graph.nodes, query]);
   const matchIndex = matchingNodes.findIndex((node) => node.data.caseId === selectedCaseId);
   const selectAndReveal = useCallback((id: string, keyboard = false) => {
-    onSelectCase(id);
+    onSelectCase(id, "navigation");
     setFocusRequest({ id, keyboard });
   }, [onSelectCase]);
   const moveSelection = (direction: number, keyboard: boolean) => {
@@ -1378,7 +1378,7 @@ export function CaseMindMap({
 
   const handleNodeClick = useCallback((_: unknown, node: MindMapNode) => {
     if (node.data.caseId) {
-      onSelectCase(node.data.caseId);
+      onSelectCase(node.data.caseId, "node");
       const selectedCase = cases.find(
         (item) => item.id === node.data.caseId,
       );

@@ -13893,6 +13893,8 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .principle-brief { overflow-y: auto; }
 .principle-brief > * { flex-shrink: 0; }
 .principle-brief > .test-planning { flex: 1 0 auto; overflow: visible; }
+/* In fullscreen the brief no longer scrolls the map's detail and editor. */
+.principle-brief > .test-planning:fullscreen { margin: 0; overflow: auto; }
 
 /* Execution puts the case first; secondary run metadata is available on demand. */
 .management-app:has(.execution-workspace--detail) .management-topbar {

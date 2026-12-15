@@ -23,7 +23,7 @@ export function PlanningPointSamples({ point }: { point: TestPlanningDto["test_p
   </section>;
 }
 
-export function PlanningBoundarySamples({ planning }: { planning?: TestPlanningDto }) {
-  return <>{planning?.test_points.filter(point => point.boundary_samples?.length)
+export function PlanningBoundarySamples({ planning }: { planning?: Partial<Pick<TestPlanningDto, "test_points">> }) {
+  return <>{planning?.test_points?.filter(point => point.boundary_samples?.length)
     .map(point => <PlanningPointSamples key={point.id} point={point} />)}</>;
 }

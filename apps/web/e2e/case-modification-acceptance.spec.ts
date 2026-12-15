@@ -6,19 +6,11 @@ type SeededCase = { id: string; case_key: string; title: string; revision_number
 type AcceptanceCollection = { id: string; name: string; cases: SeededCase[] };
 
 async function login(page: Page) {
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/");
-  if (await page.getByRole("button", { name: "Display language: English" }).isVisible()) {
-    await page.getByRole("button", { name: "Display language: English" }).click();
-  }
-  if (await page.getByLabel("邮箱").isVisible()) {
-    await page.getByLabel("邮箱").fill("demo@casepilot.local");
-    await page.getByLabel("密码").fill("CasePilot123!");
-    await page.getByRole("button", { name: "登录并进入工作台" }).click();
-  } else if (await page.getByLabel("Email").isVisible()) {
-    await page.getByLabel("Email").fill("demo@casepilot.local");
-    await page.getByLabel("Password").fill("CasePilot123!");
-    await page.getByRole("button", { name: "Sign in to workspace" }).click();
-  }
+  await page.getByLabel("邮箱").fill("demo@casepilot.local");
+  await page.getByLabel("密码").fill("CasePilot123!");
+  await page.getByRole("button", { name: "登录并进入工作台" }).click();
   await expect(page.getByRole("heading", { name: /今天想测试什么|What would you like to test/i })).toBeVisible();
 }
 
@@ -81,14 +73,15 @@ test("未勾选目标时按用例编号映射，审阅拒绝后资产不变", as
     const [target, other] = seeded.cases;
     await page.goto(`/workbench/collections/${seeded.id}`);
     await expect(page.locator(".principle-workbench")).toBeVisible();
-    await expect(page.getByLabel("用自然语言修改选中目标")).toBeEnabled();
+    await expect(page.getByRole("textbox", { name: "对话消息" })).toBeEnabled();
     await expect(page.getByLabel("AI 修改目标")).toHaveCount(0);
 
-    await page.getByLabel("用自然语言修改选中目标").fill(
+    await page.getByRole("textbox", { name: "对话消息" }).fill(
       `请将用例 ${target.case_key} 的预期结果改为“登录成功并返回唯一会话标识”。`,
     );
     await page.getByRole("button", { name: "发送" }).click();
-    const review = page.locator(".principle-change-set");
+    await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
+    const review = page.locator(".collection-changes__review");
     await expect(review).toBeVisible({ timeout: 180_000 });
     await expect(review).toContainText(target.title);
     await expect(review).not.toContainText(other.title);
@@ -98,11 +91,11 @@ test("未勾选目标时按用例编号映射，审阅拒绝后资产不变", as
     const rejection = page.waitForResponse((response) =>
       response.url().includes("/case-change-sets/") && response.url().endsWith("/reject"),
     );
-    await review.getByRole("button", { name: "拒绝变更" }).click();
+    await review.getByRole("button", { name: "取消变更" }).click();
     expect((await rejection).ok()).toBeTruthy();
-    await expect(page.getByText("已拒绝变更，正式用例未修改")).toBeVisible();
+    await expect(page.getByLabel("CasePilot 对话", { exact: true }).getByText("已拒绝本次修改，原用例内容保持不变。")).toBeVisible();
     await page.reload();
-    await expect(page.locator(".principle-change-set")).toHaveCount(0);
+    await expect(page.locator('.collection-changes__review button').filter({ hasText: "采纳" })).toHaveCount(0);
     const after = await readCases(page, seeded.id);
     expect(after.find((item) => item.id === target.id)?.revision_number).toBe(target.revision_number);
     expect(after.find((item) => item.id === other.id)?.revision_number).toBe(other.revision_number);
@@ -112,7 +105,7 @@ test("未勾选目标时按用例编号映射，审阅拒绝后资产不变", as
   }
 });
 
-test("不勾选用例时修改当前用例，确认后只生成目标用例的新版本且脑图可见", async ({ page }) => {
+test("未勾选时先澄清当前用例编号，确认后只生成目标用例的新版本且脑图可见", async ({ page }) => {
   test.setTimeout(240_000);
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -124,19 +117,28 @@ test("不勾选用例时修改当前用例，确认后只生成目标用例的�
     const updatedTitle = `${target.title}-会话唯一`;
     await page.goto(`/workbench/collections/${seeded.id}`);
     await expect(page.locator(".principle-workbench")).toBeVisible();
-    await expect(page.getByLabel("用自然语言修改选中目标")).toBeEnabled();
+    await expect(page.getByRole("textbox", { name: "对话消息" })).toBeEnabled();
     await expect(page.getByLabel("AI 修改目标")).toHaveCount(0);
 
-    await page.getByLabel("用自然语言修改选中目标").fill(
+    await page.getByRole("textbox", { name: "对话消息" }).fill(
       `请把当前用例的标题改为「${updatedTitle}」，并在预期结果中补充“只创建一个会话”。`,
     );
     await page.getByRole("button", { name: "发送" }).click();
-    const review = page.locator(".principle-change-set");
+    await expect(page.getByLabel("CasePilot 对话", { exact: true }).getByText("请指定要修改的模块、用例编号或选中用例。")).toBeVisible();
+    await expect(page.getByRole("button", { name: "确认修改并生成建议" })).toHaveCount(0);
+    expect((await readCases(page, seeded.id)).map(c => c.revision_number)).toEqual(
+      seeded.cases.map(c => c.revision_number),
+    );
+    const input = page.locator(".principle-composer textarea");
+    await input.fill(`只修改用例 ${target.case_key}，标题改为「${updatedTitle}」。`);
+    await input.press("Enter");
+    await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
+    const review = page.locator(".collection-changes__review");
     await expect(review).toBeVisible({ timeout: 180_000 });
     await expect(review).toContainText(target.title);
     await expect(review).not.toContainText(other.title);
-    await review.getByRole("button", { name: "确认应用" }).click();
-    await expect(page.getByText("变更已应用并记录审计")).toBeVisible({ timeout: 30_000 });
+    await review.getByRole("button", { name: /一键采纳全部待审阅用例/ }).click();
+    await expect(page.getByLabel("CasePilot 对话", { exact: true }).getByText("此变更已应用。")).toBeVisible({ timeout: 30_000 });
     const after = await readCases(page, seeded.id);
     expect(after.find((item) => item.id === target.id)?.title).toBe(updatedTitle);
     expect(after.find((item) => item.id === target.id)?.revision_number).toBeGreaterThan(target.revision_number);
@@ -158,11 +160,11 @@ test("多个用例但没有可解析目标时要求选择，不修改正式资�
     seeded = await seedCollection(page);
     await page.goto(`/workbench/collections/${seeded.id}`);
     await expect(page.locator(".principle-workbench")).toBeVisible();
-    await expect(page.getByLabel("用自然语言修改选中目标")).toBeEnabled();
-    await page.getByLabel("用自然语言修改选中目标").fill("请把预期结果写得更明确。");
+    await expect(page.getByRole("textbox", { name: "对话消息" })).toBeEnabled();
+    await page.getByRole("textbox", { name: "对话消息" }).fill("请把预期结果写得更明确。");
     await page.getByRole("button", { name: "发送" }).click();
-    await expect(page.getByText("请先选择要修改的当前用例或当前模块。")).toBeVisible();
-    await expect(page.locator(".principle-change-set")).toHaveCount(0);
+    await expect(page.getByLabel("CasePilot 对话", { exact: true }).getByText("请指定要修改的模块、用例编号或选中用例。")).toBeVisible();
+    await expect(page.locator(".collection-changes__review")).toHaveCount(0);
     const after = await readCases(page, seeded.id);
     expect(after.map((item) => item.revision_number)).toEqual(seeded.cases.map((item) => item.revision_number));
   } finally {

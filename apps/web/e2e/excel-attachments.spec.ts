@@ -123,7 +123,7 @@ test("Excel requirements generate traceable test-case candidates through the UI"
     return saved.test_briefs.at(-1)?.content.planning?.test_points?.length ?? 0;
   }, { timeout: 150_000, intervals: [1000, 3000] }).toBeGreaterThan(0);
   await page.screenshot({ path: path.join(output, "generation-plan.png"), fullPage: true });
-  await page.getByRole("button", { name: "确认规划并生成用例", exact: true }).click();
+  await page.getByRole("button", { name: "确认选择并生成候选", exact: true }).click();
   await expect.poll(async () => {
     saved = await (await page.request.get(conversationUrl)).json() as ConversationDto;
     return saved.candidates.length;

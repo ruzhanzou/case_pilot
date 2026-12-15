@@ -504,3 +504,37 @@ def test_mixed_imported_case_keys_reject_unknown_references(missing):
         "将用例 QA-VALID-1 的标题改为「QA-NOT-EXIST-999」",
         cases,
     )["ids"] == [cases[0]["id"]]
+
+
+@pytest.mark.parametrize(
+    "suffix", ["仅此字段，其余保持原样，先给我审阅。", "其他字段保持不变。", "其余保持原样。"]
+)
+def test_field_preservation_uses_only_bound_edit_selection(suffix):
+    text = "把选中用例优先级改为P1。" + suffix
+    assert resolve_scope(text, CASES[:1], selected_for_edit=True) is None
+    assert resolve_scope(text, CASES[:1])["error"]
+
+
+@pytest.mark.parametrize("text", [
+    "把选中用例优先级改为P1。其他字段保持不变。不要修改 TC-1。",
+    "把选中用例优先级改为P1。保持 TC-1 不变。",
+    "把选中用例优先级改为P1。其余支付模块保持原样。",
+    "修改 TC-999 的标题。其他字段保持不变。",
+    "修改 TC-1 的优先级。不要修改 TC-1。",
+    "其余保持原样。",
+])
+def test_field_preservation_does_not_erase_scope_guards(text):
+    assert resolve_scope(text, CASES[:1], selected_for_edit=True)["error"]
+
+
+@pytest.mark.parametrize("suffix", ["不要修改。", "请勿删除", "无需改写！"])
+def test_selected_read_only_query_keeps_implicit_selection(suffix):
+    text = "只查询选中用例的标题，" + suffix
+    assert resolve_scope(text, CASES, selected_for_query=True) is None
+    assert resolve_scope(text, CASES)["error"]
+    assert resolve_scope(text, CASES, selected_for_edit=True)["error"]
+
+
+@pytest.mark.parametrize("suffix", ["不要修改 TC-1", "不要删除支付模块", "其余用例保持不变"])
+def test_selected_query_does_not_ignore_qualified_exclusions(suffix):
+    assert resolve_scope("查询选中用例，" + suffix, CASES, selected_for_query=True)["error"]

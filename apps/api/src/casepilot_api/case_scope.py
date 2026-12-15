@@ -88,8 +88,40 @@ def common_module_path(modules: list[str]) -> str:
     return "/".join(common)
 
 
-def resolve_scope(instruction: str, cases: list[dict]) -> dict | None:
+# Only a whole, field-level preservation clause can be ignored for scope.
+# A named case, module, or exclusion in the clause must still reach the guards.
+_FIELD_PRESERVATION = re.compile(
+    r"(?:^|(?<=[，,。；;\n]))\s*(?:其他|其它|其余)(?:的)?(?:字段|属性)"
+    r"(?:保持原样|保持不变|不变|不动)\s*(?=$|[，,。；;！!\n])"
+)
+_REST_UNCHANGED = re.compile(
+    r"(?:^|(?<=[，,。；;\n]))\s*(?:其他|其它|其余)保持(?:原样|不变)\s*(?=$|[，,。；;！!\n])"
+)
+
+
+def resolve_scope(
+    instruction: str,
+    cases: list[dict],
+    *,
+    selected_for_edit: bool = False,
+    selected_for_query: bool = False,
+) -> dict | None:
     """Negative guard clauses must never become additional mutation targets."""
+    if selected_for_query:
+        # A standalone read-only instruction does not exclude the selected cases.
+        # Keep named exclusions and any qualified clauses for the normal checks.
+        instruction = re.sub(
+            r"(?:^|(?<=[，,。；;\n]))\s*(?:请)?(?:不要|无需|禁止|勿|不)"
+            r"(?:修改|改写|调整|删除)\s*(?=$|[，,。；;！!\n])",
+            "",
+            instruction,
+        )
+    if selected_for_edit and cases and re.search(
+        r"改为|改成|修改|调整|设为|设置|改写|更新|替换", instruction
+    ):
+        instruction = _FIELD_PRESERVATION.sub("", instruction)
+        if len(cases) == 1 or re.search(r"(?:仅|只)(?:此|这一)字段", instruction):
+            instruction = _REST_UNCHANGED.sub("", instruction)
     instruction = scope_reference_text(instruction)
     guards = re.findall(
         r"(?:不要|无需|禁止|勿|不)(?:修改|改写|调整|删除|影响)[^，,。；;\n]*",

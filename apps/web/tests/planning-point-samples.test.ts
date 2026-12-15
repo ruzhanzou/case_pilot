@@ -23,6 +23,10 @@ test("legacy missing or empty samples render nothing without altering point cont
   assert.equal(render(point()), ""); assert.equal(render(point([])), "");
   assert.equal(renderToStaticMarkup(createElement(PlanningBoundarySamples, {})), "");
 });
+test("asset confirmation can render before the worker creates any test points", () => {
+  const html = renderToStaticMarkup(createElement(PlanningBoundarySamples, { planning: {} }));
+  assert.equal(html, "");
+});
 test("before/at/after display persisted decimal coordinates, unit, state, assertions and canonical evidence", () => {
   const value = point([sample("before", 59.999), sample("at", 60), sample("after", 60.001)]);
   const before = JSON.stringify(value);

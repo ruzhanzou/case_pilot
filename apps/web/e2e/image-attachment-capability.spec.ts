@@ -12,10 +12,17 @@ test("image attachment remains reviewable and cannot be sent to a text-only mode
   } });
   expect(registered.ok()).toBeTruthy();
 
+  const modelResponse = page.waitForResponse(response =>
+    response.request().method() === "GET" && new URL(response.url()).pathname.endsWith("/generation-models"));
   await page.goto("/workbench");
   const composer = page.locator(".new-conversation__composer");
   await expect(composer).toBeVisible();
-  await composer.getByLabel("生成模型").selectOption("ark-code-latest");
+  const { models } = await (await modelResponse).json() as {
+    models: { id: string; supports_images: boolean }[];
+  };
+  const textModel = models.find(model => model.supports_images === false);
+  if (!textModel) throw new Error("Image rejection requires a text-only model");
+  await composer.getByLabel("生成模型").selectOption(textModel.id);
   const uploaded = page.waitForResponse(response =>
     response.request().method() === "POST" && response.url().endsWith("/attachments"));
   await composer.locator('input[type="file"]').setInputFiles({

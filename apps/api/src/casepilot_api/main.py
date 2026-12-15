@@ -43,13 +43,6 @@ app = FastAPI(
     description="CasePilot 本地用例管理、AI 测试设计与 QA 执行 API。",
     lifespan=lifespan,
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(settings.allowed_web_origins),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.include_router(auth_router)
 app.include_router(case_management_router)
 app.include_router(generation_router)
@@ -96,6 +89,16 @@ async def safe_request_failure(request, call_next):
         failure_context.reset(token)
     response.headers["X-Request-ID"] = correlation["request_id"]
     return response
+
+
+# Include CORS headers on sanitized errors returned by safe_request_failure.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.allowed_web_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/health/live")

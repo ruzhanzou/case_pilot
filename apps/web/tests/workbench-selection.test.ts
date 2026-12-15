@@ -45,3 +45,42 @@ test("malformed legacy entries never turn missing case IDs into collection-wide 
     {kind:"module"}, {kind:"condition", condition:42}, {kind:"previous_result"}, {kind:"all"}];
   assert.deepEqual(legacySelectionTargets({selected_targets:values}, "Selected"), []);
 });
+
+test("reloading the authoritative selection unblocks new waits after a failed save", async () => {
+  const writes: string[] = [];
+  const queue = createSelectionQueue(async (_version, label: string) => {
+    writes.push(label);
+    throw new Error("503");
+  }, () => 0);
+  queue.rebase(1);
+  const edit = queue.submit("failed edit");
+  const blocked = queue.wait();
+  await Promise.all([assert.rejects(edit, /503/), assert.rejects(blocked, /503/)]);
+  await assert.rejects(queue.wait(), /503/);
+  queue.rebase(1);
+  await queue.wait();
+  assert.equal(queue.version, 1);
+  assert.deepEqual(writes, ["failed edit"]);
+});
+
+test("rebase drains outstanding writes without inheriting their rejection or replaying the queue", async () => {
+  const calls: [number, string][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const queue = createSelectionQueue(async (version, input: string) => {
+    calls.push([version, input]);
+    await gate;
+    return version + 1;
+  }, result => result);
+  const previous = queue.submit("before refresh");
+  const queued = queue.submit("queued before refresh");
+  await new Promise(resolve => setImmediate(resolve));
+  queue.rebase(7);
+  const ready = queue.wait();
+  assert.equal(queue.pending, true);
+  release();
+  await Promise.all([assert.rejects(previous, /Selection changed/), assert.rejects(queued, /Selection changed/), ready]);
+  assert.equal(queue.version, 7);
+  await queue.submit("new selection");
+  assert.deepEqual(calls, [[0, "before refresh"], [7, "new selection"]]);
+});

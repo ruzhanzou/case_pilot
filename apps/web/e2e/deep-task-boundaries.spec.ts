@@ -4,7 +4,7 @@ const evidence = '../../artifacts/deep-acceptance-2026-10-07/controlled';
 test.use({ viewport: { width: 1600, height: 1000 }, video: 'on', trace: 'on' });
 test.beforeAll(() => mkdirSync(evidence, { recursive: true }));
 
-async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | 'incomplete' | 'history' | 'applied_no_changes') {
+async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | 'incomplete' | 'history' | 'pending_edit' | 'applied_no_changes', agentEnabled?: boolean) {
   const calls: string[] = [];
   const collection = { id: 'alpha', space_id: 'space', name: '任务边界验收 · 受控场景', lifecycle_status: 'maintenance', case_count: 1, mind_map_notes: [] };
   const snapshot = { title: '登录成功', module: '账号登录', priority: 'P1', case_type: '功能', tags: [], preconditions: [], steps: [{action: '提交凭据', expected: '进入首页'}] };
@@ -13,14 +13,14 @@ async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | '
   let view = 'plan'; let created = false;
   const hasNoChanges = kind === 'no_changes' || kind === 'incomplete' || kind === 'applied_no_changes';
   const operation = () => ({ id: 'operation', source_message_id: 'request', sequence: 0, intent, status, confidence: 1, target: {}, payload: {}, result: hasNoChanges ? { no_changes: true } : {}, related_job_id: null, related_change_set_id: hasNoChanges ? 'change' : null, created_at: '2026-10-07T01:00:00Z' });
-  const workspace = () => ({ id: 'workspace', space_id: 'space', collection_id: 'alpha', context: { phase: 'maintenance', active_view: view }, candidates: [], test_briefs: [], workflow_runs: [],
+  const workspace = () => ({ id: 'workspace', space_id: 'space', collection_id: 'alpha', context: { phase: 'maintenance', active_view: view, active_mutation_task_id: kind === 'pending_edit' ? 'operation' : null }, candidates: [], test_briefs: [], workflow_runs: [],
     messages: [{ id: 'request', role: 'user', content: '请处理这组用例', intent, status: 'completed', metadata: {}, citations: [], target_case_ids: [] }, { id: 'answer', role: 'assistant', content: status === 'failed' ? '任务处理失败，请重试' : status === 'awaiting_intent' ? '请确认你要执行的操作' : kind === 'no_changes' ? '无需修改，原用例已经满足要求' : kind === 'incomplete' ? '本轮修改未完成' : '回答已完成', intent, status, metadata: { operation_id: 'operation', ...(hasNoChanges ? { change_set_id: 'change' } : {}) }, citations: [], target_case_ids: [] }, ...(created ? [{ id: 'new-answer', role: 'assistant', content: '找到一条用例', intent: 'CASE_QUERY', status: 'completed', metadata: { operation_id: 'new-operation' }, citations: [], target_case_ids: [] }] : [])],
-    operation_history: [operation(), ...(created ? [{ ...operation(), id: 'new-operation', intent: 'CASE_QUERY', created_at: '2026-10-07T02:00:00Z' }] : [])], operation_plan: { operations: [operation()] },
+    operation_history: [operation(), ...(created ? [{ ...operation(), id: 'new-operation', intent: 'CASE_QUERY', result: { query_cases: [{ ...snapshot, id: 'case', case_key: 'TC-1' }] }, created_at: '2026-10-07T02:00:00Z' }] : [])], operation_plan: { operations: [operation()] },
   });
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname; let data: unknown = [];
     if (path.endsWith('/auth/me')) data = { id: 'user', display_name: '验收员', spaces: [{ id: 'space', name: '验收空间', role: 'owner' }] };
-    else if (path.endsWith('/generation-models')) data = { models: [{ id: 'auto', label: '受控响应' }], default_model_id: 'auto' };
+    else if (path.endsWith('/generation-models')) data = { workbench_agent_enabled: agentEnabled, models: [{ id: 'auto', label: '受控响应' }], default_model_id: 'auto' };
     else if (path.endsWith('/spaces/space/collections')) data = [collection];
     else if (path.endsWith('/collections/alpha')) data = collection;
     else if (path.endsWith('/collections/alpha/test-cases')) data = [{ ...snapshot, id: 'case', case_key: 'TC-1', current_revision_id: 'rev', revision_number: 1 }];
@@ -83,9 +83,30 @@ test('new task replaces selected historical detail and opens workspace', async (
   await expect(page.getByRole('button', { name: 'Case workspace', exact: true })).toHaveClass(/is-active/);
   await expect(page.locator('.case-task-detail > header')).toContainText('Query results');
   await expect(page.locator('.case-task-history > button')).toHaveCount(2);
+  const result = page.getByRole('region', { name: 'Query results' });
+  await expect(result).toContainText('登录成功');
+  await expect(page.locator('#case-message-new-answer')).toContainText('Found 1 cases');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Case workspace', exact: true })).toHaveClass(/is-active/);
+  await expect(result).toContainText('TC-1');
   await page.screenshot({ path: `${evidence}/05-auto-focus.png`, fullPage: true });
 });
 
+
+test('query results keep a direct link to the open edit without accepting it', async ({ page }) => {
+  const { calls } = await setup(page, 'pending_edit');
+  const header = page.locator('.case-task-detail > header');
+  await expect(header).toContainText('Awaiting confirmation');
+  const input = page.locator('.principle-composer textarea');
+  await input.fill('只查询账号登录用例');
+  await input.press('Enter');
+  await expect(page.getByRole('region', { name: 'Query results' })).toContainText('TC-1');
+  const notice = page.getByTestId('active-mutation-task-notice');
+  await notice.getByRole('button', { name: 'Go to workstation review' }).click();
+  await expect(header).toContainText('Awaiting confirmation');
+  await expect(notice).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
 
 test('accepted no-change result states completion without claiming an unapplied proposal', async ({ page }) => {
   await setup(page, 'applied_no_changes');
@@ -95,3 +116,47 @@ test('accepted no-change result states completion without claiming an unapplied 
   await expect(detail.getByRole('button', { name: 'Accept current result' })).toHaveCount(0);
   await expect(page.locator('.principle-composer textarea')).toBeEnabled();
 });
+
+
+for (const enabled of [false, true]) {
+  test(`in-flight query uses ${enabled ? 'live agent events' : 'ordinary request feedback'}`, async ({ page }) => {
+    await setup(page, 'history', enabled);
+    let streams = 0;
+    await page.route('**/agent-runs/*/events?**', route => {
+      streams++;
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: 'event: workbench.activity\ndata: {"sequence":1,"type":"model_started"}\n\n',
+      });
+    });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/conversations/*/messages', async route => {
+      await hold;
+      await route.fallback();
+    });
+    const sent = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/messages'));
+    const input = page.locator('.principle-composer textarea');
+    await input.fill('查询账号登录用例');
+    await input.press('Enter');
+    const thinking = page.getByTestId('scope-thinking');
+    const live = page.getByRole('region', { name: 'Live agent progress' });
+    try {
+      await sent;
+      if (enabled) {
+        await expect(live).toContainText('Model working');
+        await expect(live.getByRole('button', { name: 'Stop agent run' })).toBeEnabled();
+        await expect(thinking).toHaveCount(0);
+      } else {
+        await expect(thinking).toContainText('Understanding your request');
+        await expect(live).toHaveCount(0);
+        expect(streams).toBe(0);
+      }
+    } finally {
+      release();
+    }
+    await expect(page.getByRole('region', { name: 'Query results' })).toContainText('TC-1');
+    await expect(thinking).toHaveCount(0);
+    await expect(live).toHaveCount(0);
+  });
+}

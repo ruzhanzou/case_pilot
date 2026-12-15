@@ -39,6 +39,8 @@ test("module hierarchy, text persistence, and module-aware case creation", async
   const map = page.locator(".case-mind-map");
   const node = (path: string) => map.locator(`.react-flow__node[data-id="module-${encodeURIComponent(path)}"]`);
   const caseNode = map.locator('.react-flow__node[data-id="case-case0"]');
+  await expect(map.locator(".case-map-node--case.is-collapsed")).toHaveCount(3);
+  await map.getByRole("button", { name: /Expand all case details|展开全部用例详情/ }).click();
   await expect(map.locator(".case-map-node--detail")).toHaveCount(9);
   await map.getByRole("button", { name: /Collapse all test cases|折叠所有用例/ }).click();
   await expect(map.locator(".case-map-node--detail")).toHaveCount(0);

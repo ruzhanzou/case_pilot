@@ -14,7 +14,14 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
   return {
     get version() { return version; },
     get pending() { return pending > 0; },
-    rebase(next: number) { version = next; epoch++; failure = null; },
+    rebase(next: number) {
+      version = next;
+      epoch++;
+      // A new snapshot invalidates old edits. Let them drain in order, but
+      // don't carry their rejection into waits for the refreshed selection.
+      tail = pending ? tail.catch(() => undefined) : Promise.resolve();
+      failure = null;
+    },
     async wait() { await tail; if (failure) throw failure; },
     submit(input: T): Promise<R> {
       const ticket = epoch;

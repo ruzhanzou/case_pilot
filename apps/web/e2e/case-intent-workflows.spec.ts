@@ -48,7 +48,7 @@ test("coverage finding starts a linked generation, streams completion, and retai
   const composer = page.getByRole("textbox", { name: "Conversation message", exact: true });
   await expect(composer).toBeEnabled();
   await expect(composer).toHaveAttribute("placeholder", /Describe an adjustment/);
-  await expect(page.getByRole("button", { name: "End task", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop running task", exact: true })).toBeVisible();
   expect(submitted?.source_operation_id).toBe("review");
   expect(submitted?.intent_override).toBe("CASE_GENERATE");
   await expect.poll(() => Boolean(finishJob)).toBe(true);

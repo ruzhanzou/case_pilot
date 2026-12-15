@@ -64,6 +64,8 @@ test("filters and reviews the selected cases, then creates a pinned playlist wit
   await expect(panel.getByRole("status")).toHaveText(/已创建，未启动执行|Created. Execution has not started/);
   const lists = await get(`/spaces/${space}/playlists`);
   expect(lists).toHaveLength(1);
+  await expect(panel.getByRole("status").getByRole("link")).toHaveAttribute("href", `/playlists/${lists[0].id}`);
+  await expect(panel.getByRole("button", { name: /确认创建|Confirm creation/ })).toHaveCount(0);
   expect(lists[0].cases.map((row: { test_case: { id: string; current_revision_id: string } }) =>
     [row.test_case.id, row.test_case.current_revision_id])).toEqual([[b.id,b.current_revision_id],[a.id,a.current_revision_id]]);
   expect(lists[0].cases.some((row: { test_case: { id: string } }) => row.test_case.id === c.id)).toBe(false);

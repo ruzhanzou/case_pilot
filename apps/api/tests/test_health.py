@@ -95,6 +95,7 @@ def test_generation_models_expose_the_configured_catalog(monkeypatch) -> None:
 
     result = list_generation_models(None, None)
 
+    assert result["workbench_agent_enabled"] is generation.settings.workbench_agent_enabled
     assert result["default_model_id"] == "glm-5.2"
     assert [model["id"] for model in result["models"]] == [
         "ark-code-latest",
@@ -105,3 +106,12 @@ def test_generation_models_expose_the_configured_catalog(monkeypatch) -> None:
         model["provider"] == "火山方舟 Coding Plan"
         for model in result["models"]
     )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_model_catalog_advertises_agent_progress_independently_of_model(monkeypatch, enabled):
+    monkeypatch.setattr(generation.settings, "ai_mode", "mock")
+    monkeypatch.setattr(generation.settings, "workbench_agent_runtime", "agents_sdk")
+    monkeypatch.setattr(generation.settings, "workbench_agent_enabled", enabled)
+    catalog = list_generation_models(None, None)
+    assert catalog["workbench_agent_enabled"] is enabled

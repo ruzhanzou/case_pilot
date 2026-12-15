@@ -28,6 +28,11 @@ for (const strategy of ["fresh", "change"]) for (const width of [1280, 1024, 768
     await route.fulfill({ json: data });
   });
   await page.goto('/workbench/collections/alpha');
+  if (width === 768) {
+    const results = page.getByRole('button', { name: '结果与审阅', exact: true });
+    await results.click();
+    await expect(results).toHaveAttribute('aria-pressed', 'true');
+  }
   const map = page.getByRole('region', { name: '测试规划脑图' });
   await expect(map).toBeVisible();
   const guidance = page.locator('.principle-brief-strategy');

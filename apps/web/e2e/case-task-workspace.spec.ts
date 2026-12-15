@@ -12,7 +12,7 @@ test("conversation owns progress and summaries while workstation owns results", 
   });
   const workspace = () => ({
     id: "workspace", space_id: "space", collection_id: "alpha", status: "active", title: "Account tasks",
-    context: { phase: "maintenance", active_job_id: running ? "job" : "" }, test_briefs: [], candidates: [], operation_plan: null,
+    context: { phase: "maintenance", active_view: "plan", active_job_id: running ? "job" : "" }, test_briefs: [], candidates: [], operation_plan: null,
     messages: [
       message("request-1", "user", "Find account login cases", "CASE_QUERY"),
       message("result-1", "assistant", "Found 4 account login cases.", "CASE_QUERY"),
@@ -43,9 +43,11 @@ test("conversation owns progress and summaries while workstation owns results", 
   const composer = page.getByRole("textbox", { name: "Conversation message", exact: true });
   await expect(composer).toBeEnabled();
   await expect(composer).toHaveAttribute("placeholder", "Describe an adjustment, then pause to continue…");
-  await expect(page.getByRole("button", { name: "End task" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop running task" })).toBeVisible();
   await expect(page.locator(".case-conversation-running")).toBeVisible();
-  await expect(page.locator(".conversation-task-flow")).toBeVisible();
+  const flows = page.getByRole("region", { name: "Task plan and progress" });
+  await expect(flows).toHaveCount(3);
+  await expect(flows.filter({ hasText: "Analyze coverage" })).toBeVisible();
   await expect(page.locator(".conversation-task-flow li")).toHaveCount(3);
   await expect(page.locator(".case-task-workspace .task-workflow")).toHaveCount(0);
   await expect.poll(() => page.locator("details.case-task-context").evaluateAll(nodes =>
@@ -70,7 +72,9 @@ test("conversation owns progress and summaries while workstation owns results", 
   await page.locator(".case-task-history > button").filter({ hasText: "Query test cases" }).click();
   await expect(page.locator(".case-task-workspace")).not.toContainText("Passwords require at least 8 characters.");
   await page.getByRole("button", { name: "View request in conversation" }).click();
-  await expect(page.locator("#case-message-request-1")).toBeInViewport();
+  const request = page.locator("#case-message-request-1");
+  await expect(request).toBeFocused();
+  await expect(request).toBeInViewport();
   await composer.fill("Generate cases for the current collection: ");
   await expect(composer).toHaveValue("Generate cases for the current collection: ");
   await expect(composer).toBeFocused();

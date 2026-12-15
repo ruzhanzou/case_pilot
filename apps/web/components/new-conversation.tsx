@@ -144,11 +144,14 @@ export function NewConversation({
   onConfirmOperation,
 }: NewConversationProps) {
   const { t, pick, locale } = useI18n();
-  const agentRun = useWorkbenchAgentRun(conversation?.id, onAgentRefresh);
   const knowledgeScope = `${spaceId ?? ""}:${conversation?.id ?? ""}`;
   const [enabledKnowledgeScope, setEnabledKnowledgeScope] = useState<string>();
-  const [knowledgeCapability, setKnowledgeCapability] = useState<{ spaceId?: string; available: boolean }>();
-  const knowledgeAvailable = knowledgeCapability?.spaceId === spaceId ? knowledgeCapability?.available : undefined;
+  const [capabilities, setCapabilities] = useState<{
+    spaceId: typeof spaceId; knowledge: boolean; agent?: boolean;
+  }>();
+  const currentCapabilities = capabilities?.spaceId === spaceId ? capabilities : undefined;
+  const knowledgeAvailable = currentCapabilities?.knowledge;
+  const agentRun = useWorkbenchAgentRun(conversation?.id, onAgentRefresh, currentCapabilities?.agent);
   const useSpaceKnowledge = knowledgeAvailable === true && enabledKnowledgeScope === knowledgeScope;
   const [prompt, setPrompt] = useState("");
   const [generationStrategy, setGenerationStrategy] = useState<GenerationStrategy>("generate");
@@ -199,7 +202,9 @@ export function NewConversation({
     void listGenerationModels(spaceId)
       .then((result) => {
         if (!current) return;
-        setKnowledgeCapability({ spaceId, available: result.knowledge_search_available ?? true });
+        setCapabilities({
+          spaceId, knowledge: result.knowledge_search_available ?? true, agent: result.workbench_agent_enabled,
+        });
         setModels(
           result.models.map((model) => ({
             id: model.id,
@@ -211,7 +216,7 @@ export function NewConversation({
         setModelId(result.models.find(item => item.id === conversation?.context.model_id)?.id ?? result.default_model_id);
       })
       .catch(() => {
-        if (current) setKnowledgeCapability({ spaceId, available: false });
+        if (current) setCapabilities({ spaceId, knowledge: false });
       });
     return () => { current = false; };
   }, [spaceId, conversation?.context.model_id]);

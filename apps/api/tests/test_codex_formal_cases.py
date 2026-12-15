@@ -15,9 +15,18 @@ from casepilot_api.main import app
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["CASE_MODIFY", "CASE_DELETE"])
+@pytest.mark.parametrize(("operation", "message"), [
+    pytest.param("CASE_MODIFY", "把选中用例优先级改为P1。", id="CASE_MODIFY"),
+    pytest.param(
+        "CASE_MODIFY", "把选中用例优先级改为P1。仅此字段，其余保持原样，先给我审阅。",
+        id="CASE_MODIFY-preserve-fields",
+    ),
+    pytest.param(
+        "CASE_DELETE", "请把选中的正式用例准备软删除，先审阅，不要直接执行。", id="CASE_DELETE",
+    ),
+])
 @pytest.mark.parametrize("real", [False, True], ids=["protocol", "real-codex"])
-async def test_exact_formal_proposal_requires_human_review(monkeypatch, operation, real):
+async def test_exact_formal_proposal_requires_human_review(monkeypatch, operation, message, real):
     from casepilot_agent import tasks
 
     if real and os.environ.get("CASEPILOT_RUN_REAL_CODEX") != "1":
@@ -29,10 +38,6 @@ async def test_exact_formal_proposal_requires_human_review(monkeypatch, operatio
     monkeypatch.setattr(tasks.settings, "provider", "mock")
     observed = {}
     tool = "prepare_rewrite" if operation == "CASE_MODIFY" else "prepare_delete"
-    message = (
-        "把选中用例优先级改为P1。"
-        if operation == "CASE_MODIFY" else "请把选中的正式用例准备软删除，先审阅，不要直接执行。"
-    )
 
     class Probe:
         def __init__(self, *args, **kwargs):
@@ -125,6 +130,8 @@ async def test_exact_formal_proposal_requires_human_review(monkeypatch, operatio
         assert preview["status"] == "ready"
         item, = preview["items"]
         assert item["ref"] == selected["id"]
+        if operation == "CASE_MODIFY":
+            assert item["field_diff"] == [{"field": "priority", "before": "P2", "after": "P1"}]
         for case in [selected, other]:
             current = await requests("GET", f"/test-cases/{case['id']}")
             assert current["current_revision_id"] == case["current_revision_id"]

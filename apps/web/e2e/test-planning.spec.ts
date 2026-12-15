@@ -34,6 +34,7 @@ test("preview planning before cases, edit a point, generate only the selected br
   await map.getByLabel("规划展开层级").selectOption("20");
   await map.getByRole("button", { name: "切换全屏" }).click();
   await map.getByRole("button", { name: point.title, exact: true }).click();
+  await map.getByText("编辑测试点", { exact: true }).click();
   await page.getByLabel("测试点名称", { exact: true }).fill("登录凭据校验规则");
   await page.getByLabel("业务场景名称", { exact: true }).fill("用户提交凭据");
   await page.getByRole("button", { name: "保存规划新版本" }).click();
@@ -60,7 +61,15 @@ test("preview planning before cases, edit a point, generate only the selected br
   }, { timeout: 90000 }).toBe(1);
   const after = await (await page.request.get(conversationUrl)).json();
   expect(after.candidates[0].snapshot.test_point_ids).toEqual([point.id]);
-  expect(after.candidates[0].snapshot.module).toContain("用户提交凭据/登录凭据校验规则");
+  const plan = after.test_briefs.at(-1).content.planning;
+  const edited = plan.test_points.find((item: { id: string }) => item.id === point.id);
+  expect(edited).toMatchObject({
+    title: "登录凭据校验规则", scenario: "用户提交凭据", primary_feature_id: point.primary_feature_id,
+  });
+  // Scenario and test-point names stay on the versioned plan. The primary
+  // feature owns the generated case's module path.
+  const feature = plan.feature_points.find((item: { id: string }) => item.id === edited.primary_feature_id);
+  expect(after.candidates[0].snapshot.module).toBe(`${feature.module}/${feature.name}`);
   await page.screenshot({ path: "test-results/planning-generated.png", fullPage: true });
   const firstCandidateId = after.candidates[0].id;
   const nextPoint = changed.test_briefs.at(-1).content.planning.test_points[1];

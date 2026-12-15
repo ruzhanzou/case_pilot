@@ -60,6 +60,7 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
     await page.getByRole("button", { name: "用例脑图" }).click();
     const map = page.getByLabel(`${collectionName} 用例脑图`);
     await expect(map).toBeVisible();
+    await map.getByRole("button", { name: "展开全部用例详情" }).click();
     const caseNode = map.locator(`.react-flow__node[data-id="case-${caseId}"]`);
     const setupNode = map.locator(`.react-flow__node[data-id="case-${caseId}-setup"]`);
     const procedureNode = map.locator(`.react-flow__node[data-id="case-${caseId}-procedure"]`);
@@ -127,7 +128,7 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
   }
 });
 
-test("大量导入用例默认展示完整结构，并可按单条用例收起", async ({ page }) => {
+test("大量导入用例默认收起，展开后展示完整结构，并可按单条用例收起", async ({ page }) => {
   test.setTimeout(120_000);
   const token = Date.now();
   await login(page);
@@ -165,6 +166,9 @@ test("大量导入用例默认展示完整结构，并可按单条用例收起",
     const map = page.getByLabel(`${name} 用例脑图`);
     await expect(map).toBeVisible();
     await expect(map.locator(".case-map-node--case")).toHaveCount(31);
+    await expect(map.locator(".case-map-node--case.is-collapsed")).toHaveCount(31);
+    await expect(map.locator(".case-map-node--detail")).toHaveCount(0);
+    await map.getByRole("button", { name: "展开全部用例详情" }).click();
     await expect(map.locator(".case-map-node--detail")).toHaveCount(93);
     await expect(map.getByText("test_procedure").first()).toBeVisible();
     await expect(map.getByText("test_validation").first()).toBeVisible();

@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const apiUrl = process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000";
 
 async function login(page: Page) {
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/");
   await page.getByLabel("邮箱").fill("demo@casepilot.local");
   await page.getByLabel("密码").fill("CasePilot123!");
@@ -84,6 +85,10 @@ test("persona and knowledge answers stay in chat and render true stream deltas",
     "自动识别意图",
     { timeout: 120_000 },
   );
+  // The assistant heading is visible before the first content delta.
+  await expect.poll(() => page.evaluate(() =>
+    new Set((window as typeof window & { __casepilotStreamLengths?: number[] }).__casepilotStreamLengths).size,
+  )).toBeGreaterThanOrEqual(3);
   const lengths = await streamLengths(page);
   expect(new Set(lengths).size).toBeGreaterThanOrEqual(3);
   await expect(page.locator(".principle-workbench")).toHaveCount(0);
@@ -106,6 +111,8 @@ test("persona and knowledge answers stay in chat and render true stream deltas",
 test("collection confirmation locks one workspace and cross-collection work starts in a new chat", async ({
   page,
 }) => {
+  // The collection lock description is shown in the wide header.
+  await page.setViewportSize({ width: 1600, height: 1000 });
   await login(page);
   const token = Date.now();
   const collectionA = await createCollection(page, `登录回归用例-${token}`);

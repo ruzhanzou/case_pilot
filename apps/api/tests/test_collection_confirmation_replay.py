@@ -120,3 +120,89 @@ async def test_collection_confirmation_replay_preserves_original_task(
             denied = await peer.post(url, json=choice)
             assert denied.status_code in {403, 404}
         assert counts() == before
+
+
+@pytest.mark.asyncio
+async def test_confirmation_reuses_strategy_but_rechecks_collection_and_rolls_back_timeout(
+    monkeypatch,
+):
+    import httpx
+    from openai import APITimeoutError
+
+    from casepilot_api.generation_strategy import GenerationChoice
+
+    dispatched = []
+    calls = []
+    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: dispatched.append(a[1]))
+    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+
+    def route(content, settings, **kwargs):
+        if kwargs.get("collection_catalog"):
+            calls.append("bound" if kwargs.get("current_collection_id") else "catalog")
+            if calls[-1] == "bound" and calls.count("bound") == 1:
+                raise APITimeoutError(request=httpx.Request("POST", "https://private.invalid"))
+        else:
+            calls.append("strategy")
+        return GenerationChoice(strategy="generate", test_object="借阅系统")
+
+    monkeypatch.setattr(conversations, "interpret_generation_choice", route)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        account = await client.post("/api/v1/auth/register", json={
+            "email": f"route-{uuid4().hex}@casepilot.test",
+            "display_name": "Route test", "password": "CasePilot123!",
+        })
+        space = account.json()["spaces"][0]["id"]
+        cid = (await client.post("/api/v1/conversations", json={"space_id": space})).json()["id"]
+        response = await client.post(f"/api/v1/conversations/{cid}/messages", json={
+            "content": "为借阅系统全新生成2条用例", "intent_override": "CASE_GENERATE",
+        })
+        assert response.status_code == 202, response.text
+        assert "pending_generation_choice" not in response.text
+        op_id = response.json()["operation_plan"]["current_operation_id"]
+        url = f"/api/v1/conversation-operations/{op_id}/confirm-collection"
+        choice = {"create_collection_name": "借阅"}
+        origin = conversations.settings.allowed_web_origins[0]
+        timeout = await client.post(url, json=choice, headers={"Origin": origin})
+        assert timeout.status_code == 503, timeout.text
+        assert timeout.headers["access-control-allow-origin"] == origin
+        assert "模型响应超时" in timeout.json()["detail"] and "private" not in timeout.text
+        with get_session_factory()() as db:
+            operation = db.get(ConversationOperation, UUID(op_id))
+            assert operation.status == "awaiting_collection"
+            assert not db.scalar(select(CaseCollection).where(
+                CaseCollection.space_id == UUID(space),
+                CaseCollection.name == choice["create_collection_name"],
+            ))
+            assert not db.scalar(select(GenerationJob).where(GenerationJob.space_id == UUID(space)))
+        assert not dispatched
+        accepted = await client.post(url, json=choice)
+        assert accepted.status_code == 202, accepted.text
+        replay = await client.post(url, json=choice)
+        assert replay.json()["action"] == accepted.json()["action"]
+        assert accepted.json()["action"]["job_id"]
+        assert len(dispatched) == 1
+        assert calls == ["strategy", "catalog", "bound", "bound"]
+        with get_session_factory()() as db:
+            operation = db.get(ConversationOperation, UUID(op_id))
+            assert "pending_generation_choice" not in operation.payload
+
+
+def test_generation_choice_is_not_reused_for_changed_request(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from casepilot_api.generation_strategy import GenerationChoice
+
+    original = "只复用历史用例"
+    operation = SimpleNamespace(payload={
+        "collection_confirmation_request": {"create_collection_name": "X"},
+        "pending_generation_choice": {
+            "instruction_hash": conversations._generation_input_hash(original, original),
+            "choice": GenerationChoice(strategy="select").model_dump(),
+        },
+    })
+    route = Mock(return_value=GenerationChoice(strategy="generate"))
+    monkeypatch.setattr(conversations, "interpret_generation_choice", route)
+    result = conversations._generation_choice_for_action(operation, original, "改为全新生成")
+    assert result.strategy == "generate"
+    route.assert_called_once()

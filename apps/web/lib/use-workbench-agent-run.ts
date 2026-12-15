@@ -5,7 +5,11 @@ import type { AgentEvent } from "./workbench-agent-activity";
 import { watchAgentStream, scopedAgentObserver, releaseAgentRun, type AgentStreamState } from "./workbench-agent-stream";
 export type LiveAgentRun = { conversationId: string; requestId: string; events: AgentEvent[]; connection: AgentStreamState; cancellation: "none" | "sending" | "requested" | "already_terminal" | "failed" };
 
-export function useWorkbenchAgentRun(conversationId: string | undefined, refresh: (id: string) => Promise<void>) {
+export function useWorkbenchAgentRun(
+  conversationId: string | undefined,
+  refresh: (id: string) => Promise<void>,
+  agentEnabled = true,
+) {
   const [view, setView] = useState<LiveAgentRun | null>(null);
   const active = useRef<{ conversationId: string; requestId: string; close: () => void; cancelling: boolean } | null>(null);
   const previousConversation = useRef(conversationId);
@@ -26,6 +30,12 @@ export function useWorkbenchAgentRun(conversationId: string | undefined, refresh
       active.current?.close();
       const run = { conversationId: id, requestId, close: () => {}, cancelling: false };
       active.current = run; owner.current = run;
+      const cleanup = () => { run.close(); releaseAgentRun(active, run, () => setView(null)); };
+      // Ordinary requests still own their response, but have no agent stream or cancel action.
+      if (!agentEnabled) {
+        setView(null);
+        return { owner: run, cleanup };
+      }
       setView({ conversationId: id, requestId, events: [], connection: "connecting", cancellation: "none" });
       const update = (change: (current: LiveAgentRun) => LiveAgentRun) => {
         if (active.current !== run) return;
@@ -36,7 +46,7 @@ export function useWorkbenchAgentRun(conversationId: string | undefined, refresh
         onState: connection => update(current => ({ ...current, connection })),
         onTerminal: () => { if (active.current === run) void refresh(id).catch(() => undefined); },
       });
-      return { owner: run, cleanup: () => { run.close(); releaseAgentRun(active, run, () => setView(null)); } };
+      return { owner: run, cleanup };
     },
   });
   const cancel = async () => {

@@ -71,12 +71,14 @@ def list_generation_models(
 
         return {
             "default_model_id": "auto",
+            "workbench_agent_enabled": True,
             "knowledge_search_available": available,
             "models": model_options(settings),
         }
     if settings.ai_mode == "mock" or settings.agent_provider == "mock":
         return {
             "default_model_id": "auto",
+            "workbench_agent_enabled": settings.workbench_agent_enabled,
             "models": [
                 {
                     "id": "auto",
@@ -114,7 +116,11 @@ def list_generation_models(
         if models
         else "auto"
     )
-    return {"default_model_id": default_model_id, "models": models}
+    return {
+        "default_model_id": default_model_id,
+        "workbench_agent_enabled": settings.workbench_agent_enabled,
+        "models": models,
+    }
 
 
 def ensure_job_access(db: Session, account: Account, job_id: UUID) -> GenerationJob:

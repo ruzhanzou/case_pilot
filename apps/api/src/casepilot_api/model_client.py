@@ -26,7 +26,7 @@ def model_failure_detail(error: Exception) -> str:
     """Actionable service failures must not be presented as ambiguous user intent."""
     from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 
-    if isinstance(error, APITimeoutError):
+    if isinstance(error, (APITimeoutError, TimeoutError)):
         reason = "模型响应超时，请稍后重试。"
     elif isinstance(error, APIConnectionError):
         reason = "模型连接暂时中断，请稍后重试。"

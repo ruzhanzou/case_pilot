@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CaseChangeSetDto } from "../lib/casepilot-api";
-import { reviewableChangeRefs, selectedReviewFields } from "../lib/workbench-review";
+import { appliedToTargets, reviewableChangeRefs, selectedReviewFields } from "../lib/workbench-review";
 const change: CaseChangeSetDto = { id: "proposal", conversation_id: "chat", generation_job_id: null, instruction: "Change title only", scope: "selected", status: "ready", created_at: "", applied_at: null, items: [
   { ref: "a", target_type: "formal", base_revision_id: "r1", base_snapshot: { title: "Old" }, proposed_snapshot: { title: "New" }, field_diff: [{ field: "title", before: "Old", after: "New" }], reason: "Requested", status: "ready" },
   { ref: "b", target_type: "formal", base_snapshot: {}, proposed_snapshot: {}, field_diff: [], reason: "Incomplete", status: "ready", quality: { passed: false } },
@@ -20,4 +20,24 @@ test("historical, failed and conflicted proposal states cannot be submitted", ()
     assert.deepEqual(reviewableChangeRefs({ ...change, status }), []);
     assert.deepEqual(selectedReviewFields({ ...change, status }, { a: ["title"] }), {});
   }
+});
+
+test("review badges follow only applied targets after the review closes", () => {
+  const items = [
+    { ...change.items[0], status: "applied", test_case_id: "saved" },
+    { ...change.items[1], status: "rejected", test_case_id: "discarded" },
+    { ...change.items[2], target_type: "candidate" as const },
+  ];
+  const result = { ...change, items, status: "applied" as const };
+  const selected = { kind: "case" as const, case_ids: ["saved"] };
+  assert.equal(appliedToTargets(result, [selected]), true);
+  assert.equal(appliedToTargets(result, [{ kind: "case", candidate_refs: ["c"] }]), true);
+  assert.equal(appliedToTargets(result, [{ kind: "case", case_ids: ["c"] }]), false);
+  assert.equal(appliedToTargets(result, [{ kind: "case", case_ids: ["saved", "discarded"] }]), false);
+  assert.equal(appliedToTargets(result, [{ kind: "case", case_ids: ["other"] }]), false);
+  assert.equal(appliedToTargets(result, [{ kind: "module", module: "All" }]), false);
+  assert.equal(appliedToTargets(result, []), false);
+  assert.equal(appliedToTargets({ ...result, status: "ready" }, [selected]), false);
+  assert.equal(appliedToTargets({ ...result, status: "rejected" }, [selected]), false);
+  assert.equal(appliedToTargets({ ...result, items: [{ ...items[0], operation: "delete" }] }, [selected]), false);
 });

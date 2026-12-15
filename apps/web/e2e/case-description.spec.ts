@@ -56,6 +56,7 @@ test("optional Excel descriptions survive editing and appear on case nodes", asy
   await expect(dialog).toHaveCount(0);
   await page.getByRole("button", { name: /Case mind map|用例脑图/ }).click();
   const card = page.locator('.react-flow__node[data-id="case-case0"]');
+  await page.getByRole("button", { name: /Expand all case details|展开全部用例详情/ }).click();
   await expect(card.locator(".case-map-node__description")).toHaveText(`${description}\nUpdated scope.`);
   await expect(page.locator('.react-flow__node[data-id="case-case1"] .case-map-node__description')).toHaveCount(0);
   await card.locator("textarea").fill("Renamed location logging");

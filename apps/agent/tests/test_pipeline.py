@@ -773,3 +773,20 @@ def test_explicit_object_does_not_include_following_requirements():
             )
             == "青禾图书借阅"
         )
+
+
+def test_named_case_with_exact_title_changes_no_other_field():
+    from casepilot_agent.pipeline import _explicit_rewrite_candidate
+
+    base = MockProvider().generate(GenerationRequest(prompt="登录测试用例")).test_cases[0]
+    request = RewriteRequest(
+        test_case=base, instruction="只修改用例 MOD-42-A，标题改为「会话唯一」。"
+    )
+    candidate = _explicit_rewrite_candidate(request)
+    assert candidate is not None
+    assert candidate.proposed.title == "会话唯一"
+    assert {diff.field for diff in candidate.diff} == {"title"}
+    for extra in ("同时完善全部操作步骤。", "不要修改 MOD-42-A。", "同时更新另一条用例。"):
+        assert _explicit_rewrite_candidate(request.model_copy(
+            update={"instruction": request.instruction + extra}
+        )) is None

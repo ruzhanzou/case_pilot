@@ -49,7 +49,7 @@ from casepilot_api.case_scope import (
 )
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
-from casepilot_api.generation_strategy import interpret_generation_choice
+from casepilot_api.generation_strategy import GenerationChoice, interpret_generation_choice
 from casepilot_api.knowledge import _store_uploads
 from casepilot_api.knowledge_access import source_access_filter
 from casepilot_api.models import (
@@ -815,6 +815,8 @@ def _message_view(message: ConversationMessage) -> ConversationMessageView:
 
 
 def _operation_view(operation: ConversationOperation) -> ConversationOperationView:
+    payload = dict(operation.payload)
+    payload.pop("pending_generation_choice", None)
     return ConversationOperationView(
         source_message_id=operation.message_id,
         completed_at=operation.completed_at,
@@ -824,7 +826,7 @@ def _operation_view(operation: ConversationOperation) -> ConversationOperationVi
         confidence=operation.confidence,
         status=operation.status,
         target=dict(operation.target),
-        payload=dict(operation.payload),
+        payload=payload,
         result=dict(operation.result),
         requires_confirmation=operation.requires_confirmation,
         related_job_id=operation.related_job_id,
@@ -1444,6 +1446,8 @@ def _explicit_collection_mention(content: str, name: str) -> bool:
         rf"(?<![\w-]){escaped}\s+collection(?!\w)",
         rf"(?:用例集(?:合)?|集合)\s*[：:]?\s*['\"]?{escaped}(?![a-zA-Z0-9_-])",
         rf"{escaped}\s*(?:用例集(?:合)?|集合)",
+        rf"^\s*(?:请|帮我)?(?:查询|查找|列出|查看|搜索)\s*{escaped}\s*(?:中|里)的"
+        r"(?:全部|所有|正式|测试|\s*P[0-3]\s*)*用例",
     )
     return any(re.search(pattern, content, re.IGNORECASE) for pattern in patterns)
 
@@ -1483,7 +1487,9 @@ def _collection_candidates(
     if settings.agent_provider != "mock":
         if not candidates:
             return candidates, None
-        from openai import APIConnectionError, InternalServerError, RateLimitError
+        from openai import APIConnectionError, APIStatusError
+
+        from casepilot_api.model_client import model_failure_detail
 
         try:
             choice = interpret_generation_choice(
@@ -1495,11 +1501,9 @@ def _collection_candidates(
                 if getattr(conversation, "collection_id", None)
                 else None,
             )
-        except (APIConnectionError, InternalServerError, RateLimitError) as error:
+        except (APIConnectionError, APIStatusError, TimeoutError) as error:
             # Do not guess the current collection when target interpretation is unavailable.
-            raise HTTPException(
-                status_code=503, detail="模型服务暂时不可用，未执行本次操作，请稍后重试。"
-            ) from error
+            raise HTTPException(status_code=503, detail=model_failure_detail(error)) from error
         except ValueError as error:
             # A missing/invalid citation is a model failure, not permission to switch.
             raise HTTPException(
@@ -2244,7 +2248,7 @@ def _resolve_workbench_scope(db, conversation, payload, intent):
     snapshots = formal + [
         {**dict(item.snapshot), "id": str(item.id), "case_key": item.ref} for item in candidates
     ]
-    scope = resolve_scope(payload.content, snapshots)
+    scope = resolve_scope(payload.content, snapshots, selected_for_edit=intent == "CASE_MODIFY")
     if scope and scope.get("error"):
         return payload, scope["error"]
     if unsupported_mutation_condition(payload.content) and not (
@@ -2527,6 +2531,11 @@ def _resolve_action_scope(
                 "target_candidate_snapshots": [],
             }
         ), None
+    selected_for_query = (
+        intent == "CASE_QUERY"
+        and not mutation_scope
+        and bool(payload.targets or payload.target_case_ids or payload.target_candidate_snapshots)
+    )
     explicit_scope = None
     if intent == "CASE_QUERY" and has_content_condition(payload.content):
         # Model summaries can drop a branch or turn a search keyword into a
@@ -2535,7 +2544,9 @@ def _resolve_action_scope(
     if scope_text:
         # A shortened semantic target must not bypass explicit names/guards in
         # the operation instruction (e.g. a missing module ending in a known name).
-        explicit_scope = resolve_scope(payload.content, snapshots)
+        explicit_scope = resolve_scope(
+            payload.content, snapshots, selected_for_query=selected_for_query
+        )
         # Preserve explicit exclusions even when the model extracts a shorter target phrase.
         guards = re.findall(
             r"(?:不要|无需|禁止|勿|不)(?:修改|改写|调整|删除|影响)[^，,。；;\n]*",
@@ -2549,7 +2560,11 @@ def _resolve_action_scope(
             explicit_scope.get("error")
             or re.search(r"排除|除外|除了|\b(?:except|excluding)\b", payload.content, re.I)
         )
-        else resolve_scope(scope_text if scope_text is not None else payload.content, snapshots)
+        else resolve_scope(
+            scope_text if scope_text is not None else payload.content,
+            snapshots,
+            selected_for_query=selected_for_query,
+        )
     )
     if scope is None and explicit_scope and explicit_scope.get("ids"):
         scope = explicit_scope
@@ -2706,6 +2721,33 @@ def _assert_workbench_selection(db, conversation, operation=None, *, account=Non
         assert_selection_binding(conversation, operation)
 
 
+def _generation_input_hash(instruction: str, content: str) -> str:
+    return sha256(json.dumps([instruction, content], ensure_ascii=False).encode()).hexdigest()
+
+
+def _generation_choice_for_action(operation, instruction, content):
+    """Carry only this operation's validated interpretation through collection approval."""
+    from openai import APIConnectionError, APIStatusError
+
+    from casepilot_api.model_client import model_failure_detail
+
+    if operation is not None:
+        state = dict(operation.payload)
+        pending = state.pop("pending_generation_choice", None)
+        if pending is not None:
+            operation.payload = state
+            if (
+                state.get("collection_confirmation_request")
+                and not state.get("collection_confirmation_receipt")
+                and pending.get("instruction_hash") == _generation_input_hash(instruction, content)
+            ):
+                return GenerationChoice.model_validate(pending["choice"])
+    try:
+        return interpret_generation_choice(instruction, settings)
+    except (APIConnectionError, APIStatusError, TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=model_failure_detail(error)) from error
+
+
 def _start_action(
     db: Session,
     account: Any,
@@ -2724,11 +2766,13 @@ def _start_action(
 
     payload = merge_references(db, conversation, payload)
     instruction = user_message.content if user_message is not None else payload.content
-    generation_details = (
-        interpret_generation_choice(instruction, settings)
-        if settings.agent_provider != "mock" and intent == "CASE_GENERATE"
-        else None
-    )
+    generation_details = None
+    generation_operation = None
+    if settings.agent_provider != "mock" and intent == "CASE_GENERATE":
+        generation_operation = db.get(ConversationOperation, operation_id) if operation_id else None
+        generation_details = _generation_choice_for_action(
+            generation_operation, instruction, payload.content
+        )
     if intent == "CASE_GENERATE":
         # The instruction is authoritative for each turn. A strategy carried by
         # the workspace can describe an earlier asset-reuse task and must not
@@ -2819,6 +2863,18 @@ def _start_action(
         )
     )
     if collection_gate is not None:
+        if (
+            generation_operation is not None
+            and collection_gate[1].get("type") == "collection_confirmation"
+            and isinstance(generation_details, GenerationChoice)
+        ):
+            generation_operation.payload = {
+                **generation_operation.payload,
+                "pending_generation_choice": {
+                    "instruction_hash": _generation_input_hash(instruction, payload.content),
+                    "choice": generation_details.model_dump(mode="json"),
+                },
+            }
         return collection_gate
     if (
         intent == "CASE_GENERATE"
@@ -5387,6 +5443,55 @@ def update_workspace_candidate(
     return _candidate_view(candidate)
 
 
+def _same_confirmed_generation_branch(
+    db: Session, account: Any, conversation: Conversation, operation: ConversationOperation,
+    job: GenerationJob,
+) -> bool:
+    """A second partial generation moves related_job_id but keeps untouched candidates."""
+    if operation.intent != "CASE_GENERATE" or not operation.related_job_id:
+        return False
+    latest = db.get(GenerationJob, operation.related_job_id)
+    version = job.input_payload.get("confirmed_test_brief_version")
+    if latest is None or type(version) is not int or version < 1:
+        return False
+    for source in (job, latest):
+        data = source.input_payload
+        if (
+            source.operation != "generate" or source.status != "completed"
+            or source.account_id != account.id or source.space_id != conversation.space_id
+            or source.collection_id != conversation.collection_id
+            or data.get("runtime") == "codex_app_server"
+            or data.get("conversation_id") != str(conversation.id)
+            or data.get("conversation_operation_id") != str(operation.id)
+            or data.get("confirmed_test_brief_version") != version
+        ):
+            return False
+    # Confirm provenance through server-owned records, not just the job payload.
+    brief = db.scalar(select(WorkspaceTestBrief.id).where(
+        WorkspaceTestBrief.conversation_id == conversation.id,
+        WorkspaceTestBrief.source_operation_id == operation.id,
+        WorkspaceTestBrief.version == version,
+        WorkspaceTestBrief.status == "confirmed",
+    ))
+    if brief is None:
+        return False
+    messages = db.scalars(select(ConversationMessage).where(
+        ConversationMessage.conversation_id == conversation.id,
+        ConversationMessage.role == "assistant",
+        ConversationMessage.related_job_id.in_([job.id, latest.id]),
+    ))
+    confirmations = {
+        (message.related_job_id, str(message.id))
+        for message in messages
+        if message.message_metadata.get("brief_operation") == "confirm"
+        and message.message_metadata.get("brief_version") == version
+    }
+    return all(
+        (source.id, source.input_payload.get("assistant_message_id")) in confirmations
+        for source in (job, latest)
+    )
+
+
 @router.post(
     "/workspaces/{conversation_id}/candidates/commit",
     response_model=list[TestCaseView],
@@ -5441,6 +5546,7 @@ def commit_workspace_candidates(
     from casepilot_api.workbench_skills import assert_bindings
 
     codex_batch = False
+    jobs_by_operation: dict[UUID, set[UUID]] = {}
     for job_id in sorted({c.generation_job_id for c in candidates if c.generation_job_id}, key=str):
         job = db.scalar(
             select(GenerationJob)
@@ -5492,9 +5598,15 @@ def commit_workspace_candidates(
             if (
                 operation is None
                 or operation.conversation_id != conversation.id
-                or operation.related_job_id != job.id
+                or (
+                    operation.related_job_id != job.id
+                    and not _same_confirmed_generation_branch(
+                        db, account, conversation, operation, job
+                    )
+                )
             ):
                 raise HTTPException(409, "candidate_source_operation_changed")
+            jobs_by_operation.setdefault(operation.id, set()).add(job.id)
             assert_bindings(dict(operation.payload).get("skill_bindings"))
             assert_reference_binding(
                 db, account, conversation, dict(operation.payload).get("reference_binding")
@@ -5594,12 +5706,21 @@ def commit_workspace_candidates(
     )
     generation_job_ids = {item.generation_job_id for item in candidates}
     pending_job_ids = {item.generation_job_id for item in remaining}
+    pending_operation_ids = set(db.scalars(
+        select(GenerationJob.input_payload["conversation_operation_id"].astext).where(
+            GenerationJob.id.in_(pending_job_ids),
+            GenerationJob.input_payload["conversation_id"].astext == str(conversation.id),
+        )
+    )) if pending_job_ids else set()
     generation_operations = list(db.scalars(
         select(ConversationOperation)
         .where(
             ConversationOperation.conversation_id == conversation.id,
             ConversationOperation.intent == "CASE_GENERATE",
-            ConversationOperation.related_job_id.in_(generation_job_ids),
+            or_(
+                ConversationOperation.related_job_id.in_(generation_job_ids),
+                ConversationOperation.id.in_(jobs_by_operation.keys()),
+            ),
         )
         .order_by(ConversationOperation.created_at.desc())
     ))
@@ -5616,10 +5737,15 @@ def commit_workspace_candidates(
         "active_operation_id": None,
     }
     for operation in generation_operations:
-        pending = operation.related_job_id in pending_job_ids
+        pending = (
+            operation.related_job_id in pending_job_ids
+            or str(operation.id) in pending_operation_ids
+        )
+        source_jobs = jobs_by_operation.get(operation.id, set())
         job_pairs = [
             (item, case) for item, case in zip(candidates, created, strict=True)
             if item.generation_job_id == operation.related_job_id
+            or item.generation_job_id in source_jobs
         ]
         operation.status = "awaiting_confirmation" if pending else "completed"
         operation.result = {

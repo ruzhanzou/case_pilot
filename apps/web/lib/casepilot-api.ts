@@ -260,6 +260,7 @@ export type GenerationModelsDto = {
   default_model_id: AgentModelId;
   models: GenerationModelDto[];
   knowledge_search_available?: boolean;
+  workbench_agent_enabled?: boolean;
 };
 
 export type SourceRefDto = {
@@ -828,6 +829,12 @@ export type ExecutionRunSummaryDto = Omit<
 };
 
 const publicErrors: Record<string, string> = {
+  internal_error: "服务请求失败，请稍后重试。",
+  selection_save_unavailable: "用例选择未能保存，请核对勾选范围后重试。",
+  workbench_selection_version_conflict: "用例选择已更新，请核对当前勾选范围后重试。",
+  workbench_selection_target_conflict: "本次操作的目标与当前选择不一致，请重新选择用例。",
+  workbench_selection_changed: "用例选择已变化，请核对当前勾选范围后重试。",
+  workbench_source_changed: "所选用例已更新或移除，请重新选择。",
   context_pack_changed: "集合上下文或参考资料已变化，请刷新后重新构建。",
   context_pack_not_ready: "请先完成当前生成方式的上下文构建。",
   context_pack_not_waiting: "此轮上下文构建已结束，请刷新后查看。",

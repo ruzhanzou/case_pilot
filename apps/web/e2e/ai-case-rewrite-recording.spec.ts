@@ -39,15 +39,17 @@ test("录屏验收：选定用例后通过 AI 对话自然语言修改", async (
   let caseId = "";
   let collectionId = "";
 
+  const readCase = async () => {
+    const response = await page.request.get(`${apiUrl}/api/v1/collections/${collectionId}/test-cases`);
+    expect(response.ok()).toBeTruthy();
+    const cases = await response.json() as { id: string; title: string; steps: { expected: string }[] }[];
+    return cases.find(item => item.id === caseId);
+  };
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/");
-  if (await page.getByRole("button", { name: "Display language: English" }).isVisible()) {
-    await page.getByRole("button", { name: "Display language: English" }).click();
-  }
-  if (await page.getByLabel("邮箱").isVisible()) {
-    await page.getByLabel("邮箱").fill("demo@casepilot.local");
-    await page.getByLabel("密码").fill("CasePilot123!");
-    await page.getByRole("button", { name: "登录并进入工作台" }).click();
-  }
+  await page.getByLabel("邮箱").fill("demo@casepilot.local");
+  await page.getByLabel("密码").fill("CasePilot123!");
+  await page.getByRole("button", { name: "登录并进入工作台" }).click();
   await expect(page.getByRole("heading", { name: "今天想测试什么？" })).toBeVisible();
 
   const me = await page.request.get(`${apiUrl}/api/v1/auth/me`);
@@ -90,10 +92,12 @@ test("录屏验收：选定用例后通过 AI 对话自然语言修改", async (
     await expect(page.locator(".principle-workbench")).toBeVisible();
     await page.getByRole("button", { name: "用例列表" }).click();
 
-    await showStage(page, "步骤 2 / 4 · 点击用例，直接设为 AI 修改目标");
+    await showStage(page, "步骤 2 / 4 · 先查看用例，再勾选为 AI 修改目标");
     const caseRow = page.locator(".principle-case-row").filter({ hasText: initialTitle });
     await expect(caseRow).toBeVisible();
     await caseRow.getByRole("button").first().click();
+    await expect(page.getByLabel("AI 修改目标")).toHaveCount(0);
+    await caseRow.getByRole("checkbox", { name: `选择 ${caseKey}` }).check();
     const targetContext = page.getByLabel("AI 修改目标");
     await expect(targetContext).toContainText("修改目标");
     await expect(targetContext).toContainText(initialTitle);
@@ -111,41 +115,47 @@ test("录屏验收：选定用例后通过 AI 对话自然语言修改", async (
     await expect(mapNode).toHaveClass(/is-ai-target/);
 
     await showStage(page, "步骤 3 / 4 · 在对话区输入自然语言修改要求");
-    const composer = page.getByLabel("用自然语言修改选中目标");
+    const composer = page.getByLabel("用自然语言修改选中用例");
     await expect(composer).toHaveAttribute("placeholder", new RegExp(initialTitle));
     await composer.fill(
       `把这个用例的名称改为「${updatedTitle}」，并把预期结果补充为“登录成功、返回有效认证令牌，且只创建一个会话”。`,
     );
     const rewriteStartedAt = Date.now();
-    await page.getByRole("button", { name: "让 AI 修改" }).click();
+    await page.getByRole("button", { name: "发送" }).click();
+    await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
     const rewriteStatus = page.getByLabel("AI 改写状态");
     await showStage(page, "AI 正在理解指令并生成可审阅变更…");
-    const review = page.locator(".principle-change-set");
+    const review = page.locator(".collection-changes__review");
     await expect(review).toBeVisible({ timeout: 180_000 });
     expect(Date.now() - rewriteStartedAt).toBeLessThan(180_000);
-    await expect(review).toContainText("变更审阅");
+    await expect(review).toContainText(initialTitle);
+    await expect(review).toContainText(updatedTitle);
+    await expect(review).toContainText("登录成功、返回有效认证令牌，且只创建一个会话");
+    expect(await readCase()).toMatchObject({
+      title: initialTitle, steps: [{ expected: "登录成功并返回有效认证令牌" }],
+    });
     await expect(rewriteStatus).toContainText("改写完成，等待审阅");
+    await page.getByRole("button", { name: "用例脑图" }).click();
     await expect(mapNode).toHaveClass(/is-ai-review/);
     await expect(mapNode).toContainText("等待审阅");
 
     await showStage(page, "步骤 4 / 4 · 人工确认后应用 AI 修改");
-    await review.getByRole("button", { name: "确认应用" }).click();
-    await expect(page.getByText("变更已应用并记录审计")).toBeVisible({
+    await page.getByRole("button", { name: "前往工作区审阅" }).first().click();
+    await review.getByRole("button", { name: /一键采纳全部待审阅用例/ }).click();
+    await expect(page.getByLabel("CasePilot 对话", { exact: true }).getByText("此变更已应用。")).toBeVisible({
       timeout: 30_000,
     });
     await expect(rewriteStatus).toContainText("修改已应用");
+    await page.getByRole("button", { name: "用例脑图" }).click();
     const updatedNode = mindMap.locator(".case-map-node--case").filter({ hasText: updatedTitle });
     await expect(updatedNode).toBeVisible();
     await expect(updatedNode).toHaveClass(/is-ai-applied/);
     await showStage(page, "验收通过 · 选定用例 → 自然语言修改 → 人工确认应用");
     await page.waitForTimeout(1800);
 
-    const casesResponse = await page.request.get(
-      `${apiUrl}/api/v1/collections/${collectionId}/test-cases`,
-    );
-    expect(casesResponse.ok()).toBeTruthy();
-    const cases = (await casesResponse.json()) as { id: string; title: string }[];
-    expect(cases.find((item) => item.id === caseId)?.title).toBe(updatedTitle);
+    expect(await readCase()).toMatchObject({
+      title: updatedTitle, steps: [{ expected: "登录成功、返回有效认证令牌，且只创建一个会话" }],
+    });
     expect(pageErrors, "改写期间不应产生浏览器脚本错误").toEqual([]);
   } finally {
     if (caseId) {

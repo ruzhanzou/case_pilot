@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from casepilot_api import conversations
 from casepilot_api.database import get_session_factory
 from casepilot_api.failure_diagnostics import failure_diagnostic
-from casepilot_api.main import app
+from casepilot_api.main import app, settings
 from casepilot_api.models import ConversationMessage, ConversationSubmission, GenerationJob
 
 
@@ -54,7 +54,12 @@ async def test_unhandled_submission_failure_is_correlated_and_atomic_then_replay
             raise RuntimeError("PRIVATE_HEADER SQL_PARAMETERS SECRET")
 
         monkeypatch.setattr(conversations, "_send_message", fail_after_preparation)
-        response = await client.post(url, json=payload, headers={"X-Request-ID": "PRIVATE"})
+        origin = settings.allowed_web_origins[0]
+        response = await client.post(
+            url, json=payload, headers={"X-Request-ID": "PRIVATE", "Origin": origin},
+        )
+        assert response.headers.get("access-control-allow-origin") == origin
+        assert response.headers.get("access-control-allow-credentials") == "true"
         assert response.status_code == 500
         request_id = response.json()["request_id"]
         assert UUID(request_id) and response.headers["X-Request-ID"] == request_id

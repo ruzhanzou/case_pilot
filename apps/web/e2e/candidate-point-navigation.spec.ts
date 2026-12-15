@@ -25,6 +25,11 @@ for (const width of [1280, 768]) test(`candidate navigation preserves version an
     await route.fulfill({ json: data });
   });
   await page.goto('/workbench/collections/alpha');
+  if (width === 768) {
+    const results = page.getByRole('button', { name: '结果与审阅', exact: true });
+    await results.click();
+    await expect(results).toHaveAttribute('aria-pressed', 'true');
+  }
   const result = page.locator('.task-result-cases');
   await expect(result).toContainText('new用例');
   await expect(result).not.toContainText('old用例');
