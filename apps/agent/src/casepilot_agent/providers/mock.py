@@ -198,24 +198,25 @@ class MockProvider:
             )
             return result, UsageMetadata(model="mock", latency_ms=0)
         if payload.get("output_contract") == "case_batch_v2" and stage == "test_case.generated":
-            result = result_type.model_validate(
-                {
-                    "test_cases": [
-                        {
-                            "slot": item["slot"],
-                            "title": item["point"]["title"],
-                            "preconditions": ["已准备测试账号和所需环境"],
-                            "steps": [
-                                {
-                                    "action": "执行" + item["point"]["title"],
-                                    "expected": item["point"]["objective"],
-                                }
-                            ],
-                        }
-                        for item in payload["points"]
-                    ]
-                }
-            )
+            templates = {}
+            if any(f.get("module") == "实时语音通话" for f in payload.get("features", [])):
+                _, _, cases = self._voice_call_design(payload.get("prompt", ""))
+                templates = {case.title: case for case in cases}
+            rows = []
+            for item in payload["points"]:
+                point = item["point"]
+                template = templates.get(point["title"])
+                rows.append({
+                    "slot": item["slot"],
+                    "title": point["title"],
+                    "preconditions": (
+                        template.preconditions if template else ["已准备测试账号和所需环境"]
+                    ),
+                    "steps": template.steps if template else [
+                        {"action": "执行" + point["title"], "expected": point["objective"]}
+                    ],
+                })
+            result = result_type.model_validate({"test_cases": rows})
             return result, UsageMetadata(model="mock", latency_ms=0)
         prompt = str(payload.get("prompt", "核心业务需求"))
         if "取消竞争" in prompt:
@@ -338,9 +339,18 @@ class MockProvider:
         elif issubclass(result_type, TestPointPlan):
             scoped_features = payload.get("feature_points", {}).get("feature_points", [])
             if scoped_features:
-                for point in baseline.test_points:
-                    point.feature_point_ids = [scoped_features[0]["id"]]
-                    point.scenario = "业务规则校验"
+                # The planning worker replaces the prompt with batch instructions.
+                # Preserve the fixture's actual feature ownership across re-keying.
+                if all(f.get("module") == "实时语音通话" for f in scoped_features):
+                    # Direct generation uses the original VOICE-TP references.
+                    if "planning_feature_count" in payload:
+                        baseline.test_points = self._voice_plan_points(
+                            scoped_features, payload["batch_count"]
+                        )
+                else:
+                    for point in baseline.test_points:
+                        point.feature_point_ids = [scoped_features[0]["id"]]
+                        point.scenario = "业务规则校验"
             if payload.get("source_catalog"):
                 slot = payload["source_catalog"][
                     1 if payload.get("context", {}).get("evidence") else 0
@@ -359,7 +369,9 @@ class MockProvider:
                 coverage_matrix=[
                     {
                         "requirement_ref": "REQ-001",
-                        "feature_point_ids": ["FP-001"],
+                        "feature_point_ids": sorted({
+                            ref for point in baseline.test_points for ref in point.feature_point_ids
+                        }),
                         "test_point_ids": [point.id for point in baseline.test_points],
                     }
                 ],
@@ -393,11 +405,16 @@ class MockProvider:
             scoped_points = payload.get("test_points", {}).get("test_points", [])
             if payload.get("brief_version") and scoped_points:
                 cases = []
+                templates = {
+                    case.title: case for case in baseline.test_cases if case.id.startswith("VOICE-")
+                }
                 for index, point in enumerate(scoped_points):
-                    case = baseline.test_cases[0].model_copy(deep=True)
-                    case.title = (
-                        f"{point['title']}（{payload.get('batch_start_index', 1) + index}）"
-                    )
+                    template = templates.get(point["title"])
+                    case = (template or baseline.test_cases[0]).model_copy(deep=True)
+                    if template is None:
+                        case.title = (
+                            f"{point['title']}（{payload.get('batch_start_index', 1) + index}）"
+                        )
                     case.test_point_ids = [point["id"]]
                     cases.append(case)
                 result = TestCaseBatch(test_cases=cases)
@@ -575,6 +592,29 @@ class MockProvider:
             ),
         ]
 
+    def _voice_plan_points(self, features: list[dict], limit: int) -> list[TestPoint]:
+        """One planned point per fixture case, limited to this batch's real owners."""
+        originals, points, cases = self._voice_call_design("")
+        scoped = {f["name"]: f["id"] for f in features}
+        owners = {f.id: scoped[f.name] for f in originals if f.name in scoped}
+        by_id = {point.id: point for point in points}
+        planned = []
+        for case in cases:
+            point = by_id[case.test_point_ids[0]]
+            refs = [owners[ref] for ref in point.feature_point_ids if ref in owners]
+            if refs:
+                planned.append(point.model_copy(update={
+                    "id": f"TP-{case.id}", "title": case.title, "scenario": point.title,
+                    "feature_point_ids": refs,
+                }))
+        if len(planned) > limit:
+            # Keep at least one point per feature whenever the budget allows.
+            primary = {}
+            for point in planned:
+                primary.setdefault(point.feature_point_ids[0], point.id)
+            planned.sort(key=lambda item: item.id not in primary.values())
+        return planned[:limit]
+
     def _voice_call_design(
         self, prompt: str
     ) -> tuple[list[FeaturePoint], list[TestPoint], list[TestCaseDraft]]:
@@ -601,7 +641,10 @@ class MockProvider:
             TestPoint(
                 id="VOICE-TP-001",
                 title="通话建立与时延",
-                objective="验证授权后只建立一个会话，并满足首包与端到端时延阈值",
+                objective=(
+                    "验证授权后只建立一个会话，首包音频不超过 800ms，"
+                    "端到端语音响应不超过 1500ms"
+                ),
                 category="功能与性能",
                 priority=Priority.P0,
                 priority_reason="实时语音的核心成功路径",

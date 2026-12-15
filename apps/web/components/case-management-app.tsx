@@ -1331,6 +1331,8 @@ export function CaseManagementApp({
                 conversationId: landingConversation?.id,
                 collectionId: landingConversation?.collection_id ?? undefined,
                 selectedCaseIds: [],
+                selectionVersion: null,
+                selectionPending: false,
                 busy: saving || loading,
               })}
             </div>

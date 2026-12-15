@@ -16,7 +16,11 @@ export type WorkbenchScope = {
   mode: "create" | "workspace";
   conversationId?: string;
   collectionId?: string;
-  /** Only saved cases in the current collection, never candidate IDs. */
+  /** Server selection revision. Null means no usable selection snapshot. */
+  selectionVersion: number | null;
+  /** Saving or reconciling. Never act on a cached selection during this interval. */
+  selectionPending: boolean;
+  /** Only acknowledged formal cases in this collection, in selection order. */
   selectedCaseIds: readonly string[];
   busy: boolean;
 };

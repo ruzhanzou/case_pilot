@@ -15,6 +15,7 @@ test("knowledge clarification candidate review and formal revision survive refre
     if (message.type() === "error") browserErrors.push(message.text());
   });
 
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/");
   await page.getByLabel("邮箱").fill("demo@casepilot.local");
   await page.getByLabel("密码").fill("CasePilot123!");
@@ -49,59 +50,45 @@ test("knowledge clarification candidate review and formal revision survive refre
   await landingComposer.fill("请生成测试用例");
   await page.getByRole("button", { name: "发送" }).click();
 
-  await expect(
-    page.getByRole("heading", { name: "结构化测试说明" }),
-  ).toBeVisible({ timeout: 60_000 });
-  const collectionName =
-    (await page.locator(".principle-canvas > header h1").textContent())?.trim() ??
-    "";
-  expect(collectionName).not.toBe("");
-  await expect(
-    page.getByText("尚未明确测试对象，请先通过对话补充，再生成用例。"),
-  ).toBeVisible();
-  await demoPause(page);
-
-  const workspaceComposer = page.getByPlaceholder(
-    "继续修改测试说明、维护当前用例，或询问需求内容…",
-  );
-  await workspaceComposer.fill(
-    "测试对象是支付文档中的订单支付成功流程：目标用户为已登录商户，订单状态变为 paid 且可查询即为成功。",
-  );
-  await page.getByRole("button", { name: "发送" }).click();
-
-  const confirmBriefButton = page.getByRole("button", {
-    name: "确认并生成用例",
-  });
-  await expect(confirmBriefButton).toBeEnabled({ timeout: 60_000 });
-  await confirmBriefButton.click();
-
+  const destination = `验收集合-${Date.now()}`;
+  const picker = page.locator(".conversation-collection-picker");
+  await expect(picker).toBeVisible();
+  await picker.getByRole("textbox").fill(destination);
+  await picker.getByRole("button", { name: "确认并进入工作台" }).click();
+  await expect(page.locator(".principle-canvas h1")).toHaveText(destination);
+  const plan = page.getByRole("region", { name: "测试规划工作区" });
+  await expect(plan).toContainText("尚未明确测试对象", { timeout: 45000 });
+  await expect(plan.getByRole("button", { name: "确认规划并生成用例" })).toBeDisabled();
+  const message = page.getByRole("textbox", { name: "对话消息" });
+  await message.fill("测试对象是支付文档中的订单支付成功流程。目标用户为已登录商户，订单状态变为 paid 且可查询即为成功。");
+  await message.press("Enter");
+  const selection = page.getByRole("button", { name: "确认 V2 并生成候选", exact: true });
+  await expect(selection).toBeEnabled({ timeout: 45_000 });
+  await selection.click();
   const commitButton = page.getByRole("button", { name: "纳入正式集合" });
   await expect(commitButton).toBeVisible({ timeout: 120_000 });
-  const firstCandidate = page.locator(".principle-case-row button").first();
+  const results = page.getByRole("region", { name: "候选结果" });
+  const firstCandidate = results.locator(".task-candidate-title").first();
   await expect(firstCandidate).toBeVisible();
-  const firstCandidateTitle =
-    (await firstCandidate.locator("strong").textContent())?.trim() ?? "";
-  expect(firstCandidateTitle).not.toBe("");
+  const title = (await firstCandidate.innerText()).replace(/^\d+\.\s*/, "").trim();
+  expect(title).not.toBe("");
   await demoPause(page);
   await commitButton.click();
-
-  await expect(page.getByText("用例资产管理", { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: firstCandidateTitle, exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText(/已采纳 [1-9]\d* 条候选用例.*剩余 0 条待审阅/)).toBeVisible();
+  await page.getByRole("button", { name: "用例资产管理" }).click();
+  const collection = page.locator(".collection-item").filter({ hasText: destination });
+  await collection.click();
+  const row = page.getByRole("row").filter({ hasText: title });
+  await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
+  await row.getByRole("button").click();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await demoPause(page);
 
   await page.reload();
-  await page.getByRole("button", { name: "用例管理" }).click();
-  const collectionButton = page
-    .locator(".collection-item")
-    .filter({ hasText: collectionName })
-    .last();
-  await expect(collectionButton).toBeVisible();
-  await collectionButton.click();
-  await expect(
-    page.getByRole("heading", { name: firstCandidateTitle, exact: true }),
-  ).toBeVisible();
+  await expect(collection).toHaveClass(/is-active/);
+  await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
+  await row.getByRole("button").click();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await demoPause(page);
   expect(browserErrors).toEqual([]);
 });

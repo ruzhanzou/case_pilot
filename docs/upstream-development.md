@@ -1,0 +1,50 @@
+# CasePilot 上游开发基线
+
+2026-12-15 更新，适用于公开主线 `master` 和基于它开发的内部仓库。新需求、代码审查与回归以本页的优先级和验收条件为准。V1 设计、原型与历次报告记录各自版本的行为。变更交互时，在同一个 PR 更新对应实现、自动化断言和本页。若三者不一致，记录可复现的差异，修正后再标为通过。
+
+## 本轮优先级
+
+| 顺序 | 本轮交付 | 完成条件 |
+| --- | --- | --- |
+| P0 | 自然语言生成、查询与维护，保持对话和工作区同步 | 下面每一行都能复测。任何越权、误写正式用例、跨集合复用选择或错误显示成功都阻断合并 |
+| P1 | 企业按钮、页面、API 和 Agent 查询工具 | 无扩展时主线行为不变。装入公开示例后，两个 Agent 入口都能在授权范围内查询，失败可恢复 |
+| P2 | 企业系统适配、业务权限细分和内部页面 | 业务代码与凭据留在内部仓库。主线仅承接可复用接口、公开示例和契约测试 |
+
+## P0 协同验收
+
+| 用户操作 | 对话区 | 工作区与写入条件 | 主要回归 |
+| --- | --- | --- | --- |
+| 从新对话发起生成 | 保留首条需求，提示确认目标集合 | 选择已有集合或确认新建后进入对应工作台。重复确认不得重复建会话或任务 | [确认重放](../apps/api/tests/test_collection_confirmation_replay.py) |
+| 需求不完整，随后补充测试对象 | 追问缺失信息，允许继续提问 | 阻塞项未解决时禁止确认规划。补充后按新版本审阅测试点，旧版本不能覆盖当前规划 | [知识与澄清](../apps/web/e2e/agent-knowledge-flow.spec.ts) |
+| 选择测试点并生成 | 进度、完成与失败对应当前请求 | 候选保留测试点归属，可单独审阅。只有用户明确采纳的内容才进入正式集合，刷新可追溯 | [语音通话](../apps/web/e2e/doubao-voice-flow.spec.ts) · [部分采纳](../apps/api/tests/test_partial_generation_commit.py) |
+| 勾选后连续调整、切换或刷新 | 发起操作时使用已确认的范围和版本 | 保存中禁止带旧目标执行。失败后恢复服务端选择，失效或混合选择禁止扩展按子集执行 | [选择恢复](../apps/web/e2e/workbench-selection-recovery.spec.ts) · [示例扩展](../apps/web/e2e/enterprise-example.spec.ts) |
+| 查询、改写或删除用例 | 查询只读。范围有歧义时先澄清，写入必须有可核对的目标、差异和确认 | 查询保留待确认的修改。取消不写入，确认时复核范围与版本。失败不显示为成功 | [待确认时查询](../apps/web/e2e/qa-dialogue-depth.spec.ts)（真实模型） · [修改验收](../apps/web/e2e/case-modification-acceptance.spec.ts) |
+
+知识索引按需启用。普通生成路径可先审阅测试说明与规划。启用工作台 Agent 后，按实际运行时验证工具调用、提案及回执，允许直接准备候选。可选的上下文构建流程单独验收。各路径共用正式写入的人工确认要求。执行任务读取冻结的正式修订，执行结果不改变资产状态。
+
+## 开发与验收顺序
+
+1. 在干净的主线上验证无扩展启动、类型检查、单元测试和本次涉及的 P0 浏览器场景。使用隔离数据库和 Redis，按 [本地验证](../README.md#本地验证) 启动对应服务。涉及异步生成或索引时同时启动 worker 和 beat。
+2. 按 [企业扩展规范](./enterprise-extensions.md) 在单独副本装入公开示例。回归选择中、失败回滚、刷新恢复、非成员拒绝、权限变更、版本失效和只读限制。测试覆盖 [注册与双运行时](../apps/api/tests/test_extension_tools.py) 和 [扩展页面](../apps/web/e2e/enterprise-example.spec.ts)。
+3. 变更模型、提示词或工具路由时，另用获准的真实模型复测代表性请求，记录模型、运行时、输入、预期、实际回执及正式数据变化。模拟模型验证协议和状态流转，真实模型验证意图与内容质量。
+4. 内部仓库合并上游后再验证内部连接器及其权限。报告分别列出通过、失败、跳过和未运行项，附运行配置与证据。单条演示、历史报告或跳过的测试不能作为当前全量验收结论。
+
+### 可重复执行的主线回归
+
+以下命令从仓库根目录运行。后端服务与测试使用同一套隔离配置，启用示例账号、Mock Provider、异步 worker 和 beat，使用普通对话路径。浏览器测试会创建临时集合和执行数据。
+
+```sh
+.venv/bin/python -m pytest -q apps/api/tests apps/agent/tests
+pnpm --dir apps/web typecheck
+pnpm --dir apps/web test
+CASEPILOT_E2E_BASE_URL=http://localhost:3000 \
+CASEPILOT_E2E_API_URL=http://localhost:8000 \
+CASEPILOT_WORKBENCH_MVP_ACCEPTANCE=1 \
+pnpm --dir apps/web exec playwright test --workers=1 \
+  e2e/agent-knowledge-flow.spec.ts e2e/doubao-voice-flow.spec.ts \
+  e2e/case-modification-acceptance.spec.ts e2e/case-intent-workflows.spec.ts \
+  e2e/workbench-selection-recovery.spec.ts e2e/workbench-use-case-mvp.spec.ts \
+  e2e/candidate-point-navigation.spec.ts e2e/test-planning.spec.ts
+```
+
+以上浏览器清单覆盖日常主线回归。安装示例后另跑 [示例验收脚本](../examples/enterprise/ci/check.sh)。真实模型场景需单独启用，例如 [待确认改写期间查询](../apps/web/e2e/qa-dialogue-depth.spec.ts) 的 S1，验收时检查原提案和追问目标是否保持不变。

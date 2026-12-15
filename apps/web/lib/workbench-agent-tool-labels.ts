@@ -1,5 +1,6 @@
 export function agentToolLabels(pick: (english: string, chinese: string) => string): Record<string, string> {
   return {
+    enterprise_query: pick("Query enterprise data", "查询企业数据"),
     outline_work: pick("Outline steps", "制定计划"),
     search_case_assets: pick("Search case assets", "检索用例资产"),
     get_case_asset: pick("Read case version", "查看用例版本"),

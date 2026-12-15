@@ -538,3 +538,12 @@ def test_selected_read_only_query_keeps_implicit_selection(suffix):
 @pytest.mark.parametrize("suffix", ["不要修改 TC-1", "不要删除支付模块", "其余用例保持不变"])
 def test_selected_query_does_not_ignore_qualified_exclusions(suffix):
     assert resolve_scope("查询选中用例，" + suffix, CASES, selected_for_query=True)["error"]
+
+
+def test_direct_brief_answer_is_not_a_standalone_query():
+    reply = "测试对象是支付文档中的订单支付成功流程。"
+    assert classify_intent(reply, phase="brief_review")[0] == "CASE_GENERATE"
+    assert classify_intent("成功标准为订单可查询", phase="brief_review")[0] == "CASE_GENERATE"
+    assert classify_intent("测试对象是什么？", phase="brief_review")[0] == "KNOWLEDGE_QA"
+    assert classify_intent("测试对象是支付吗？", phase="brief_review")[0] == "KNOWLEDGE_QA"
+    assert classify_intent(reply)[0] == "KNOWLEDGE_QA"

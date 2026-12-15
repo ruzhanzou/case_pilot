@@ -230,3 +230,37 @@ def test_planning_batches_features_without_losing_ids_or_coverage():
     assert len({p["id"] for p in plan["test_points"]}) == 5
     feature_ids = {f["id"] for f in plan["feature_points"]}
     assert {ref for p in plan["test_points"] for ref in p["feature_point_ids"]} == feature_ids
+
+
+def test_voice_fixture_keeps_both_features_across_scoped_planning():
+    from casepilot_agent.compact_generation import ContentBatch
+
+    provider = MockProvider()
+
+    def complete(stage, instruction, payload, result_type):
+        prompt = "仅为本批功能生成测试点" if stage == "test_point.generated" else "豆包实时语音"
+        return provider.complete(
+            stage=stage,
+            instruction=instruction,
+            payload={**payload, "prompt": prompt},
+            result_type=result_type,
+            model_id="auto",
+        )[0]
+
+    plan = build_planning(
+        RequirementAnalysis(summary="实时语音", test_object="实时语音", test_object_specified=True),
+        {"user_input": "请为豆包实时语音生成用例", "evidence": []},
+        complete,
+    )
+    features = {feature["id"] for feature in plan["feature_points"]}
+    points = plan["test_points"]
+    assert len(features) == 2
+    assert {point["primary_feature_id"] for point in points} == features
+    assert len({point["title"] for point in points}) == 8
+    reconnect = next(point for point in points if "3 秒内恢复" in point["title"])
+    batch = complete("test_case.generated", "", {
+        "features": plan["feature_points"],
+        "points": [{"slot": 1, "point": reconnect}],
+        "output_contract": "case_batch_v2",
+    }, ContentBatch)
+    assert "3 秒内完成重连" in batch.test_cases[0].steps[0].expected

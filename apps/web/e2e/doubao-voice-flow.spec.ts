@@ -29,6 +29,7 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
     },
   );
   expect(loginResponse.ok()).toBeTruthy();
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "今天想测试什么？" }),
@@ -41,36 +42,30 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   await demoPause(page);
   await page.getByRole("button", { name: "发送" }).click();
 
-  await expect(
-    page.getByRole("heading", { name: "结构化测试说明" }),
-  ).toBeVisible({ timeout: 60_000 });
-  const collectionName =
-    (
-      await page
-        .locator(".principle-canvas > header h1")
-        .textContent()
-    )?.trim() ?? "";
-  expect(collectionName).not.toBe("");
-
-  const confirmBriefButton = page.getByRole("button", {
-    name: "确认并生成用例",
-  });
-  await expect(confirmBriefButton).toBeEnabled();
-  await confirmBriefButton.click();
-
+  const destination = `验收集合-${Date.now()}`;
+  const picker = page.locator(".conversation-collection-picker");
+  await expect(picker).toBeVisible();
+  await picker.getByRole("textbox").fill(destination);
+  await picker.getByRole("button", { name: "确认并进入工作台" }).click();
+  await expect(page.locator(".principle-canvas h1")).toHaveText(destination);
+  const selection = page.getByRole("button", { name: "确认选择并生成候选", exact: true });
+  await expect(selection).toBeEnabled({ timeout: 45_000 });
+  await selection.click();
   const commitButton = page.getByRole("button", { name: "纳入正式集合" });
   await expect(commitButton).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByLabel("标题")).toHaveValue(
-    "授权后建立实时语音通话并满足时延阈值",
-  );
-  await demoPause(page, 1100);
-
-  await page.getByRole("button", { name: "用例列表" }).click();
-  await expect(page.getByText("弱网抖动后在 3 秒内恢复且不重复播报")).toBeVisible();
+  const results = page.getByRole("region", { name: "候选结果" });
+  await expect(results.getByRole("heading", { name: "8 条候选用例" })).toBeVisible();
+  await expect(results.getByText(/授权后建立实时语音通话并满足时延阈值/).first()).toBeVisible();
+  await expect(results.getByText(/弱网抖动后在 3 秒内恢复且不重复播报/).first()).toBeVisible();
   await demoPause(page);
   await commitButton.click();
 
-  const search = page.getByPlaceholder("搜索用例名称、编号、模块或标签");
+  await expect(results).toContainText("待审阅 0 · 已纳入 8");
+  await page.getByRole("button", { name: "用例资产管理" }).click();
+  const collection = page.locator(".collection-item").filter({ hasText: destination });
+  await collection.click();
+  await expect(collection).toContainText("8 条用例");
+  const search = page.getByLabel("搜索用例资产", { exact: true });
   await search.fill("弱网抖动");
   await expect(
     page.getByRole("button", {
@@ -91,16 +86,8 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   await demoPause(page, 1200);
 
   await page.reload();
-  await page.getByRole("button", { name: "用例管理" }).click();
-  const collectionButton = page
-    .locator(".collection-item")
-    .filter({ hasText: collectionName })
-    .last();
-  await expect(collectionButton).toBeVisible();
-  await collectionButton.click();
-  await page
-    .getByPlaceholder("搜索用例名称、编号、模块或标签")
-    .fill("释放资源");
+  await expect(collection).toHaveClass(/is-active/);
+  await search.fill("释放资源");
   await expect(
     page.getByRole("button", {
       name: /结束通话后释放资源并按隐私策略保存摘要/,

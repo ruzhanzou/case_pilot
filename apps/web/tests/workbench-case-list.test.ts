@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { extensionSelection } from "../extensions/scope";
 import type { TestCaseDto } from "../lib/casepilot-api";
 import type { WorkbenchSelection } from "../lib/workbench-selection";
 import { filterWorkbenchCases, workbenchPlaylistCases } from "../lib/workbench-case-list";
@@ -32,4 +33,21 @@ test("playlist reads acknowledged versions in selection order, never partial or 
   assert.deepEqual(workbenchPlaylistCases(selection, "voice", [cases[0]]), []);
   const mixed = { ...selection, items: [...selection.items, { ref: "candidate:x", kind: "candidate", version: "1", label: "Draft" }] };
   assert.deepEqual(workbenchPlaylistCases(mixed, "voice", cases), []);
+});
+
+test("extension actions only receive the complete confirmed selection in server order", () => {
+  const scope = (state: WorkbenchSelection, pending = false, collection = "voice") =>
+    extensionSelection(state, workbenchPlaylistCases(state, collection, cases), collection, pending);
+  const unavailable = { selectionPending: false, selectionVersion: null, selectedCaseIds: [] };
+  assert.deepEqual(scope(selection), {
+    selectionPending: false, selectionVersion: 3, selectedCaseIds: ["b", "a"],
+  });
+  assert.deepEqual(extensionSelection(selection, cases, "voice", false), unavailable);
+  assert.deepEqual(scope(selection, true), { ...unavailable, selectionPending: true });
+  assert.deepEqual(scope(selection, false, "other"), unavailable);
+  assert.deepEqual(scope({ ...selection, items: [selection.items[0], { ...selection.items[1], version: "stale" }] }), unavailable);
+  assert.deepEqual(scope({ ...selection, items: [selection.items[0], { ...selection.items[1], kind: "candidate" }] }), unavailable);
+  assert.deepEqual(scope({ ...selection, version: 4, items: [], targets: [] }), {
+    ...unavailable, selectionVersion: 4,
+  });
 });

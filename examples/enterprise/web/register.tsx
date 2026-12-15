@@ -10,11 +10,16 @@ import {
 const slug = "excutiontask";
 const title = { en: "Execution tasks", "zh-CN": "执行任务" };
 
-function TaskButton({ openPage, collectionId, locale, busy }: WorkbenchActionProps) {
+function TaskButton({
+  openPage, collectionId, locale, busy, selectedCaseIds, selectionVersion, selectionPending,
+}: WorkbenchActionProps) {
   return (
     <button
       type="button"
       disabled={busy}
+      aria-busy={selectionPending}
+      data-selection-version={selectionVersion ?? undefined}
+      data-selection-count={selectedCaseIds.length}
       title={title[locale]}
       aria-label={title[locale]}
       onClick={() => collectionId ? openPage(slug, collectionId) : openPage(slug)}

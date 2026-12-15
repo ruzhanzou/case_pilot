@@ -1,8 +1,6 @@
 # CasePilot 材料索引
 
-> 当前实现版本：CasePilot V1.0
-> 产品真相：端到端测试 → 当前实现 → Figma → 文档
-> 最近同步：2026-07-30
+[当前开发基线与回归优先级](./upstream-development.md) 于 2026-12-15 更新，覆盖对话与工作区协同、正式用例写入条件和企业扩展边界。下列版本化材料保留各自发布时的设计与验证结果。
 
 ## 产品材料
 
@@ -19,15 +17,15 @@
 
 ## 工程与验收
 
-- [企业扩展与上游同步指南](./enterprise-extensions.md)涵盖工作台按钮、页面、空间 API 和手动合并上游更新。
+- [企业扩展与上游同步指南](./enterprise-extensions.md)涵盖工作台选择状态、页面、空间 API、Agent 查询工具和手动同步。
 - [自然语言端到端首轮验收报告（2026-10-09）](./test-reports/natural-language-e2e-2026-10-09.md)：真实模型完整链路、分批与取消、千条界面观察；保留4项问题及首次失败/复测证据。
 - [自然语言全量验收及修复复测报告](./test-reports/natural-language-full-acceptance-2026-10-09.md)：80条逐项判定、修复证据、性能样本与未关闭问题。
 - [自然语言深度验收评测集合（2026-10-09，80条设计场景）](./evaluations/casepilot-natural-language-eval-2026-10-09.md)：生成、修改、重写、多轮采纳、失败恢复、性能与易用性；含机器可读集合、预留表达及结果模板。
 - [自动化用例绑定上传接口](./automation-case-binding-api.md)：字段、批量上传与绑定状态。
 - [四段式用例生成与脑图端到端验收（2026-09-15）](./acceptance-four-section-mind-map-2026-09-15.md)
 - [产品原则重构与端到端验收 V1](./casepilot-product-principles-acceptance-v1.md)
-- [开发基线](./development-baseline-v1.md)
-- [开发进度](./development-progress.md)
+- [V1.2 开发基线（历史）](./development-baseline-v1.md)
+- [V0.6 开发进度（历史）](./development-progress.md)
 - [V0.2 用例管理与 QA 执行验收](./acceptance-case-management-execution-v0.2.md)
 - [V0.3 用例脑图与集合执行验收](./acceptance-mind-map-collection-execution-v0.3.md)
 - [V0.1 登录与简单生成验收（历史）](./acceptance-login-generation-v0.1.md)
@@ -68,15 +66,10 @@
 - 未执行、通过、不通过、跳过、堵塞只保存在独立执行任务中。
 - 评审是 Review Event，发布状态属于 Revision/Baseline 生命周期。
 - Candidate Revision 与 Published Revision 是版本生命周期，不作为用户可见状态列。
-- 当前运行版本已启用 AI 工作台、异步生成任务、知识来源选择和真实模型候选生成；
-  质量评分与需求覆盖仍需分层呈现，复杂文件解析与生产凭证治理属于后续服务端里程碑。
-- 正常连接状态不常驻顶部；只有异常影响操作时才提示。
+- 采纳记录表示用户选择保存候选。业务预期、需求覆盖和执行结果需要分别核验。
 
 ## 当前实现与路线图边界
 
-- V1.0 已包含新对话、历史恢复、知识索引、阻塞澄清、结构化测试说明、
-  分阶段候选生成、列表/脑图评审、正式集合交接和 QA 执行。
-- 已包含 Generation Job API、Celery Agent、Mock/真实 Provider、混合知识检索
-  与正式 Revision；外部连接器、自动化脚本与自动发布仍在路线图中。
-- V0.x 验收文件仅保留历史证据；当前资产/执行状态边界以
-  [V1.0 交互规格](./product-interaction-design.md) 和端到端测试为准。
+- 常规生成先确认目标集合，按需使用知识库和阻塞澄清。候选评审、正式集合交接及 QA 执行是独立操作。
+- 上游提供工作台选择同步及 Agent 只读工具接口，企业系统接入留在内部仓库。现有自动化用例绑定接口和脚本生成是不同能力。
+- 迭代顺序、资产写入条件和验证命令见 [上游开发基线](./upstream-development.md)。早期验收文件保留发布时的证据。

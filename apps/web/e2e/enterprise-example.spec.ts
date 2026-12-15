@@ -52,3 +52,71 @@ test("execution tasks connect the workbench, sidebar, scoped API and original ru
   await expect(page).toHaveURL(new RegExp(`/executions/tasks/${id}$`));
   await expect(page.locator(".execution-workspace")).toBeVisible();
 });
+
+test("extension actions only receive confirmed revisions during save, rollback and reload", async ({ page }) => {
+  const registration = await page.request.post(`${api}/auth/register`, { data: {
+    display_name: "Selection test", email: `scope-${crypto.randomUUID()}@casepilot.test`,
+    password: "CasePilot123!",
+  } });
+  expect(registration.status()).toBe(201);
+  const account = await registration.json();
+  const space = `${api}/spaces/${account.spaces[0].id}`;
+  const [collection] = await (await page.request.get(`${space}/collections`)).json();
+  for (const key of ["A", "B"]) {
+    const saved = await page.request.post(`${api}/collections/${collection.id}/test-cases`, {
+      data: { case_key: key, title: `Example ${key}`, module: "Auth",
+        steps: [{ action: "Sign in", expected: "Home" }] },
+    });
+    expect(saved.ok()).toBe(true);
+  }
+  const thread = await (await page.request.post(`${api}/conversations`, {
+    data: { collection_id: collection.id },
+  })).json();
+  await page.goto(`/workbench/conversations/${thread.id}`);
+  const action = page.locator(".principle-canvas").getByRole("button", { name: "Execution tasks" });
+  await expect(action).toBeEnabled();
+  const first = page.getByRole("checkbox", { name: "Select A", exact: true });
+  const second = page.getByRole("checkbox", { name: "Select B", exact: true });
+  await first.check();
+  const confirmed = async () => {
+    await expect(action).toBeEnabled();
+    await expect(action).toHaveAttribute("data-selection-version", "1");
+    await expect(action).toHaveAttribute("data-selection-count", "1");
+    await expect(first).toBeChecked();
+    await expect(second).not.toBeChecked();
+  };
+  await confirmed();
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const url = `${api}/workspaces/${thread.id}/selection`;
+  await page.route(url, async route => {
+    await delayed;
+    await route.fulfill({ status: 503, json: { detail: "selection_save_unavailable" } });
+  }, { times: 1 });
+  const pending = page.waitForRequest(url);
+  await second.check();
+  await pending;
+  try {
+    await expect(action).toBeDisabled();
+    await expect(action).toHaveAttribute("aria-busy", "true");
+    await expect(action).toHaveAttribute("data-selection-count", "0");
+    expect(await action.getAttribute("data-selection-version")).toBeNull();
+  } finally {
+    release();
+  }
+  await confirmed();
+  await page.reload();
+  await confirmed();
+
+  await first.uncheck();
+  const cleared = async () => {
+    await expect(action).toBeEnabled();
+    await expect(action).toHaveAttribute("data-selection-version", "2");
+    await expect(action).toHaveAttribute("data-selection-count", "0");
+    await expect(first).not.toBeChecked();
+    await expect(second).not.toBeChecked();
+  };
+  await cleared();
+  await page.reload();
+  await cleared();
+});

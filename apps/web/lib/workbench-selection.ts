@@ -11,7 +11,15 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
   let version = 0, epoch = 0, pending = 0;
   let failure: unknown = null;
   let tail: Promise<unknown> = Promise.resolve();
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(listener => listener());
   return {
+    // A failed save stays unavailable until a server snapshot resolves it.
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    acknowledgedVersion: () => pending || failure ? null : version,
     get version() { return version; },
     get pending() { return pending > 0; },
     rebase(next: number) {
@@ -21,11 +29,13 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
       // don't carry their rejection into waits for the refreshed selection.
       tail = pending ? tail.catch(() => undefined) : Promise.resolve();
       failure = null;
+      notify();
     },
     async wait() { await tail; if (failure) throw failure; },
     submit(input: T): Promise<R> {
       const ticket = epoch;
       pending++;
+      notify();
       const request = tail.catch(() => undefined).then(async () => {
         if (ticket !== epoch || failure) throw failure ?? new Error("Selection changed. Review it before continuing.");
         try {
@@ -34,7 +44,7 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
           version = versionOf(result);
           return result;
         } catch (error) { if (ticket === epoch) { failure = error; epoch++; } throw error; }
-      }).finally(() => { pending--; });
+      }).finally(() => { pending--; notify(); });
       tail = request;
       return request;
     },

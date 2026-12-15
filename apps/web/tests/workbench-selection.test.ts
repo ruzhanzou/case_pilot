@@ -84,3 +84,25 @@ test("rebase drains outstanding writes without inheriting their rejection or rep
   await queue.submit("new selection");
   assert.deepEqual(calls, [[0, "before refresh"], [7, "new selection"]]);
 });
+
+test("extension observers stay unavailable until the complete queue is acknowledged or recovered", async () => {
+  const queue = createSelectionQueue(async (version, target: string) => {
+    if (target === "unavailable") throw new Error("503");
+    return version + 1;
+  }, result => result);
+  const observed: (number | null)[] = [];
+  const stop = queue.subscribe(() => observed.push(queue.acknowledgedVersion()));
+  queue.rebase(1);
+  const a = queue.submit("A"), b = queue.submit("B");
+  assert.equal(queue.acknowledgedVersion(), null);
+  await Promise.all([a, b]);
+  assert.equal(queue.acknowledgedVersion(), 3);
+  assert.ok(!observed.includes(2));
+  await assert.rejects(queue.submit("unavailable"), /503/);
+  assert.equal(queue.acknowledgedVersion(), null);
+  queue.rebase(3);
+  assert.equal(queue.acknowledgedVersion(), 3);
+  stop();
+  queue.rebase(4);
+  assert.equal(observed.at(-1), 3);
+});

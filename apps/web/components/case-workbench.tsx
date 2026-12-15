@@ -1,6 +1,7 @@
 "use client";
 
 import type { WorkbenchScope } from "@/extensions/sdk";
+import { extensionSelection } from "@/extensions/scope";
 import { CodexWorkflow, workspaceFlow } from "@/components/codex-workflow";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { WorkbenchPlaylistComposer } from "@/components/workbench-playlist-composer";
@@ -139,6 +140,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Streamdown } from "streamdown";
 import { useStickToBottom } from "use-stick-to-bottom";
@@ -148,6 +150,10 @@ const defaultReviewFields = (changeSet: CaseChangeSetDto) => Object.fromEntries(
     item.ref,
     item.quality?.passed === false ? [] : item.field_diff.map((diff) => diff.field),
   ]),
+);
+
+type SelectionEdit = { id: string } & (
+  { targets: ConversationTarget[] } | { sources: { ref: string; version: string }[] }
 );
 
 type CaseWorkbenchProps = {
@@ -801,11 +807,22 @@ export function CaseWorkbench({
     return () => { active = false; };
   }, []);
 
-  const selectionSync = useRef(createSelectionQueue(
-    (version: number, input: { id: string; targets: ConversationTarget[] }) => updateWorkbenchSelection(input.id, {
-      base_version: version, action: "replace", targets: input.targets,
+  const selectedCollectionId = selectedCollection?.id ?? "";
+  const refreshNavigation = useRef({ conversationId, selectedCollectionId, epoch: 0, active: false });
+  const [selectionSync] = useState(() => createSelectionQueue(
+    (version: number, { id, ...selection }: SelectionEdit) => updateWorkbenchSelection(id, {
+      base_version: version, action: "replace", ...selection,
     }), result => canonicalSelection(result.context.workbench_selection)?.version ?? 0,
   ));
+  const acknowledgedVersion = useSyncExternalStore(
+    selectionSync.subscribe, selectionSync.acknowledgedVersion,
+    selectionSync.acknowledgedVersion,
+  );
+  const selectionPending = acknowledgedVersion === null ||
+    acknowledgedVersion !== (acknowledgedSelection?.version ?? 0) ||
+    loading || !workspace || workspace.collection_id !== selectedCollection?.id ||
+    workspace.space_id !== spaceId || Boolean(conversationId && workspace.id !== conversationId) ||
+    Boolean(scopeTransition);
   const restoreCanonicalTargets = useCallback((result: ConversationDto) => {
     const canonical = canonicalSelection(result.context.workbench_selection);
     if (!canonical) return;
@@ -818,17 +835,20 @@ export function CaseWorkbench({
   const persistTargetSelection = useCallback((next: typeof selectedTargets) => {
     if (!workspace) return;
     const id = workspace.id;
-    void selectionSync.current.submit({ id, targets: next.map(item => item.target) }).then(result => {
-      if (!selectionSync.current.pending) {
+    const navigation = refreshNavigation.current;
+    const currentScope = () => navigation.active && navigation === refreshNavigation.current;
+    void selectionSync.submit({ id, targets: next.map(item => item.target) }).then(result => {
+      if (currentScope() && !selectionSync.pending) {
         setWorkspace(current => current?.id === id ? { ...current, context: { ...current.context, workbench_selection: result.context.workbench_selection } } : current);
         restoreCanonicalTargets(result);
       }
     }).catch(async caught => {
+      if (!currentScope()) return;
       setError(caught instanceof Error ? caught.message : pick("Selection changed. Review the latest selection.", "选择范围已变化，请检查最新范围。"));
       const current = await getConversation(id).catch(() => null);
       const saved = canonicalSelection(current?.context.workbench_selection);
-      if (current && !selectionSync.current.pending && (saved?.version ?? 0) >= selectionSync.current.version) {
-        selectionSync.current.rebase(saved?.version ?? 0);
+      if (currentScope() && current && !selectionSync.pending && (saved?.version ?? 0) >= selectionSync.version) {
+        selectionSync.rebase(saved?.version ?? 0);
         if (saved) {
           restoreCanonicalTargets(current);
         } else if (!legacySelectionTargets(current.context, "").length) {
@@ -843,9 +863,9 @@ export function CaseWorkbench({
         } } : previous);
       }
     });
-  }, [workspace, restoreCanonicalTargets, pick]);
+  }, [workspace, restoreCanonicalTargets, pick, selectionSync]);
 
-  const ensureTargetSelectionSaved = async () => { await selectionSync.current.wait(); };
+  const ensureTargetSelectionSaved = async () => { await selectionSync.wait(); };
 
   const toggleTarget = useCallback(
     (target: ConversationTarget, label: string) => {
@@ -875,7 +895,6 @@ export function CaseWorkbench({
       : { kind: "case", case_ids: [testCase.id] };
   }, [candidates]);
 
-  const selectedCollectionId = selectedCollection?.id ?? "";
   const knownWorkspaceId = useRef("");
   const snapshotClock = useRef(createWorkspaceSnapshotClock());
   const applyWorkspaceResult = useCallback((result: ConversationDto) => {
@@ -933,10 +952,10 @@ export function CaseWorkbench({
     const restoredCaseId = observedSelection?.changed_by === "agent"
       ? pinnedId || savedCaseId : savedCaseId || pinnedId;
     setSelectedCaseId(restoredCaseId);
-    if (!selectionSync.current.pending) {
+    if (!selectionSync.pending) {
       const canonical = canonicalSelection(result.context.workbench_selection);
-      if (!canonical || canonical.version >= selectionSync.current.version) {
-        selectionSync.current.rebase(canonical?.version ?? 0);
+      if (!canonical || canonical.version >= selectionSync.version) {
+        selectionSync.rebase(canonical?.version ?? 0);
         if (canonical) restoreCanonicalTargets(result);
         else {
           const normalizedTargets = legacySelectionTargets(result.context, pick("Selected cases", "已选用例")).map(item => ({
@@ -960,9 +979,8 @@ export function CaseWorkbench({
     setCandidateDraft(
       restoredCandidate ? structuredClone(restoredCandidate) : null,
     );
-  }, [selectedCollectionId, selectedCollection?.lifecycle_status, setCandidateDraft, setSelectedBriefVersion, setArtifactOpen, pick, restoreCanonicalTargets]);
+  }, [selectedCollectionId, selectedCollection?.lifecycle_status, setCandidateDraft, setSelectedBriefVersion, setArtifactOpen, pick, restoreCanonicalTargets, selectionSync]);
   // A new epoch also invalidates an A → B → A navigation and unmount.
-  const refreshNavigation = useRef({ conversationId, selectedCollectionId, epoch: 0, active: false });
   useLayoutEffect(() => {
     const identity = { conversationId, selectedCollectionId, epoch: refreshNavigation.current.epoch + 1, active: true };
     refreshNavigation.current = identity;
@@ -1443,11 +1461,11 @@ export function CaseWorkbench({
     try {
       const targets: ConversationTarget[] = selectedIds.length ? Array.from({ length: Math.ceil(selectedIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: selectedIds.slice(index * 100, (index + 1) * 100) }))
         : selectedTask.operation ? [{ kind: "previous_result", source_operation_id: selectedTask.operation.id }] : [];
-      await selectionSync.current.submit({ id: workspace.id, targets });
+      await selectionSync.submit({ id: workspace.id, targets });
       const turn = await sendConversationMessage(workspace.id, {
         content,
         modelId: effectiveModelId, scope: "current", intentOverride: intent,
-        selectionVersion: selectionSync.current.version,
+        selectionVersion: selectionSync.version,
         sourceOperationId: selectedTask.operation?.id,
         targets,
       });
@@ -1477,9 +1495,9 @@ export function CaseWorkbench({
         setCandidateDraft(structuredClone(saved));
         await refreshWorkspace();
       }
-      await selectionSync.current.submit({ id: workspace.id, targets: [target] });
+      await selectionSync.submit({ id: workspace.id, targets: [target] });
       const turn = await sendConversationMessage(workspace.id, {
-        content, modelId: effectiveModelId, scope: "current", intentOverride: "CASE_MODIFY", targetScope: "selected", selectionVersion: selectionSync.current.version,
+        content, modelId: effectiveModelId, scope: "current", intentOverride: "CASE_MODIFY", targetScope: "selected", selectionVersion: selectionSync.version,
         targets: [target], knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       });
       setPolishOpen(false);
@@ -1597,7 +1615,7 @@ export function CaseWorkbench({
       content, workbenchAction, contextOptions, modelId: effectiveModelId, scope: "current",
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
-      selectionVersion: selectionSync.current.version,
+      selectionVersion: selectionSync.version,
     }, observer).finally(() => {
       if (knownWorkspaceId.current === workspace.id) setPendingMessage(null);
     });
@@ -1636,13 +1654,12 @@ export function CaseWorkbench({
   const selectPins = (pins: {ref: string; version: string}[], compose = false) =>
     workflowAction(async () => {
       if (!workspace) return;
-      const result = await updateWorkbenchSelection(workspace.id, {
-        base_version: selectionSync.current.version, action: "replace",
-        sources: pins.map(({ref, version}) => ({ref, version})),
-      });
+      const result = await selectionSync.submit({
+        id: workspace.id,
+        sources: pins.map(({ ref, version }) => ({ ref, version })),
+      }).finally(refreshWorkspace);
       const selection = canonicalSelection(result.context.workbench_selection);
       const rows = workbenchPlaylistCases(selection, selectedCollectionId, cases);
-      await refreshWorkspace();
       setViewMode("list");
       if (!compose) return;
       if (rows.length !== pins.length) throw new Error(pick("Reload the case list.", "请刷新用例列表后重试。"));
@@ -1665,7 +1682,7 @@ export function CaseWorkbench({
         content: pick("Review the selected cases for executable steps and verifiable expected results.",
           "审阅所选用例的步骤可执行性与预期结果可验证性。"),
         modelId: effectiveModelId, scope: "current", intentOverride: "CASE_REVIEW", targetScope: "selected",
-        targetCaseIds: playlistCases.map(row => row.id), selectionVersion: selectionSync.current.version,
+        targetCaseIds: playlistCases.map(row => row.id), selectionVersion: selectionSync.version,
         useSpaceKnowledge: false, inheritAttachments: false,
       }, observer);
       if (observer.isCurrent?.() === false || scopeRecovery.current) return;
@@ -1751,7 +1768,7 @@ export function CaseWorkbench({
             documentIds: pendingDocumentIds,
             useSpaceKnowledge,
             sourceOperationId: refinementSourceId || undefined,
-            selectionVersion: selectionSync.current.version,
+            selectionVersion: selectionSync.version,
             targets: structuredTargets,
           }, requestObserver);
       if (requestObserver.isCurrent?.() === false) return;
@@ -2215,9 +2232,9 @@ export function CaseWorkbench({
     setError("");
     setNotice("");
     try {
-      await selectionSync.current.submit({ id: workspace.id, targets: Array.from({ length: Math.ceil(caseIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: caseIds.slice(index * 100, (index + 1) * 100) })) });
+      await selectionSync.submit({ id: workspace.id, targets: Array.from({ length: Math.ceil(caseIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: caseIds.slice(index * 100, (index + 1) * 100) })) });
       const turn = await sendConversationMessage(workspace.id, {
-        selectionVersion: selectionSync.current.version,
+        selectionVersion: selectionSync.version,
         content: duplicate
           ? "删除选中的重复用例；保留用例已在检查计划中指定。"
           : "删除选中的用例。",
@@ -3100,8 +3117,11 @@ export function CaseWorkbench({
               mode: "workspace",
               collectionId: selectedCollection.id,
               conversationId: workspace?.id ?? conversationId,
-              selectedCaseIds: cases.filter(row => selectedIds.has(row.id)).map(row => row.id),
-              busy: loading || !workspace || conversationRunning,
+              ...extensionSelection(
+                acknowledgedSelection, playlistCases, selectedCollection.id,
+                selectionPending,
+              ),
+              busy: conversationRunning || selectionPending,
             })}
             {visibleCases.length > 0 && !artifactOpen && (viewMode === "list" || viewMode === "map") && (
               <button
@@ -3470,9 +3490,9 @@ export function CaseWorkbench({
                 onClick={() => { setSelectedTargets([]); setRewriteTargets([]); persistTargetSelection([]); }}>
                 {pick("Clear selection", "清空选择")}
               </button>}
-              <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.current.pending}
+              <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.pending}
                 onClick={() => void reviewSelectedCases()}>{pick("Review selected cases", "审阅所选用例")}</button>
-              <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.current.pending}
+              <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.pending}
                 onClick={() => { setPlaylistDraftScope(scope => scope === playlistScope ? "" : playlistScope); setMobilePane("conversation"); }}
                 aria-expanded={playlistDraftScope === playlistScope}>{pick("Create playlist", "创建 Playlist")}</button>
             </div>}

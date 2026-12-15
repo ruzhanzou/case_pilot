@@ -626,6 +626,9 @@ def classify_intent(
     if phase == "brief_review":
         if question_like and not generation_request:
             return "KNOWLEDGE_QA", 0.94
+        # A direct answer to a brief question can omit the verb “补充”.
+        if re.match(r"^(?:测试对象|成功标准)\s*(?:是|为|[:：])\s*[^\s，。！？?]", normalized):
+            return "CASE_GENERATE", 0.97
         if any(term in normalized for term in ("补充", "增加", "覆盖", "修改", "调整")):
             return "CASE_GENERATE", 0.97
         if re.fullmatch(r"(?:继续|照这个|按这个|改一下)[吧。！!]?", normalized):

@@ -1283,6 +1283,10 @@ class WorkbenchTools:
             )
         )
         from dataclasses import replace
+
+        from casepilot_api.extension_tools import enterprise_specs
+
+        specs.extend(enterprise_specs(self))
         return [replace(spec, diagnostic_context=lambda name=spec.name: self.diagnostic_context(
             selection=name in {"select_assets", "select_collection"})) for spec in specs]
 

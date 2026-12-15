@@ -129,7 +129,11 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             return tool.handler(args)
         return replace(tool, handler=handler)
 
-    specs = [spec for spec in bridge.specs() if spec.name in _INITIAL_TOOLS]
+    specs = [
+        spec for spec in bridge.specs()
+        if spec.name in _INITIAL_TOOLS
+        or (not action and spec.effect == "read" and spec.name.startswith("enterprise_"))
+    ]
     history = service._agent_conversation_memory(
         bridge.db, bridge.conversation.id, limit=MAX_HISTORY_MESSAGES,
         exclude_message_id=bridge.durable_run.root_message_id,
