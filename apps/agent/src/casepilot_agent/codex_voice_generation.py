@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,7 +25,9 @@ from casepilot_agent.contracts import (
     SourceRef,
     TestCaseDraft,
     TestStep,
+    is_vague_test_validation,
 )
+from casepilot_agent.skills import voice_design_guidance
 
 VOICE_SKILL_IDS = (
     "context-builder",
@@ -45,7 +48,9 @@ BASE_INSTRUCTIONS = (
     "引用真实传入的证据 ID；证据有冲突就说明。"
     "证据 ID 只能作为引用，不代表已完成语义审核。"
     "每条用例至少有一个操作和一个有依据、可观察的预期。"
-    "同一行可以只写操作（expected 为空且 evidence_ids 为空），"
+    "操作与校验点分别按顺序填写，数量可不同，空缺项用空字符串。"
+    "不得用“正常”“符合预期”代替可判断的具体结果。"
+    "没有校验点的行 evidence_ids 为空，"
     "但每个非空 expected 必须引用至少一个证据 ID。"
     "模块、用例类型、优先级和标签是设计建议，不是产品事实。"
     "无法确认的预期写进 review_notes，不写成通过条件；"
@@ -119,24 +124,36 @@ class _OutputModel(BaseModel):
 
 
 class _Step(_OutputModel):
-    action: str = Field(max_length=4000)
-    expected: str = Field(max_length=4000)
-    evidence_ids: list[str] = Field(max_length=8)
+    action: str = Field(max_length=4000, description=TestStep.model_fields["action"].description)
+    expected: str = Field(
+        max_length=4000, description=TestStep.model_fields["expected"].description,
+    )
+    evidence_ids: list[str] = Field(
+        max_length=8, description="仅引用支持本行预期的证据 ID。无预期时填 []。",
+    )
 
 
 class _Case(_OutputModel):
-    title: str = Field(min_length=1, max_length=300)
+    title: str = Field(
+        min_length=1, max_length=300, description=TestCaseDraft.model_fields["title"].description,
+    )
     module: str = Field(min_length=1, max_length=120)
     case_type: str = Field(min_length=1, max_length=120)
     priority: Priority
     tags: list[str] = Field(max_length=12)
-    preconditions: list[str] = Field(max_length=10)
+    preconditions: list[str] = Field(
+        max_length=10, description=TestCaseDraft.model_fields["preconditions"].description,
+    )
     steps: list[_Step] = Field(min_length=1, max_length=4)
 
 
 class _DraftOutput(_OutputModel):
     cases: list[_Case] = Field(max_length=_MAX_CASES)
     review_notes: list[str] = Field(max_length=16)
+
+
+# Workbench tools and phased writers add fields to their own schema copies.
+_DRAFT_SCHEMA = _DraftOutput.model_json_schema()
 
 
 @dataclass(frozen=True)
@@ -192,27 +209,30 @@ def build_generation_request(
     if len(refs) > _MAX_EVIDENCE:
         raise VoiceGenerationError("generation_evidence_limit")
     # Do not silently pass an unbounded corpus to the model.
+    excerpts = [
+        {
+            "id": key,
+            "label": source.label[:200],
+            "locator": source.locator[:300],
+            "excerpt": source.excerpt[:1600],
+        }
+        for key, source in refs.items() if key != "REQ-1"
+    ]
     prompt = json.dumps(
         {
             "task": "生成可审阅的测试用例草稿。引用对应预期的证据 ID。",
             "max_cases": max_cases,
             "requirement": requirement,
             "requirement_id": "REQ-1",
-            "evidence": [
-                {
-                    "id": key,
-                    "label": source.label[:200],
-                    "locator": source.locator[:300],
-                    "excerpt": source.excerpt[:1600],
-                }
-                for key, source in refs.items() if key != "REQ-1"
-            ],
+            "evidence": excerpts,
         },
         ensure_ascii=False,
     )
-    schema = _DraftOutput.model_json_schema()
+    schema = deepcopy(_DRAFT_SCHEMA)
     schema["properties"]["cases"]["maxItems"] = max_cases
-    instructions = BASE_INSTRUCTIONS
+    instructions = BASE_INSTRUCTIONS + voice_design_guidance(
+        requirement, *(item["excerpt"] for item in excerpts),
+    )
     if skills is not None:
         instructions += "\n\n" + skills.instructions()
     return GenerationRequest(
@@ -222,6 +242,19 @@ def build_generation_request(
         max_cases,
         tuple(refs.items()),
         skills.fingerprint if skills else None,
+    )
+
+
+def _normalized(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
+def _execution_key(case: _Case) -> tuple[tuple[str, ...], ...]:
+    """Keep action order, ignoring test titles and the row alignment of checkpoints."""
+    return (
+        tuple(sorted(_normalized(item) for item in case.preconditions)),
+        tuple(_normalized(step.action) for step in case.steps if step.action.strip()),
+        tuple(sorted(_normalized(step.expected) for step in case.steps if step.expected.strip())),
     )
 
 
@@ -243,6 +276,7 @@ def validate_generation_output(
         raise VoiceGenerationError("generation_case_limit_exceeded")
     refs = dict(request.evidence)
     titles: set[str] = set()
+    similar: dict[tuple[tuple[str, ...], ...], list[str]] = {}
     drafts = []
     step_evidence = []
     notes = [note.strip() for note in parsed.review_notes if note.strip()]
@@ -251,7 +285,7 @@ def validate_generation_output(
     if not parsed.cases and not notes:
         raise VoiceGenerationError("generation_missing_drafts_or_blocker")
     for case in parsed.cases:
-        title_key = re.sub(r"\s+", "", case.title).casefold()
+        title_key = _normalized(case.title)
         if not title_key or title_key in titles:
             raise VoiceGenerationError("generation_duplicate_or_empty_title")
         titles.add(title_key)
@@ -264,6 +298,8 @@ def validate_generation_output(
                 raise VoiceGenerationError("generation_blank_step")
             if bool(expected) != bool(step.evidence_ids):
                 raise VoiceGenerationError("generation_expected_evidence_mismatch")
+            if is_vague_test_validation(expected):
+                raise VoiceGenerationError("generation_vague_test_validation")
             for source_id in step.evidence_ids:
                 if source_id not in refs:
                     raise VoiceGenerationError("generation_unknown_evidence")
@@ -295,6 +331,10 @@ def validate_generation_output(
             )
         )
         step_evidence.append(tuple(refs_by_step))
+        similar.setdefault(_execution_key(case), []).append(str(len(drafts)))
+    groups = ["第" + "、".join(rows) + "条" for rows in similar.values() if len(rows) > 1]
+    if groups:
+        notes.insert(0, f"请核对{'，'.join(groups)}是否重复。各组内前置条件、操作和校验点相似。")
     return GenerationResult(drafts, notes, tuple(step_evidence))
 
 

@@ -213,7 +213,7 @@ class AgentsSdkProvider:
         else:
             model = OpenAIChatCompletionsModel(model=resolved_model, openai_client=client)
         generation_skill = (
-            load_test_case_generation_skill()
+            load_test_case_generation_skill(stage)
             if stage != "test_case.rewritten"
             and stage.startswith(
                 (

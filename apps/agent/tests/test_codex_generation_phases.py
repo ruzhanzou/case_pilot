@@ -22,10 +22,12 @@ class Server:
         self.source_id = source_id
         self.threads = 0
         self.calls = []
+        self.instructions = []
 
     def start_thread(self, **kwargs):
         assert kwargs["ephemeral"] and kwargs["disable_environment"]
         assert not kwargs["dynamic_tools"]
+        self.instructions.append(kwargs["developer_instructions"])
         self.threads += 1
         return str(self.threads)
 
@@ -76,6 +78,49 @@ def test_unrecognized_context_evidence_stops_the_pipeline():
     with pytest.raises(VoiceGenerationError, match="generation_unknown_evidence"):
         generate_with_phases(server, build_generation_request("已确认需求"), skills)
     assert len(server.calls) == 1
+
+
+def test_voice_methods_reach_design_writer_and_blind_reviewer_only():
+    server = Server()
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    generate_with_phases(server, build_generation_request("VoiceAI 现场语音提醒"), skills)
+    assert ["首个可听声音" in s for s in server.instructions] == [False, True, True, True]
+    assert "cases" not in server.calls[2][1]
+
+
+def test_no_supported_points_returns_blocker_without_writer_or_review_calls():
+    class NoPoints(Server):
+        def run_turn(self, thread_id, text, **kwargs):
+            self.calls.append(json.loads(text))
+            return SimpleNamespace(text='{"points":[]}')
+
+    server = NoPoints()
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    result = generate_with_phases(
+        server, build_generation_request("语音提醒"), skills, workbench_context={},
+        allow_rework=True,
+    )
+    assert len(server.calls) == server.threads == 1
+    assert not result.drafts.cases and result.review.blocking
+    assert result.review.findings and [u.phase for u in result.usage] == ["points"]
+
+
+def test_unlinked_point_is_a_visible_gap_even_if_the_reviewer_misses_it():
+    class Incomplete(Server):
+        def run_turn(self, thread_id, text, **kwargs):
+            response = super().run_turn(thread_id, text, **kwargs)
+            if len(self.calls) == 2:
+                points = json.loads(response.text)["points"]
+                points.append({"objective": "外放重播", "evidence_ids": ["REQ-1"]})
+                return SimpleNamespace(text=json.dumps({"points": points}))
+            if len(self.calls) == 5:
+                return SimpleNamespace(text='{"findings":[],"blocking":false}')
+            return response
+
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    result = generate_with_phases(Incomplete(), build_generation_request("现场和外放"), skills)
+    assert not result.review.blocking
+    assert "TP-2 外放重播" in result.drafts.review_notes[0]
 
 
 def test_case_cannot_link_unissued_point(monkeypatch):
@@ -162,6 +207,7 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_conte
         assert not result.review.blocking
         assert len(calls) == (9 if workbench_context is None else 7)
         assert list(calls[-2][1]["points"]) == ["TP-1"]
+        assert calls[-2][1]["max_cases"] == base.max_cases - 1
         assert calls[-1][1]["cases"]["cases"][0] == stable
         assert calls[-1][1]["new_authorized_evidence"][0]["id"] == "E-rule"
         assert set(tuple(ids) for case in result.drafts.step_evidence_ids for ids in case) == {

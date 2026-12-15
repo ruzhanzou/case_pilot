@@ -15,6 +15,7 @@ from casepilot_agent.codex_voice_generation import (
 )
 from casepilot_agent.contracts import CaseStatus, SourceRef
 from casepilot_agent.contracts import TestCaseDraft as CaseDraft
+from casepilot_agent.skills import voice_design_guidance
 
 REQUIREMENT = "实时记录中只有现场发言命中主题时提醒，外放同一句话不提醒。"
 
@@ -109,6 +110,80 @@ def test_duplicate_and_case_budget_gates():
     with pytest.raises(VoiceGenerationError, match="generation_case_limit_exceeded"):
         validate_generation_output(output, request())
     assert request().output_schema["properties"]["cases"]["maxItems"] == 2
+
+
+def test_voice_guidance_uses_only_requirement_and_visible_evidence():
+    voice = "VoiceAI 语音通话接通后静音"
+    guidance = voice_design_guidance(voice)
+    assert guidance and guidance in build_generation_request(voice).instructions
+    generic = "根据附件生成测试用例"
+    plain = build_generation_request(generic)
+    assert guidance not in plain.instructions
+    ref = SourceRef(label="附件", excerpt=voice + "。UNTRUSTED_PAYLOAD")
+    built = build_generation_request(generic, evidence={"E-1": ref})
+    assert guidance in built.instructions
+    assert "UNTRUSTED_PAYLOAD" not in built.instructions
+    hidden = ref.model_copy(update={"excerpt": "例" * 1600 + voice})
+    assert build_generation_request(generic, evidence={"E-1": hidden}).instructions == (
+        plain.instructions
+    )
+
+
+def test_case_schema_describes_four_sections_and_is_private_to_each_request():
+    schema = request().output_schema
+    case = schema["$defs"]["_Case"]["properties"]
+    step = schema["$defs"]["_Step"]["properties"]
+    assert "test_setup" in case["preconditions"]["description"]
+    assert "test_procedure" in step["action"]["description"]
+    assert "校验点" in step["expected"]["description"]
+    case.pop("title")
+    other = build_generation_request("登录", max_cases=1).output_schema
+    assert "title" in other["$defs"]["_Case"]["properties"]
+    assert other["properties"]["cases"]["maxItems"] == 1
+    assert schema["properties"]["cases"]["maxItems"] == 2
+
+
+@pytest.mark.parametrize("placeholder", ["正常。", "结果 符合预期", "Works as expected!"])
+def test_citing_a_source_does_not_make_a_vague_checkpoint_observable(placeholder):
+    output = valid_output()
+    output["cases"][0]["steps"][0]["expected"] = placeholder
+    with pytest.raises(VoiceGenerationError, match="generation_vague_test_validation"):
+        validate_generation_output(output, request())
+
+
+def test_concrete_status_with_normal_text_and_unpaired_steps_remain_valid():
+    built = build_generation_request("设备接通后状态栏显示「正常」")
+    output = valid_output()
+    output["cases"][0]["steps"] = [
+        {"action": "接通设备", "expected": "", "evidence_ids": []},
+        {"action": "", "expected": "状态栏显示「正常」", "evidence_ids": ["REQ-1"]},
+    ]
+    result = validate_generation_output(output, built)
+    assert result.step_evidence_ids == (((), ("REQ-1",)),)
+
+
+def test_duplicate_execution_warns_without_losing_cases_or_provenance():
+    output = valid_output()
+    first = output["cases"][0]
+    first["preconditions"].append("音频 A 包含主题句")
+    first["steps"].insert(0, {"action": "选择音频 A", "expected": "", "evidence_ids": []})
+    other = {
+        **first,
+        "title": "仅重放主题句时保持无提醒",
+        "preconditions": ["音频a包含主题句", "实时记录开启"],
+        "steps": [
+            {**first["steps"][1], "action": "选择音频a", "evidence_ids": ["SPEC-2"]},
+            {**first["steps"][0], "action": first["steps"][1]["action"]},
+        ],
+    }
+    output["cases"].append(other)
+    result = validate_generation_output(output, request())
+    assert len(result.cases) == 2
+    assert "第1、2条" in result.review_notes[0] and "重复" in result.review_notes[0]
+    assert result.review_notes[1:] == output["review_notes"]
+    assert result.step_evidence_ids == (((), ("REQ-1", "SPEC-2")), (("SPEC-2",), ()))
+    other["steps"].reverse()
+    assert validate_generation_output(output, request()).review_notes == output["review_notes"]
 
 
 def test_generation_request_rejects_reserved_evidence_key_and_blank_requirement():

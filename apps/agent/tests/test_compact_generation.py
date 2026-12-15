@@ -532,7 +532,7 @@ def test_batch_configuration_preserves_coverage(size, concurrency, count):
 
             return OutputQuantity()
         calls.append(payload)
-        assert payload["prompt_version"] == "case-batch-v15-risk-scope"
+        assert payload["prompt_version"] == "case-batch-v16-scoped-sources"
         assert payload["batch_count"] <= size
         return execute(stage, instruction, payload, result_type, model_id)
 

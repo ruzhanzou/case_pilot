@@ -15,4 +15,4 @@ Turn the stated test object, conversation context, and retrieved evidence into t
 - Produce candidates only. Formal cases require an explicit user commit.
 - Ask for clarification only when the test object itself is missing.
 
-Read [references/output-contract.md](references/output-contract.md) when producing structured artifacts. Read [references/quality-gates.md](references/quality-gates.md) before finalizing candidates.
+Use [the output contract](references/output-contract.md) for structured artifacts and [quality gates](references/quality-gates.md) before finalizing candidates. For voice scenarios consult [VoiceAI design](references/voice-ai.md). In hosted stages use only supplied guidance and the current schema.

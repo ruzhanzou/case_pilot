@@ -18,6 +18,7 @@ from casepilot_agent.codex_voice_generation import (
     _Server,
     validate_generation_output,
 )
+from casepilot_agent.skills import voice_design_guidance
 
 
 class _Strict(BaseModel):
@@ -117,6 +118,10 @@ def generate_with_phases(
     evidence_ids = {key for key, _ in request.evidence}
     source = json.loads(request.prompt)
     source["design_goal_not_product_evidence"] = goal[:500]
+    voice = voice_design_guidance(
+        source["requirement"], *(item["excerpt"] for item in source["evidence"]),
+        (workbench_context or {}).get("scope", ""),
+    )
     hints = [
         {key: str(hit.get(key, ""))[:480] for key in ("title", "locator", "excerpt", "revision")}
         for hit in knowledge_hints[:8]
@@ -125,7 +130,6 @@ def generate_with_phases(
     def check_cancelled():
         if cancelled is not None and cancelled():
             raise VoiceGenerationError("generation_phase_cancelled")
-
 
     def start(skill: str, *, reconcile=False):
         check_cancelled()
@@ -140,6 +144,8 @@ def generate_with_phases(
             "Follow the explicit task scope; general domain suggestions are not mandatory.\n"
             + docs[skill]
         )
+        if skill != "context-builder":
+            instruction += voice
         if reconcile:
             instruction += (
                 "\nApply the following Context Maintainer guidance only to this turn-local "
@@ -244,6 +250,15 @@ def generate_with_phases(
         raise VoiceGenerationError("generation_phase_point_limit")
     if any(set(point.evidence_ids) - evidence_ids for point in points.points):
         raise VoiceGenerationError("generation_unknown_evidence")
+    if not points.points:
+        # No point can be linked to a case. Do not spend three more turns on an empty scope.
+        gaps = (context.open_questions if context else []) or [
+            "当前依据没有可展开的测试点，请核对测试范围和可观察的预期。"
+        ]
+        return PhasedGeneration(
+            context, points, GenerationResult([], gaps), Review(findings=gaps, blocking=True),
+            tuple(usage),
+        )
     reviewer = start("test-case-reviewer")
     checklist = model(
         "review_checklist", reviewer,
@@ -263,24 +278,28 @@ def generate_with_phases(
         "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8,
     }
     case_item_schema["required"].append("point_ids")
-    def write_cases(phase, feedback=(), only=None):
-        target_points = indexed_points if only is None else {
-            key: indexed_points[key] for key in only
-        }
+
+    def write_cases(phase, feedback=(), only=None, reserved=0):
+        target_points = {k: v for k, v in indexed_points.items() if only is None or k in only}
         relevant_ids = {eid for point in target_points.values() for eid in point["evidence_ids"]}
         payload = {
             "task": "Produce case drafts only for supported points. Link every case to point_ids. "
-            "Use short evidence excerpts and only assert outcomes supported by them.",
+            "Cover each issued point or explain the gap in review_notes. Each nonempty "
+            "expected needs evidence_ids from its linked points. Do not invent outcomes.",
             "scope": source["requirement"], "points": target_points,
             "evidence": [item for item in source["evidence"] if item["id"] in relevant_ids],
-            "max_cases": request.max_cases,
+            "max_cases": request.max_cases - reserved,
         }
         if feedback:
             payload["review_findings_not_product_evidence"] = list(feedback[:8])
             payload["correction"] = (
                 "Rework only substantiated findings. Do not invent missing facts or weaken gates."
             )
-        raw = turn(phase, start("test-case-generator"), payload, case_schema)
+        schema = case_schema
+        if reserved:
+            schema = deepcopy(case_schema)
+            schema["properties"]["cases"]["maxItems"] = payload["max_cases"]
+        raw = turn(phase, start("test-case-generator"), payload, schema)
         if not isinstance(raw, dict) or not isinstance(raw.get("cases"), list):
             raise VoiceGenerationError("generation_phase_output_invalid")
         if only is not None and (
@@ -295,8 +314,6 @@ def generate_with_phases(
         return raw
 
     def validate_cases(raw):
-        if raw["cases"] and not indexed_points:
-            raise VoiceGenerationError("generation_phase_cases_without_points")
         wire_cases = []
         linked_points = []
         for case in raw["cases"]:
@@ -319,8 +336,12 @@ def generate_with_phases(
             if any(set(step) - scoped_refs for step in step_refs):
                 raise VoiceGenerationError("generation_phase_unlinked_case_evidence")
             linked_drafts.append(case.model_copy(update={"test_point_ids": ids}))
-        drafts = replace(drafts, cases=linked_drafts)
-        return drafts
+        covered = {key for ids in linked_points for key in ids}
+        missing = [key for key in indexed_points if key not in covered]
+        if missing:
+            names = [f"{key} {indexed_points[key]['objective'][:60]}" for key in missing]
+            drafts.review_notes.insert(0, "未关联候选用例的测试点：" + "、".join(names))
+        return replace(drafts, cases=linked_drafts)
 
     def audit(phase, raw, added_evidence=()):
         return model(
@@ -349,7 +370,10 @@ def generate_with_phases(
             raw = write_cases("cases_rework", review.findings)
             drafts = validate_cases(raw)
             review = audit("review_rework", raw)
-        elif refresh_evidence and gap.point_id in indexed_points:
+        elif (refresh_evidence and gap.point_id in indexed_points and (
+            len(raw["cases"]) < request.max_cases
+            or any(gap.point_id in case["point_ids"] for case in raw["cases"])
+        )):
             check_cancelled()
             refreshed = refresh_evidence(gap.query.strip())
             added = [row for row in json.loads(refreshed.prompt)["evidence"]
@@ -396,9 +420,11 @@ def generate_with_phases(
                     ):
                         raise VoiceGenerationError("generation_unknown_evidence")
                     indexed_points[gap.point_id] = repaired.model_dump()
-                    fixed = write_cases("cases_repair", review.findings, only=affected)
                     survivors = [case for case in raw["cases"]
                                  if not affected.intersection(case["point_ids"])]
+                    fixed = write_cases(
+                        "cases_repair", review.findings, only=affected, reserved=len(survivors),
+                    )
                     raw = {"cases": [*survivors, *fixed["cases"]],
                            "review_notes": fixed.get("review_notes", [])}
                     drafts = validate_cases(raw)

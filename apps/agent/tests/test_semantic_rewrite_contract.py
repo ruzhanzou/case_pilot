@@ -67,6 +67,19 @@ def test_system_identity_remains_locally_enforced():
     model.complete.assert_not_called()
 
 
+def test_spurious_expected_result_stops_before_review_but_legacy_text_is_preserved():
+    model = provider()
+    draft = candidate()
+    draft.proposed.steps[0].expected = "符合预期。"
+    request = RewriteRequest(test_case=original(), instruction="修改标题，其他内容保持不变")
+    with pytest.raises(RewriteContentError, match="可观察"):
+        validate_rewrite_candidate(request, draft, model)
+    model.complete.assert_not_called()
+    request.test_case.steps[0].expected = draft.proposed.steps[0].expected
+    validate_rewrite_candidate(request, draft, model)
+    model.complete.assert_called_once()
+
+
 def test_semantic_validation_failure_never_uses_regex_fallback():
     model = provider()
     model.complete.side_effect = TimeoutError()

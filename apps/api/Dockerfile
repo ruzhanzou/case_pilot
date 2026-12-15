@@ -15,6 +15,7 @@ COPY apps/api /app/apps/api
 COPY enterprise/api /app/enterprise/api
 # API Responses adapters and uploaded-case validation share pure Agent contracts.
 COPY apps/agent/src /app/apps/agent/src
+COPY apps/agent/skills /app/apps/agent/skills
 
 EXPOSE 8000
 

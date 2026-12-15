@@ -43,6 +43,9 @@ def build(monkeypatch, *, blocking):
         assert kwargs["workbench_context"] == (drafts.pack["review"] if drafts.pack else {})
         return SimpleNamespace(
             drafts=object(), usage=[],
+            points=SimpleNamespace(points=[SimpleNamespace(
+                model_dump=lambda **_: {"objective": "现场提醒", "evidence_ids": ["REQ-1"]},
+            )]),
             review=SimpleNamespace(blocking=blocking, findings=["检查观察结果"], evidence_gap=None),
         )
 
@@ -63,6 +66,7 @@ def test_phase_tool_dispatch_respects_review(monkeypatch, blocking):
     tool = drafts.generation_tool()
     assert tool.name == "generate_case_drafts"
     outcome = tool.handler({"goal": "生成草稿"})
+    assert drafts.phase_report["test_points"]["TP-1"]["objective"] == "现场提醒"
     if blocking:
         assert outcome["error_code"] == "codex_generation_review_blocked"
         assert not staged

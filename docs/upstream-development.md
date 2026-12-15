@@ -25,6 +25,7 @@
 | 在 Codex 工作区生成候选 | 输入框上方的 Context 开关默认关闭，可直接生成。开启后有关键缺口先查授权资料，无法确定就追问，补充后自动显示结果 | Context Pack 先展示范围、规则、约束与依据，暂不生成测试点。一次操作生成候选并跳到列表。候选记录所用版本，直接生成不引用 Pack，入库仍需明确确认 | [上下文与引用](../apps/web/e2e/context-pack.spec.ts) · [真实模型](../apps/web/e2e/context-live.spec.ts) · [开关与检索](../apps/api/tests/test_codex_context_build.py) |
 | 需求不完整，随后补充测试对象 | 追问缺失信息，允许继续提问 | 阻塞项未解决时禁止确认规划。补充后按新版本审阅测试点，旧版本不能覆盖当前规划 | [知识与澄清](../apps/web/e2e/agent-knowledge-flow.spec.ts) |
 | 选择测试点并生成 | 进度、完成与失败对应当前请求 | 候选保留测试点归属，可单独审阅。只有用户明确采纳的内容才进入正式集合，刷新可追溯 | [语音通话](../apps/web/e2e/doubao-voice-flow.spec.ts) · [部分采纳](../apps/api/tests/test_partial_generation_commit.py) |
+| 生成 VoiceAI 候选并连续改写 | 说清话轮、触发条件与可观察结果，缺少时延口径时不猜测阈值。Codex 标注疑似重复与未关联候选的测试点 | 局部修改以选中的最新版本为准，只改操作时保留原预期和引用。改写失败不扩大范围，正式写入仍需确认 | [生成规范](test-case-generation-standard.md) · [批量生成](../apps/agent/tests/test_compact_review.py) · [连续改写](../apps/api/tests/test_codex_draft_revision.py) · [真实模型](../apps/api/tests/test_codex_voice_workflow.py) |
 | 勾选后连续调整、切换或刷新 | 发起操作时使用已确认的范围和版本 | 保存中禁止带旧目标执行。失败后恢复服务端选择，失效或混合选择禁止扩展按子集执行 | [选择恢复](../apps/web/e2e/workbench-selection-recovery.spec.ts) · [示例扩展](../apps/web/e2e/enterprise-example.spec.ts) |
 | 查询、改写或删除用例 | 查询只读。范围有歧义时先澄清，写入必须有可核对的目标、差异和确认 | 查询保留待确认的修改。取消不写入，确认时复核范围与版本。失败不显示为成功 | [待确认时查询](../apps/web/e2e/qa-dialogue-depth.spec.ts)（真实模型） · [修改验收](../apps/web/e2e/case-modification-acceptance.spec.ts) |
 

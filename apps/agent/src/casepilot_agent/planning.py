@@ -53,6 +53,7 @@ from casepilot_agent.planning_sources import (
     validate_primary_sources,
 )
 from casepilot_agent.reuse import ReuseAnalysis
+from casepilot_agent.skills import voice_design_guidance
 
 
 def evidence_batches(context: dict[str, Any], budget: int = 18000) -> list[dict[str, Any]]:
@@ -601,6 +602,13 @@ def build_planning(
             asyncio.set_event_loop(runner.get_loop())
             check_cancelled()
             common, feature_slice = groups[index]
+            point_instruction = TEST_POINT_DESIGN_INSTRUCTION + voice_design_guidance(
+                requirement.test_object,
+                requirement.summary,
+                common["context"].get("user_input", ""),
+                *(feature.name + feature.description for feature in feature_slice),
+                *(e.get("excerpt", "") for e in common["context"].get("evidence", [])),
+            )
             common = {**common, "reserved_outputs": deepcopy(list(reserved_outputs))}
             quota = sum(feature_budget[f.id] for f in feature_slice)
             count = quota if target_count is not None else min(POINTS_PER_BATCH, quota)
@@ -893,7 +901,7 @@ def build_planning(
                 try:
                     plan = complete(
                         "test_point.generated",
-                        TEST_POINT_DESIGN_INSTRUCTION
+                        point_instruction
                         + "\n"
                         + COVERAGE_INSTRUCTION
                         + "\n【本批输出约束】\n"
@@ -1008,7 +1016,7 @@ def build_planning(
                 )
                 filled = complete(
                     "test_point.generated",
-                    TEST_POINT_DESIGN_INSTRUCTION
+                    point_instruction
                     + "\n"
                     + COVERAGE_INSTRUCTION
                     + "\n只补coverage_gaps；保留existing_plan的所有原点、原ID和内容，完整返回。"

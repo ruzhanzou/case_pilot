@@ -1,5 +1,6 @@
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -38,6 +39,7 @@ from casepilot_agent.contracts import (
     StructuredResultT,
     TestCaseBatch,
     TestPointPlan,
+    is_vague_test_validation,
 )
 from casepilot_agent.planning import planned_module
 from casepilot_agent.rewrite_guards import (
@@ -46,6 +48,7 @@ from casepilot_agent.rewrite_guards import (
     preservation_error,
     reference_rewrite_error,
 )
+from casepilot_agent.skills import voice_design_guidance
 
 StageExecutor = Callable[
     [str, str, dict[str, Any], type[StructuredResultT], str],
@@ -86,6 +89,13 @@ def validate_rewrite_candidate(request, candidate, provider=None, before_call=No
         s.expected.strip() for s in proposed.steps
     ):
         raise RewriteContentError("改写必须保留有效操作和可观察的预期结果")
+    # A title-only edit need not clean up legacy text. Reject newly introduced placeholders.
+    if proposed.steps != original.steps:
+        added = Counter(s.expected for s in proposed.steps) - Counter(
+            s.expected for s in original.steps
+        )
+        if any(is_vague_test_validation(text) for text in added):
+            raise RewriteContentError("改写后的预期必须说明具体可观察的结果")
     if semantic:
         if before_call:
             before_call()
@@ -101,6 +111,7 @@ def validate_rewrite_candidate(request, candidate, provider=None, before_call=No
             instruction=(
                 "理解用户改写意图，对照原用例、改写结果和证据检查修改是否满足要求。"
                 "检查保留字段、步骤增删授权、业务数值与单位换算、边界条件、引用依据。"
+                "语音用例核对话轮顺序、触发时机、旧播报处理和计时起止，未要求改动的条件必须保留。"
                 "逐项检查同一个expected内的独立断言；允许修改该字段不等于允许删除其他已有断言。"
                 "只有用户明确替换、删除或已澄清冲突的范围可以移除；资料未提及不等于否定原有内容。"
                 "核对历史参考中与目标相关的明确结果，不将来源抽取摘要当成完整覆盖证明。"
@@ -571,12 +582,7 @@ def validate_generation(result: GenerationResult) -> QualityReport:
                 )
             )
         for step in case.steps:
-            if step.expected.strip() in {
-                "正常",
-                "结果正常",
-                "符合预期",
-                "结果符合预期",
-            }:
+            if is_vague_test_validation(step.expected):
                 issues.append(
                     QualityIssue(
                         code="vague_test_validation",
@@ -799,11 +805,17 @@ class GenerationPipeline:
                 ref.chunk_id for feature in selected_features for ref in feature.source_refs
             )
             evidence = [item for item in plan.get("evidence", []) if item.get("chunk_id") in refs]
+            voice = voice_design_guidance(
+                request.test_object, request.prompt, request.markdown_content,
+                *(point.title + point.objective for point in group),
+                *(item.get("excerpt", "") for item in evidence),
+            )
             try:
                 batch = execute_stage(
                     "test_case.generated",
                     GENERATION_GROUNDING_INSTRUCTION
                     + CASE_DESIGN_INSTRUCTION
+                    + voice
                     + "为本批每个测试点各生成1条可执行用例，一次返回本" \
                         "批全部用例，不重新规划或扩大范围。"
                     "必须逐条填写test_point_ids，且仅包含对应测试点ID；不循环测试点凑数量。"
@@ -842,6 +854,7 @@ class GenerationPipeline:
                         "test_case.grounded",
                         GENERATION_GROUNDING_INSTRUCTION
                         + CASE_DESIGN_INSTRUCTION
+                        + voice
                         + "当前是独立的来源核对阶段，不是继续扩写。逐条删除候选中无原始来源支持的"
                         "附加预期；保持已支持的动作和断言、用例数量、id及test_point_ids不变。"
                         "引用最新用户要求解决版本冲突，不能把模型生成的规划或历史助手回复当作原始事实。"
@@ -987,6 +1000,10 @@ class GenerationPipeline:
             requirement.open_questions = unresolved
             raise AwaitingInput(requirement)
 
+        voice = voice_design_guidance(
+            requirement.test_object, requirement.summary, request.prompt, request.markdown_content,
+            *(item.get("excerpt", "") for item in context.get("evidence", [])),
+        )
         features = execute_stage(
             "feature.generated",
             "基于需求分析生成可追溯功能点，覆盖用户指定的全部模块，不得合并或遗漏模块。"
@@ -1012,6 +1029,7 @@ class GenerationPipeline:
             planned = execute_stage(
                 "test_point.generated",
                 TEST_POINT_DESIGN_INSTRUCTION
+                + voice
                 + (
                     f"只为本批 feature_points 规划共不超过{requested_count}个测试点，"
                     "优先覆盖用户明确指定的场景，不自动增加范围外的边界或异常场景。"
@@ -1055,7 +1073,7 @@ class GenerationPipeline:
             )
             case_batch = execute_stage(
                 "test_case.generated",
-                f"本批只生成{quantity}可执行候选用例，不要一次生成全量。"
+                voice + f"本批只生成{quantity}可执行候选用例，不要一次生成全量。"
                 "遵从 batch_scope（若非空），只覆盖该功能点所属模块。"
                 "用例ID全局唯一，按 batch_start_index 连续编号，"
                 "不重复 previous_titles 中的测试目标。"
@@ -1247,6 +1265,18 @@ class GenerationPipeline:
                 before_batch()
             on_batch(dict(results), len(requests))
 
+        retryable = (
+            ModelBehaviorError, ValidationError, BadRequestError, APIConnectionError,
+            APITimeoutError, RateLimitError, InternalServerError,
+        )
+
+        def retry_reason(error):
+            if isinstance(error, BadRequestError) and error.code not in {
+                "context_length_exceeded", "max_tokens_exceeded",
+            }:
+                raise error
+            return "模型响应未通过基础校验或请求失败"
+
         def rewrite_group(group, feedback):
             expected = dict(group)
             invalid = {}
@@ -1287,6 +1317,7 @@ class GenerationPipeline:
                         "禁止输出source_refs或抄写来源正文、文档ID；服务器按索引恢复原始来源。"
                         "ref是服务端目标标识，必须逐字保留。"
                         "每条changes只包含instruction要求且实际变化的字段及其新值；未修改字段必须省略。"
+                        "本轮以当前快照为准，保留之前已完成的改动。语音用例保持话轮、发声方、打断时机和计时口径，除非明确要求修改。"
                         "允许字段：title,module,priority,case_type,tags,preconditions,steps,expected_updates,step_updates,append_steps,insert_steps,source_ref_indexes。"
                         "仅修改预期时使用expected_updates，每项含从0开始的step_index及新expected；不返回steps。"
                         "保留操作步骤时禁止返回steps，必须用expected_updates逐项修正预期；服务器保留全部action。"
@@ -1459,6 +1490,10 @@ class GenerationPipeline:
                     )
                 except RewriteContentError as error:
                     invalid[ref] = str(error)
+                except retryable as error:
+                    # Individual validation runs after the batch response. A transient failure
+                    # here should not discard or regenerate other cases that passed review.
+                    invalid[ref] = retry_reason(error)
             if on_usage and self.provider.name != "mock" and _usage is not None:
                 on_usage(rewrite_batch_payload(group), batch, _usage)
             return validated, invalid
@@ -1471,22 +1506,9 @@ class GenerationPipeline:
                 before_batch()
             try:
                 validated, invalid = rewrite_group(group, feedback)
-            except (
-                ModelBehaviorError,
-                ValidationError,
-                BadRequestError,
-                APIConnectionError,
-                APITimeoutError,
-                RateLimitError,
-                InternalServerError,
-            ) as error:
-                if isinstance(error, BadRequestError) and error.code not in {
-                    "context_length_exceeded",
-                    "max_tokens_exceeded",
-                }:
-                    raise
+            except retryable as error:
                 validated = {}
-                invalid = {ref: "模型响应未通过基础校验或请求失败" for ref, _ in group}
+                invalid = dict.fromkeys((ref for ref, _ in group), retry_reason(error))
             for candidate in validated.values():
                 candidate.quality.repair_rounds = attempt
             results.update(validated)

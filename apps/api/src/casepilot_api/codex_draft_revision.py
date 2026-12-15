@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from copy import deepcopy
 from typing import Literal
 
+from casepilot_agent.contracts import StepUpdate, is_vague_test_validation
+from casepilot_agent.rewrite_guards import permits_step_removal
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select, tuple_
 
 from casepilot_api.codex_evidence import assert_codex_evidence_spans
 from casepilot_api.codex_image_evidence import assert_image_evidence
@@ -26,6 +29,14 @@ class DraftStep(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
+class DraftStepUpdate(StepUpdate):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    step_index: int = Field(
+        ge=0, lt=100, strict=True, description="Zero-based index in the observed draft version."
+    )
+    evidence_ids: list[str] = Field(default_factory=list, max_length=8)
+
+
 class Edit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     ref: str
@@ -37,6 +48,18 @@ class Edit(BaseModel):
     preconditions: list[str] | None = None
     tags: list[str] | None = None
     steps: list[DraftStep] | None = Field(default=None, min_length=1, max_length=100)
+    step_updates: list[DraftStepUpdate] | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_step_updates(self):
+        if self.step_updates:
+            if self.steps:
+                raise ValueError("choose_steps_or_step_updates")
+            if len({u.step_index for u in self.step_updates}) != len(self.step_updates):
+                raise ValueError("duplicate_step_index")
+            if any(u.action is None and u.expected is None for u in self.step_updates):
+                raise ValueError("empty_step_update")
+        return self
 
 
 class Revisions(BaseModel):
@@ -56,14 +79,19 @@ class DraftRevision:
         self.initial = self._targets(payload)
 
     def _targets(self, payload):
+        if payload.target_case_ids or any(t.case_ids or t.kind != "case" for t in payload.targets):
+            # A mixed request cannot be fulfilled by silently editing only its drafts.
+            return None
         return {f"candidate:{t.ref}": t.version for t in payload.target_candidate_snapshots}
 
     def tool(self):
         return CodexTool(
             "revise_case_drafts",
             "Rewrite or regenerate selected private drafts IN PLACE. First query_candidates "
-            "and select exact refs. Omit unchanged fields. Supply all steps when changing steps. "
-            "Keep unchanged steps verbatim. Cite REQ-1 for new user-provided assertions or "
+            "and select exact refs. Omit unchanged fields. For local edits use step_updates "
+            "(zero-based step_index, only changed action or expected). Use full steps only "
+            "for insertions, removals, reordering or regeneration. Preserve other assertions. "
+            "For changed nonempty expectations cite REQ-1 for new user-provided facts or "
             "issued evidence_ids. Put uncertainties in review_notes. Never creates formal cases.",
             Revisions.model_json_schema(),
             self.stage,
@@ -78,35 +106,47 @@ class DraftRevision:
         targets = self._targets(self.bridge.current_payload())
         changes = {edit.ref: edit.version for edit in request.edits}
         if (
-            len(changes) != len(request.edits)
+            self.initial is None
+            or len(changes) != len(request.edits)
             or changes != targets
             or (self.initial and changes != self.initial)
             or not set(changes.items()) <= self.observed
         ):
             return {"error_code": "query_and_select_exact_candidates"}
-        prepared = []
-        for edit in request.edits:
-            row = self.bridge.db.scalar(
+        # Lock the whole requested batch in stable order, then report edits in user order.
+        keys = [(e.ref.removeprefix("candidate:"), e.version) for e in request.edits]
+        rows = {
+            f"candidate:{row.ref}": row
+            for row in self.bridge.db.scalars(
                 select(WorkspaceCandidate)
                 .where(
                     WorkspaceCandidate.conversation_id == self.bridge.conversation.id,
-                    WorkspaceCandidate.ref == edit.ref.removeprefix("candidate:"),
-                    WorkspaceCandidate.version == edit.version,
+                    tuple_(WorkspaceCandidate.ref, WorkspaceCandidate.version).in_(keys),
                     WorkspaceCandidate.status == "candidate",
                 )
+                .order_by(WorkspaceCandidate.id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-            if row is None:
-                return {"error_code": "candidate_version_conflict"}
-            job = (
-                self.bridge.db.get(GenerationJob, row.generation_job_id)
-                if row.generation_job_id
-                else None
+        }
+        if rows.keys() != changes.keys():
+            return {"error_code": "candidate_version_conflict"}
+        jobs = {
+            job.id: job
+            for job in self.bridge.db.scalars(
+                select(GenerationJob)
+                .where(GenerationJob.id.in_({r.generation_job_id for r in rows.values()}))
+                .execution_options(populate_existing=True)
             )
+        }
+        prepared = []
+        for edit in request.edits:
+            row = rows[edit.ref]
+            job = jobs.get(row.generation_job_id)
             if (
                 not job
                 or job.input_payload.get("runtime") != "codex_app_server"
+                or job.space_id != self.bridge.conversation.space_id
                 or job.collection_id != self.bridge.conversation.collection_id
                 or job.account_id != self.bridge.account.id
                 or job.input_payload.get("conversation_id") != str(row.conversation_id)
@@ -115,6 +155,16 @@ class DraftRevision:
             if request.mode == "regenerate" and not edit.steps:
                 return {"error_code": "regeneration_needs_steps"}
             snapshot, cited = self._patch(row.snapshot, edit)
+            if (
+                request.mode == "rewrite"
+                and any(
+                    sum(bool(s[field].strip()) for s in snapshot["steps"])
+                    < sum(bool(s[field].strip()) for s in row.snapshot["steps"])
+                    for field in ("action", "expected")
+                )
+                and not permits_step_removal(self.bridge.payload.content)
+            ):
+                return {"error_code": "preserve_draft_actions_and_checks"}
             if snapshot == row.snapshot:
                 return {"error_code": "draft_unchanged"}
             prepared.append((row, job, snapshot, cited))
@@ -124,29 +174,26 @@ class DraftRevision:
 
     def _patch(self, original, edit):
         snapshot = deepcopy(original)
-        snapshot.update(edit.model_dump(exclude_none=True, exclude={"ref", "version", "steps"}))
+        snapshot.update(
+            edit.model_dump(exclude_none=True, exclude={"ref", "version", "steps", "step_updates"})
+        )
         cited = set()
-        if edit.steps:
-            old_ids = original.get("step_evidence_ids", [])
-            old = {
-                (s["action"], s["expected"]): ids
-                for s, ids in zip(original["steps"], old_ids, strict=False)
-            }
+        if edit.steps or edit.step_updates:
+            sources = snapshot.setdefault("source_refs", [])
             steps, evidence = [], []
-            sources = list(original.get("source_refs", []))
-            for step in edit.steps:
-                if not step.action and not step.expected:
+            for step, previous, ids in self._step_rows(snapshot, edit):
+                if not step["action"].strip() and not step["expected"].strip():
                     raise HTTPException(422, "generation_blank_step")
-                steps.append(step.model_dump(exclude={"evidence_ids"}))
-                previous = old.get((step.action, step.expected))
+                steps.append(step)
                 if previous is not None:
                     evidence.append(previous)
                     continue
-                ids = list(dict.fromkeys(step.evidence_ids))
-                if bool(ids) != bool(step.expected):
+                if is_vague_test_validation(step["expected"]):
+                    raise HTTPException(422, "generation_vague_test_validation")
+                if bool(ids) != bool(step["expected"].strip()):
                     raise HTTPException(422, "generation_expected_evidence_mismatch")
                 resolved = []
-                for key in ids:
+                for key in dict.fromkeys(ids):
                     if key == "REQ-1":
                         message = str(self.bridge.durable_run.root_message_id)
                         source = {
@@ -164,21 +211,82 @@ class DraftRevision:
                     if source not in sources:
                         sources.append(source)
                 evidence.append(resolved)
-            snapshot.update(steps=steps, step_evidence_ids=evidence, source_refs=sources)
+            snapshot.update(steps=steps, step_evidence_ids=evidence)
         TestCaseCreate.model_validate(snapshot)
         return snapshot, cited
+
+    @staticmethod
+    def _step_rows(snapshot, edit):
+        """Yield updated rows, inherited assertion citations and proposed new citations."""
+        steps = snapshot["steps"]
+        old_ids = snapshot.get("step_evidence_ids", [])
+        if edit.step_updates:
+            updates = {u.step_index: u for u in edit.step_updates}
+            if max(updates) >= len(steps):
+                raise HTTPException(422, "draft_step_index_out_of_range")
+            if len(old_ids) != len(steps):
+                raise HTTPException(409, "draft_step_evidence_misaligned")
+            for index, step in enumerate(steps):
+                update = updates.get(index)
+                if not update:
+                    yield step, old_ids[index], []
+                    continue
+                changes = update.model_dump(include={"action", "expected"}, exclude_none=True)
+                revised = {**step, **changes}
+                previous = old_ids[index] if step["expected"] == revised["expected"] else None
+                yield revised, previous, update.evidence_ids
+            return
+
+        # Full replacements may reorder steps. Consume each prior occurrence just once,
+        # including repetitions with identical wording but different evidence.
+        occurrences = defaultdict(deque)
+        matched = [None] * len(edit.steps)
+        for index, step in enumerate(steps):
+            if (
+                index < len(edit.steps)
+                and step["action"] == edit.steps[index].action
+                and step["expected"] == edit.steps[index].expected
+            ):
+                matched[index] = index
+            else:
+                occurrences[step["action"], step["expected"]].append(index)
+        for index, step in enumerate(edit.steps):
+            candidates = occurrences[step.action, step.expected]
+            if matched[index] is None and candidates:
+                matched[index] = candidates.popleft()
+        used = set(matched)
+        for index, (step, prior) in enumerate(zip(edit.steps, matched, strict=True)):
+            if (
+                prior is None
+                and index not in used
+                and index < len(steps)
+                and step.expected == steps[index]["expected"]
+            ):
+                prior = index  # Action changed, but the original assertion remains in place.
+            revised = step.model_dump(exclude={"evidence_ids"})
+            previous = None
+            if prior is not None:
+                revised = {**steps[prior], **revised}
+                if len(old_ids) == len(steps):
+                    previous = old_ids[prior]
+            yield revised, previous, step.evidence_ids
 
     def persist(self):
         if not self.pending:
             return None
         bridge = self.bridge
         db, conv = bridge.db, bridge.conversation
-        bridge.current_payload()
-        if self.scope != self.drafts._scope():
+        targets = self._targets(bridge.current_payload())
+        if self.scope != self.drafts._scope() or targets != {
+            edit.ref: edit.version for edit in self.request.edits
+        }:
             raise HTTPException(409, "codex_draft_scope_changed")
         assert_reference_binding(db, bridge.account, conv, bridge.reference_binding)
-        edits = []
-        for row, job, snapshot, cited in self.pending:
+        # Candidates generated together share a single evidence manifest.
+        citations_by_job = defaultdict(set)
+        for _, job, _, cited in self.pending:
+            citations_by_job[job].update(cited)
+        for job, cited in citations_by_job.items():
             original = job.input_payload
             assert_reference_binding(db, bridge.account, conv, original["reference_binding"])
             spans = {
@@ -206,6 +314,8 @@ class DraftRevision:
                 "codex_evidence_spans": spans,
                 "codex_image_evidence": images,
             }
+        edits = []
+        for row, _, snapshot, _ in self.pending:
             changes = [
                 k
                 for k in (

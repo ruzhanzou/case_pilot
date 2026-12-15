@@ -41,7 +41,10 @@ reference=true. Use existing coverage for follow-ups. Supply gap_ids only for mi
 partial points. Zero gaps means no supplement. Never replace a draft by adding a batch.
 """
 _REVISE = """To edit private drafts query_candidates (scope=selection if selected), then
-revise_case_drafts in place. Pass numeric versions. Omit unchanged fields.
+revise_case_drafts in place using the latest observed numeric versions. For local edits
+prefer step_updates with zero-based step_index. Omit unchanged fields. Preserve earlier
+edits, independent checks and citations. Use full steps for insertions, deletions,
+reordering or regeneration. Retain voice turn order, triggers and timing definitions.
 """
 _COVERAGE = """Compare requirements against actual case steps. Record findings via
 analyze_coverage after querying assets. Clarify unsupported expectations.
@@ -249,7 +252,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             instructions=(
                 (_BASE + _SHORTCUTS[action] if action else _INSTRUCTIONS + FORMAL_CASE_GUIDANCE)
                 + "\n"
-                + (drafts.request.instructions + drafts.guidance()
+                + (drafts.design_instructions()
                    if not action or action in {
                        "fill_gaps", "reference", "reference_excel", "generate",
                    }

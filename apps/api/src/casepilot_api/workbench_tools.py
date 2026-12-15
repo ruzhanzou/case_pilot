@@ -1625,6 +1625,9 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                    f"其中 {gaps} 个可补充。尚未生成新用例。")
         if report["partial_search"]:
             content += "检索范围不完整，请核对未读结果。"
+    elif any(item["result"].get("error_code") == "generation_no_supported_points"
+             for item in result.tool_results):
+        content = "现有资料没有支持范围内的测试点。请补充具体操作和可观察的预期，本轮未生成候选。"
     elif any(item["result"].get("error_code") == "codex_generation_review_blocked"
              for item in result.tool_results):
         blocked = next(item["result"] for item in result.tool_results

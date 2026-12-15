@@ -5,6 +5,26 @@ from casepilot_agent.contracts import TestCaseBatch as CaseBatch
 from casepilot_agent.pipeline import GenerationPipeline
 from casepilot_agent.planning import build_planning, evidence_batches
 from casepilot_agent.providers.mock import MockProvider
+from casepilot_agent.skills import voice_design_guidance
+
+
+def test_voice_point_design_uses_current_scope_before_generation():
+    seen = {}
+
+    def complete(stage, instruction, payload, result_type):
+        seen[stage] = instruction
+        return MockProvider().complete(
+            stage=stage, instruction=instruction, payload={**payload, "prompt": "语音通话"},
+            result_type=result_type, model_id="auto",
+        )[0]
+
+    build_planning(
+        RequirementAnalysis(summary="语音通话", test_object="VoiceAI", test_object_specified=True),
+        {"user_input": "语音通话", "evidence": []},
+        complete,
+    )
+    assert voice_design_guidance("VoiceAI") in seen["test_point.generated"]
+    assert set(seen) == {"feature.generated", "test_point.generated"}
 
 
 def test_evidence_batches_visit_every_character_and_preserve_sources():

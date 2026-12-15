@@ -17,6 +17,7 @@ from casepilot_agent.codex_voice_generation import (
     build_generation_request,
     validate_generation_output,
 )
+from casepilot_agent.skills import voice_design_guidance
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -58,20 +59,41 @@ class CodexCaseDrafts:
         self.evidence = CodexEvidence(bridge)
         self.images = CodexImages(bridge, settings, self.evidence)
         self.batch_id = uuid4()
+        # Search and edit shortcuts do not expose generation tools or need the optional bundle.
+        self.action = getattr(getattr(bridge, "payload", None), "workbench_action", None)
+        needs_design = self.action not in {"search", "rewrite", "regenerate", "coverage"}
+        self.phased = getattr(settings, "codex_voice_phases_enabled", False)
         self.skills = (
             VoiceSkillBundle.load(settings.codex_voice_skill_root)
-            if settings.codex_voice_skill_root else None
+            if needs_design and settings.codex_voice_skill_root else None
         )
-        if getattr(settings, "codex_voice_phases_enabled", False) and self.skills is None:
+        if needs_design and self.phased and self.skills is None:
             raise VoiceGenerationError("voice_phases_require_configured_skills")
         self.request = build_generation_request(
             bridge.payload.content, max_cases=20,
         )
+        self.voice_guidance_sent = False
+
+    def design_instructions(self):
+        # A Context Pack confirmation can be just "生成". Use the bound goal and answers
+        # to select methods, never interpolate untrusted content into developer instructions.
+        if self.phased:
+            return self.guidance()
+        instructions = self.request.instructions
+        hints = voice_design_guidance(self.bridge.payload.content)
+        if not hints and self.pack:
+            hints = voice_design_guidance(
+                self.pack["goal"], *(item["answer"] for item in self.pack["answers"]),
+                self.pack["review"].get("scope", ""), *self.pack["review"].get("facts", []),
+            )
+            instructions += hints
+        self.voice_guidance_sent = bool(hints)
+        return "\nOnly for new case generation:\n" + instructions + self.guidance()
 
     def guidance(self):
         if self.skills is None:
             return ""
-        if getattr(self.settings, "codex_voice_phases_enabled", False):
+        if self.phased:
             return (
                 "\nFor case generation, gather only needed excerpts and assets, then call "
                 "generate_case_drafts with a short goal. That tool loads the configured "
@@ -90,7 +112,7 @@ class CodexCaseDrafts:
         )
 
     def skill_tool(self):
-        if self.skills is None:
+        if self.skills is None or self.phased:
             return None
         # Context Builder belongs exclusively to the explicit, read-only build turn.
         supported = ["test-point-designer", "test-case-generator"]
@@ -116,6 +138,19 @@ class CodexCaseDrafts:
         )
 
     def evidence_tool(self):
+        def read(args):
+            result = self.evidence.read(args)
+            if not self.voice_guidance_sent and not self.phased and self.action in {
+                None, "generate", "reference", "reference_excel", "fill_gaps",
+            }:
+                hints = voice_design_guidance(
+                    *(item["content"] for item in result.get("excerpts", [])),
+                )
+                if hints:
+                    self.voice_guidance_sent = True
+                    return {**result, "design_guidance_not_evidence": hints}
+            return result
+
         return CodexTool(
             "read_attachment_evidence",
             "Read bounded evidence from authorized collection references and conversation files. "
@@ -124,7 +159,7 @@ class CodexCaseDrafts:
             "found only in a reference. If evidence is missing or conflicting, ask or flag it.",
             {"type": "object", "properties": {"query": {"type": "string", "maxLength": 100}},
              "additionalProperties": False},
-            self.evidence.read,
+            read,
         )
 
     def tool(self):
@@ -238,7 +273,7 @@ class CodexCaseDrafts:
             }
 
     def generation_tool(self, cancelled=None):
-        if not self.settings.codex_voice_phases_enabled:
+        if not self.phased:
             return self.tool()
         return CodexTool(
             "generate_case_drafts",
@@ -301,9 +336,19 @@ class CodexCaseDrafts:
             return {"error_code": error.code}
         except CodexAppServerError:
             return {"error_code": "codex_generation_phase_failed"}
+        if not phased.points.points:
+            return {
+                "error_code": "generation_no_supported_points",
+                "review_notes": phased.review.findings[:4],
+                "phase_usage": [asdict(item) for item in phased.usage],
+            }
         self.phase_report = {
             "mode": "separate_model_context", "blocking": phased.review.blocking,
             "findings": phased.review.findings,
+            "test_points": {
+                f"TP-{i}": point.model_dump(mode="json")
+                for i, point in enumerate(phased.points.points, 1)
+            },
             "prior_findings": list(getattr(phased, "prior_review_findings", ())),
             "usage": [asdict(item) for item in phased.usage],
         }

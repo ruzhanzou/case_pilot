@@ -11,11 +11,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 
 from agents.exceptions import ModelBehaviorError
 from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema
 
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
@@ -30,15 +30,30 @@ from casepilot_agent.contracts import (
     TestCaseDraft,
     TestPointPlan,
     TestStep,
+    is_vague_test_validation,
 )
 from casepilot_agent.planning import planned_module
 from casepilot_agent.reuse import reuse_ref
+from casepilot_agent.skills import voice_design_guidance
 
 CONTRACT = "case_batch_v2"
 BATCH_SIZE = 5
 BATCH_CONCURRENCY = 4
 MAX_REPAIR_ROUNDS = 2
-PROMPT_VERSION = "case-batch-v15-risk-scope"
+PROMPT_VERSION = "case-batch-v16-scoped-sources"
+
+
+def _generation_step_schema():
+    # Editing/import can retain unpaired actions. Only compact generation pairs
+    # every action with an expectation. Keep TestStep validation and storage shared.
+    schema = TestStep.model_json_schema()
+    schema["properties"]["expected"]["description"] = (
+        "每个操作在同一行填写有依据、可观察的预期。准备动作无独立结果时与下一步合并。"
+    )
+    return schema
+
+
+GenerationStep = Annotated[TestStep, WithJsonSchema(_generation_step_schema())]
 
 
 class CaseContent(BaseModel):
@@ -46,7 +61,7 @@ class CaseContent(BaseModel):
     slot: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=300)
     preconditions: list[str] = Field(max_length=12)
-    steps: list[TestStep] = Field(min_length=1, max_length=4)
+    steps: list[GenerationStep] = Field(min_length=1, max_length=4)
 
 
 class ContentBatch(BaseModel):
@@ -263,6 +278,21 @@ def preserve_unmodified_reuse_fields(case, decision):
             for old, new in zip(original_steps, case.steps, strict=True)
         ]
     return allowed
+
+
+def _reviewable_case(case, decision):
+    """Review only content that can actually become a candidate."""
+    generated_expectations = True
+    if decision and decision["action"] == "modify":
+        # Don't mutate the model output or staged checkpoint when restoring locked fields.
+        case = case.model_copy()
+        generated_expectations = "expected" in preserve_unmodified_reuse_fields(case, decision)
+    validate_case_content(case)
+    if any(not step.action.strip() and not step.expected.strip() for step in case.steps):
+        raise StageContractError("empty_case_step")
+    if generated_expectations and any(is_vague_test_validation(s.expected) for s in case.steps):
+        raise StageContractError("vague_test_validation")
+    return case
 
 
 POINT_SEMANTIC_INSTRUCTION = (
@@ -609,20 +639,31 @@ def run_reserved(request, provider, execute_stage, on_batch, count):
 
 def requirement_source_texts(request, memory, evidence, point_ids=None, feature_ids=None):
     """Keep derived planning displays out of independent input evidence."""
-    return list(dict.fromkeys(
-        text for text in [
-            request.markdown_content if request.markdown_origin == "provided" else "",
-            request.prompt if request.prompt_origin == "provided" else "",
-            *(source.text for source in request.explicit_user_sources
-              if (not source.point_id or point_ids is None or source.point_id in point_ids)
-              and (not source.feature_id or feature_ids is None
-                   or source.feature_id in feature_ids)),
-            *(m.get("content", "") for m in memory if m.get("role") == "user"),
-            *(item.get("excerpt", "") for item in evidence
-              if item.get("material_role") not in {
-                  "historical_cases", "confirmed_historical_case",
-              })] if text
-    ))
+    sources, _ = _batch_sources(request, memory, evidence, point_ids, feature_ids)
+    return sources
+
+
+def _batch_sources(request, memory, evidence, point_ids, feature_ids):
+    """Return the ordered audit sources and only the extra text needed for generation."""
+    inputs = [
+        request.markdown_content if request.markdown_origin == "provided" else "",
+        request.prompt if request.prompt_origin == "provided" else "",
+    ]
+    edits = [
+        source.text for source in request.explicit_user_sources
+        if (not source.point_id or point_ids is None or source.point_id in point_ids)
+        and (not source.feature_id or feature_ids is None or source.feature_id in feature_ids)
+    ]
+    context = [
+        *(m.get("content", "") for m in memory if m.get("role") == "user"),
+        *(item.get("excerpt", "") for item in evidence
+          if item.get("material_role") not in {"historical_cases", "confirmed_historical_case"}),
+    ]
+    sources = list(dict.fromkeys(text for text in [*inputs, *edits, *context] if text))
+    # The generation payload already carries these fields individually. Only drop
+    # exact duplicates with the same authority, never a match in a derived brief.
+    supplied = set(inputs + context)
+    return sources, [text for text in sources if text not in supplied]
 
 
 def run_compact(request, provider, execute_stage, on_batch, count):
@@ -739,9 +780,13 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             if last_occurrence[m.get("content", "")] == index
             and (m.get("content") != request.prompt or request.prompt_origin != "provided")
         ]
-        original_requirement_sources = requirement_source_texts(
+        original_requirement_sources, additional_sources = _batch_sources(
             request, memory, evidence, {point.id for point in group},
             {feature.id for feature in selected},
+        )
+        voice = voice_design_guidance(
+            request.test_object, request.prompt, request.markdown_content,
+            *original_requirement_sources, *(point.title + point.objective for point in group),
         )
         feature_payloads = [f.model_dump(exclude={"source_refs"}) for f in selected]
         for feature in feature_payloads:
@@ -751,7 +796,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             ):
                 feature.pop("description")
         payload = {
-            "original_requirement_sources": original_requirement_sources,
+            **({"explicit_user_sources": additional_sources} if additional_sources else {}),
             "prompt_version": PROMPT_VERSION,
             "batch_size": batch_size,
             "batch_concurrency": concurrency,
@@ -776,6 +821,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             "reuse_modifications": [
                 {
                     "slot": slot,
+                    "changed_fields": decisions[point.id]["changed_fields"],
                     "original": {
                         "title": decisions[point.id]["source"]["snapshot"].get("title", ""),
                         "preconditions": decisions[point.id]["source"]["snapshot"].get(
@@ -802,6 +848,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "test_case.generated",
                 GENERATION_GROUNDING_INSTRUCTION
                 + CASE_DESIGN_INSTRUCTION
+                + voice
                 + "当前已确认测试说明约束本轮范围；对话中的要求按时" \
                     "间顺序理解，后续明确纠正覆盖旧要求，其余约束保留"
                 "。"
@@ -852,48 +899,57 @@ def run_compact(request, provider, execute_stage, on_batch, count):
         }
         audit_errors = {}
         batch_planning_warnings = {}
+        by_slot = dict(zip(slots, group, strict=True))
+        for slot, point in by_slot.items():
+            if slot not in content:
+                continue
+            try:
+                content[slot] = _reviewable_case(content[slot], decisions.get(point.id))
+            except StageContractError as error:
+                audit_errors[slot] = str(error)
+                del content[slot]
+
+        def check_semantics(check_slots, *, revised=False):
+            checks = execute_stage(
+                "test_case.semantics_checked",
+                POINT_SEMANTIC_INSTRUCTION + voice,
+                {
+                    "original_requirement_sources": original_requirement_sources,
+                    "planning_authority": "proposal_not_independent_evidence",
+                    "brief_context_origin": request.markdown_origin,
+                    "test_cases": [content[slot].model_dump(mode="json") for slot in check_slots],
+                    "points": [
+                        {"slot": slot, "point": by_slot[slot].model_dump(mode="json")}
+                        for slot in check_slots
+                    ],
+                },
+                PointSemanticChecks,
+                request.model_id,
+            )
+            require_slots(checks.checks, check_slots)
+            for check in checks.checks:
+                batch_planning_warnings.setdefault(check.slot, set()).update(
+                    text for text in check.planning_warnings if text.strip()
+                )
+                if check.errors:
+                    audit_errors[check.slot] = "；".join(check.errors)
+                elif revised and check.assertion_risks:
+                    audit_errors[check.slot] = "semantic_review_unresolved"
+            return {check.slot: check.assertion_risks for check in checks.checks}
+
+        check_slots = [slot for slot in slots if slot in content]
+        risks = {}
         if provider.name == "mock":
             risks = {
-                slot: extra_assertion_risks(content[slot], point)
-                for slot, point in zip(slots, group, strict=True)
-                if slot in content
+                slot: extra_assertion_risks(content[slot], by_slot[slot]) for slot in check_slots
             }
-        else:
-            risks = {}
-            check_slots = [slot for slot in slots if slot in content]
-            if check_slots:
-                try:
-                    checks = execute_stage(
-                        "test_case.semantics_checked",
-                        POINT_SEMANTIC_INSTRUCTION,
-                        {
-                            "original_requirement_sources": original_requirement_sources,
-                            "planning_authority": "proposal_not_independent_evidence",
-                            "brief_context_origin": request.markdown_origin,
-                            "test_cases": [
-                                content[slot].model_dump(mode="json") for slot in check_slots
-                            ],
-                            "points": [
-                                {"slot": slot, "point": point.model_dump(mode="json")}
-                                for slot, point in zip(slots, group, strict=True)
-                                if slot in content
-                            ],
-                        },
-                        PointSemanticChecks,
-                        request.model_id,
-                    )
-                    require_slots(checks.checks, check_slots)
-                    for check in checks.checks:
-                        batch_planning_warnings.setdefault(check.slot, set()).update(
-                            text for text in check.planning_warnings if text.strip()
-                        )
-                        risks[check.slot] = check.assertion_risks
-                        if check.errors:
-                            audit_errors[check.slot] = "；".join(check.errors)
-                except retryable as error:
-                    audit_errors = dict.fromkeys(
-                        check_slots, "semantic_check_failed:" + str(error)[:200]
-                    )
+        elif check_slots:
+            try:
+                risks = check_semantics(check_slots)
+            except retryable as error:
+                audit_errors.update(
+                    dict.fromkeys(check_slots, "semantic_check_failed:" + str(error)[:200])
+                )
         risky = [slot for slot, reasons in risks.items() if reasons and slot not in audit_errors]
         if risky:
             # Historical assets are rewrite inputs, not authority for a new
@@ -924,48 +980,22 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                     request.model_id,
                 )
                 validate_stage_result(audit, review_payload)
+                revised_slots = []
                 for review in audit.reviews:
-                    candidate = (
-                        review.replacement if review.verdict == "revise" else content[review.slot]
-                    )
-                    validate_assertion_support(review, candidate, grounding_sources)
+                    if review.verdict != "revise":
+                        continue
+                    try:
+                        decision = decisions.get(by_slot[review.slot].id)
+                        candidate = _reviewable_case(review.replacement, decision)
+                        validate_assertion_support(review, candidate, grounding_sources)
+                    except StageContractError as error:
+                        audit_errors[review.slot] = str(error)
+                        continue
                     content[review.slot] = candidate
-                revised_slots = [
-                    review.slot for review in audit.reviews if review.verdict == "revise"
-                ]
+                    revised_slots.append(review.slot)
                 if revised_slots and provider.name != "mock":
-                    # Grounding can remove an unsupported assertion; verify that
-                    # its replacement still fulfills every required behavior.
-                    checks = execute_stage(
-                        "test_case.semantics_checked",
-                        POINT_SEMANTIC_INSTRUCTION,
-                        {
-                            "original_requirement_sources": original_requirement_sources,
-                            "planning_authority": "proposal_not_independent_evidence",
-                            "brief_context_origin": request.markdown_origin,
-                            "test_cases": [
-                                content[slot].model_dump(mode="json") for slot in revised_slots
-                            ],
-                            "points": [
-                                {"slot": slot, "point": point.model_dump(mode="json")}
-                                for slot, point in zip(slots, group, strict=True)
-                                if slot in revised_slots
-                            ],
-                        },
-                        PointSemanticChecks,
-                        request.model_id,
-                    )
-                    require_slots(checks.checks, revised_slots)
-                    for check in checks.checks:
-                        batch_planning_warnings.setdefault(check.slot, set()).update(
-                            text for text in check.planning_warnings if text.strip()
-                        )
-                        if check.errors:
-                            audit_errors[check.slot] = "；".join(check.errors)
-                        elif check.assertion_risks:
-                            # A revised draft is not verified when the existing
-                            # recheck still reports unresolved source risks.
-                            audit_errors[check.slot] = "semantic_review_unresolved"
+                    # Review the actual replacement after enforcing the same field permissions.
+                    check_semantics(revised_slots, revised=True)
             except retryable as error:
                 audit_errors.update(
                     dict.fromkeys(risky, "extra_assertion_review_failed:" + str(error)[:200])
@@ -980,24 +1010,18 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             if case is None:
                 invalid[slot] = "missing_or_duplicate_slot"
                 continue
-            try:
-                decision = decisions.get(point.id)
-                allowed_changes = (
-                    preserve_unmodified_reuse_fields(case, decision)
-                    if decision and decision["action"] == "modify"
-                    else set()
-                )
-                validate_case_content(case)
-                if provider.name == "mock":
+            decision = decisions.get(point.id)
+            allowed_changes = (
+                authorized_modification_fields(decision)
+                if decision and decision["action"] == "modify"
+                else set()
+            )
+            if provider.name == "mock":
+                try:
                     validate_point_literals(case, point)
-                    if any(
-                        step.expected.strip() in {"正常", "结果正常", "符合预期", "结果符合预期"}
-                        for step in case.steps
-                    ):
-                        raise StageContractError("vague_test_validation")
-            except StageContractError as error:
-                invalid[slot] = str(error)
-                continue
+                except StageContractError as error:
+                    invalid[slot] = str(error)
+                    continue
             source_refs = point.source_refs or [
                 r for f in selected if f.id in point.feature_point_ids for r in f.source_refs
             ]

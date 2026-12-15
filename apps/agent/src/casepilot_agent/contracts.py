@@ -9,6 +9,16 @@ from casepilot_agent.planning_boundary import BoundarySample
 
 EMBEDDING_DIMENSIONS = 2048
 
+
+def is_vague_test_validation(expected: str) -> bool:
+    """Reject bare placeholders only. An observable result may contain the same words."""
+    return "".join(expected.split()).casefold().rstrip("。.!！") in {
+        "正常", "正确", "结果正常", "结果正确", "功能正常", "一切正常",
+        "符合预期", "结果符合预期", "符合要求", "验证通过", "测试通过",
+        "asexpected", "worksasexpected", "workscorrectly",
+    }
+
+
 GENERATION_GROUNDING_INSTRUCTION = (
     "每一条确定预期必须由用户需求或原始证据支持，不能把常见产品习惯当作需求。"
     "尤其不得自行添加页面跳转、停留页面、提示文案、HTTP状态码、响应字段或业务规则。"
@@ -69,6 +79,7 @@ SINGLE_CASE_REWRITE_INSTRUCTION = (
     "批量选择已由服务端完成，服务端会逐条调用；用户原始指令中的两条、多条、全部、"
     "剩余等数量和范围描述仅为背景，不得在本次输出中增加、选择或重建其他用例。"
     "只修改明确要求的字段，未要求修改的内容逐字保留，已有步骤不因生成规范而缩减。"
+    "以当前版本为准，保留前轮已完成的修改。语音用例保留话轮、发声方、打断时机和计时口径，除非用户明确要求修改。"
     "修改expected中的一项不授权删除其中其他独立断言；只在明确替换、删除或已澄清冲突的范围内移除。"
     "资料未提及不等于否定原有预期，不新增无依据规则，也不自动认证保留内容。"
     "proposed 必须是单个完整用例对象，不能是数组；diff 必须是该用例的字段差异数组，"
