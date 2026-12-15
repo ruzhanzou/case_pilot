@@ -64,6 +64,7 @@ jobs:
       - name: Build the downstream workbench and route example
         if: hashFiles('enterprise/web/register.tsx') == ''
         run: |
-          cp examples/enterprise/web/register.tsx enterprise/web/register.tsx
+          python3 examples/enterprise/install.py web
+          pnpm --dir apps/web exec tsx --test ../../enterprise/web/tests/execution-tasks.test.ts
           pnpm --dir apps/web typecheck
           pnpm --dir apps/web build

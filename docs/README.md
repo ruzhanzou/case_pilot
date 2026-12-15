@@ -17,6 +17,7 @@
 
 ## 工程与验收
 
+- [内部团队与 Codex 开发入口](../enterprise/README.md) 列出路由、菜单、按钮、业务逻辑和测试的文件位置，并提供第二个模块的注册示例。
 - [企业扩展与上游同步指南](./enterprise-extensions.md)涵盖工作台选择状态、页面、空间 API、Agent 查询工具和手动同步。
 - [自然语言端到端首轮验收报告（2026-10-09）](./test-reports/natural-language-e2e-2026-10-09.md)：真实模型完整链路、分批与取消、千条界面观察；保留4项问题及首次失败/复测证据。
 - [自然语言全量验收及修复复测报告](./test-reports/natural-language-full-acceptance-2026-10-09.md)：80条逐项判定、修复证据、性能样本与未关闭问题。

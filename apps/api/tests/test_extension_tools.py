@@ -1,6 +1,7 @@
 """Trusted query extensions, real workbench dispatch and isolated model transports."""
 
 import json
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -48,6 +49,7 @@ QUERY = EnterpriseReadTool("enterprise_selection", "Inspect selection", "selecti
 
 def test_registration_contract(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "casepilot_enterprise", None)
+    shutil.copytree(EXAMPLE.parent / "features", tmp_path / "features")
     entry = tmp_path / "register.py"
     entry.write_text(EXAMPLE.read_text() + "\nagent_tools *= 2\n")
     with pytest.raises(ValueError, match="duplicate_enterprise_tool"):

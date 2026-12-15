@@ -2,7 +2,7 @@
 
 CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA 执行平台。
 
-[当前开发基线与验收优先级](./docs/upstream-development.md) · [企业扩展与上游同步](./docs/enterprise-extensions.md)
+[企业开发从这里开始](./enterprise/README.md) · [当前开发基线与验收优先级](./docs/upstream-development.md) · [企业扩展与上游同步](./docs/enterprise-extensions.md)
 
 常规生成路径为 `新对话 → 确认目标集合 → 按需澄清与规划 → 生成候选 → 人工采纳 → 正式用例 → QA 执行`。知识检索按需使用。以下原型与规格保留 V1.0 发布时的设计。
 
@@ -74,7 +74,7 @@ apps/
   agent/                  独立 Agent、Mock Provider 和测试
   api/                    FastAPI 服务、模型、迁移和测试
   web/                    React Web 应用
-enterprise/               内部仓库的 Web 和 API 注册入口，外部版留空
+enterprise/               内部开发目录和 Codex 指引，公开版未启用业务入口
 examples/enterprise/      工作台按钮、执行任务页、API、Agent 查询工具及 Git 同步脚本
 docs/
   acceptance-case-management-execution-v0.2.md
@@ -84,9 +84,9 @@ compose.yaml              本地 Docker Compose
 
 ## 内部发行版
 
-外部主线使用 `master`。内部仓库保留完整 Git 历史，在 `enterprise/` 下注册工作台按钮、
-独立页面、空间 API 和 Agent 只读工具。未安装扩展时，主线保留原有导航、接口和工具集。
-参见[企业扩展与上游同步指南](./docs/enterprise-extensions.md)。
+内部团队先看 [企业开发目录和示例](./enterprise/README.md)。页面路由、菜单、工作台按钮和请求放在 `enterprise/web/features/<feature-name>/`，接口、权限、业务逻辑和 Agent 工具放在 `enterprise/api/features/<feature_name>/`。两个 `register` 文件负责统一注册。
+
+在内部仓库使用 Codex 时，[仓库指引](./AGENTS.md) 和 [企业开发约定](./enterprise/AGENTS.md) 提供目录规则与验收要求。外部主线使用 `master`，未安装扩展时沿用现有界面和接口。同步方式见 [企业扩展与上游同步指南](./docs/enterprise-extensions.md)。
 
 ## 使用 Docker 启动
 

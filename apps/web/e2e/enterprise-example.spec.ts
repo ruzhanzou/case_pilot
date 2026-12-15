@@ -39,11 +39,20 @@ test("execution tasks connect the workbench, sidebar, scoped API and original ru
   await expect(task).toBeVisible();
 
   await page.goto(`/workbench/collections/${collection.id}`);
+  const action = page.locator(".principle-canvas").getByRole("button", { name: "Execution tasks" });
+  await expect(action).toBeEnabled();
+  // Exercise the slot shape of a second, text-only extension without installing a private module.
+  await action.evaluate(button => {
+    const adjacent = document.createElement("button");
+    adjacent.type = "button";
+    adjacent.textContent = "Extra workspace action";
+    button.parentElement!.insertBefore(adjacent, button.nextSibling);
+  });
   const filtered = page.waitForResponse(response => response.url() ===
     `${space}/extensions/execution-tasks?collection_id=${collection.id}` && response.request().method() === "GET");
-  await page.locator(".principle-canvas").getByRole("button", { name: "Execution tasks" }).click();
-  expect((await filtered).status()).toBe(200);
+  await action.click();
   await expect(page).toHaveURL(new RegExp(`/excutiontask/${collection.id}$`));
+  expect((await filtered).status()).toBe(200);
   await page.reload();
   await expect(task).toBeVisible();
   await page.getByRole("button", { name: "Show all tasks in this space" }).click();

@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -13,6 +15,32 @@ from casepilot_api.extensions import PREFIX, install_extensions
 from casepilot_api.models import Account, Space
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/enterprise/api/register.py"
+
+
+def test_install_example_preserves_existing_registration_and_copies_both_features(tmp_path):
+    source = tmp_path / "examples/enterprise"
+    shutil.copytree(EXAMPLE.parents[1], source)
+    command = [sys.executable, str(source / "install.py")]
+    api = tmp_path / "enterprise/api/register.py"
+    web = tmp_path / "enterprise/web/register.tsx"
+    api.parent.mkdir(parents=True)
+    api.write_text("# Existing private router")
+    attempt = subprocess.run(command, capture_output=True, text=True)
+    assert attempt.returncode != 0
+    assert "enterprise/api/register.py" in attempt.stderr
+    assert api.read_text() == "# Existing private router"
+    assert not web.exists()
+    assert not (api.parent / "features").exists()
+
+    subprocess.run([*command, "web"], check=True)
+    assert (web.parent / "features/execution-tasks/action.tsx").is_file()
+    assert api.read_text() == "# Existing private router"
+    api.unlink()
+    subprocess.run(command, check=True)
+    subprocess.run(command, check=True)
+    assert (api.parent / "features/execution_tasks/service.py").is_file()
+    assert (tmp_path / "enterprise/tests/api/test_execution_tasks.py").is_file()
+    assert (web.parent / "tests/execution-tasks.test.ts").is_file()
 
 
 @pytest.fixture

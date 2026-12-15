@@ -12373,12 +12373,19 @@ body.is-resizing-workbench {
   }
 
   .principle-canvas-actions button {
-    width: 36px;
-    padding: 0;
+    min-width: 36px;
+    max-width: min(144px, 24vw);
+    padding: 0 8px;
+    overflow: hidden;
     justify-content: center;
   }
 
-  .principle-canvas-actions button span {
+  .principle-canvas-actions button:has(svg) {
+    width: 36px;
+    padding: 0;
+  }
+
+  .principle-canvas-actions button:has(svg) span {
     display: none;
   }
 }

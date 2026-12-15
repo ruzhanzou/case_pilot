@@ -14,6 +14,8 @@ export CASEPILOT_WEB_ORIGIN="$CASEPILOT_E2E_BASE_URL"
 # Exercise authorization, selection versions and both workbench tool adapters
 # before starting the browser. Model transports are replaced by local fixtures.
 .venv/bin/python -m pytest -q apps/api/tests/test_extensions.py apps/api/tests/test_extension_tools.py
+.venv/bin/python -m pytest -q enterprise/tests/api/test_execution_tasks.py
+pnpm --dir apps/web exec tsx --test ../../enterprise/web/tests/execution-tasks.test.ts
 
 .venv/bin/python -m uvicorn casepilot_api.main:app --host 127.0.0.1 --port "$api_port" &
 api_pid=$!

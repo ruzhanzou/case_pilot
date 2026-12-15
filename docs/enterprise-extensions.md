@@ -1,5 +1,7 @@
 # 企业扩展与上游同步
 
+先看 [企业开发目录和示例](../enterprise/README.md)，按功能找到路由、按钮、页面、业务服务、工具和测试的位置。使用 Codex 的团队可从 [仓库指引](../AGENTS.md) 进入。
+
 按 [上游开发基线](./upstream-development.md) 排定迭代与验收顺序。外部仓库维护 `master`、扩展接口和公开示例。内部仓库保留完整的 Git 历史，独立维护
 `enterprise/` 下的业务代码。两个注册文件均可选。缺少入口时不会显示额外按钮、注册额外页面或挂载额外 API。
 
@@ -12,11 +14,10 @@
 
 ## 用执行任务页验证扩展
 
-在内部仓库或临时副本中执行。下面的命令会保留已经存在的注册文件。
+在没有私有入口的开发副本中执行。安装脚本会复制两个入口、功能目录和私有测试示例。已有同名文件与示例不同时，脚本在写入前退出。已有内部功能时按 [组合注册示例](../enterprise/README.md#在已有功能旁边加第二个功能) 保留原有注册。
 
 ```sh
-cp -n examples/enterprise/web/register.tsx enterprise/web/register.tsx
-cp -n examples/enterprise/api/register.py enterprise/api/register.py
+python3 examples/enterprise/install.py
 pnpm install --frozen-lockfile
 pnpm typecheck:web
 docker compose up --build -d
@@ -25,7 +26,7 @@ docker compose up --build -d
 登录后，在新对话顶栏或侧栏点击“执行任务”，进入 `/excutiontask` 查看当前空间最近的 50 个任务。
 从集合工作台进入时，路径为 `/excutiontask/<collectionId>`，请求会带上集合筛选条件。
 点击任务回到原生 `/executions/tasks/<runId>`。示例按需求保留了 `excutiontask` 的拼写，
-改名只需调整[示例入口](../examples/enterprise/web/register.tsx)中的 `slug` 和对应的内部测试。
+改名时调整[页面路径定义](../examples/enterprise/web/features/execution-tasks/navigation.ts)中的 `slug` 和对应的内部测试。
 
 Web 在构建时加载入口，开发时新增入口后重启 Web。API 在进程启动时加载入口。
 Docker 构建分别复制 `enterprise/web` 和 `enterprise/api`。变更后重建相关镜像。
@@ -37,7 +38,7 @@ Docker 构建分别复制 `enterprise/web` 和 `enterprise/api`。变更后重�
 再由入口汇总。工作台按钮和页面可以单独注册。
 
 - 每个按钮使用唯一的 `id`，按声明顺序展示。按钮组件可以调用 `openPage(slug, ...segments)`，
-  也可以直接请求 API。窄屏工具栏会隐藏按钮里的 `span`，建议同时提供图标、`title` 和 `aria-label`。
+  也可以直接请求 API。窄屏工具栏会隐藏带图标按钮里的 `span`，建议同时提供图标、`title` 和 `aria-label`。
 - 所有组件都能读取 `accountId`、`spaceId`、`spaceRole`、`locale`。按钮额外获得
   [WorkbenchScope](../apps/web/extensions/sdk.ts) 中的会话、集合、选择及忙碌状态。
 - 页面声明顶级 `slug`、中英文 `title` 和 `component`。提供 `icon` 就会增加侧栏入口。
@@ -83,7 +84,7 @@ const tasks = await extensionRequest<Task[]>(spaceId, ["execution-tasks"], {
 
 `enterprise/api/register.py` 可单独导出 `router` 或 `agent_tools`，也可同时导出。后者是由 [EnterpriseReadTool](../apps/api/src/casepilot_api/extension_tools.py) 组成的列表或元组。入口按进程加载并缓存，变更后重新构建并重启 API 和工作台 worker。无入口时主线不增加工具。重名、类型错误和不合法的参数声明在加载时失败。
 
-[执行任务示例](../examples/enterprise/api/register.py) 注册了 `enterprise_recent_tasks`。在已绑定集合的对话中输入“查一下这个集合最近三次执行任务的状态”，模型只需传 `{"limit": 3}`。默认 5 条，范围 1 到 20。处理函数用服务端提供的空间和集合过滤数据，返回任务 ID、描述和状态。
+[执行任务工具](../examples/enterprise/api/features/execution_tasks/tools.py) 经 [API 入口](../examples/enterprise/api/register.py) 注册了 `enterprise_recent_tasks`。在已绑定集合的对话中输入“查一下这个集合最近三次执行任务的状态”，模型只需传 `{"limit": 3}`。默认 5 条，范围 1 到 20。处理函数用服务端提供的空间和集合过滤数据，返回任务 ID、描述和状态。
 
 | 约束 | 实现要求 |
 | --- | --- |
@@ -139,4 +140,4 @@ sh examples/enterprise/ci/prepare-sync.sh
 已安装执行任务示例时，可在安装 Python 开发依赖、完成数据库迁移和 Web 构建后运行
 [浏览器验收脚本](../examples/enterprise/ci/check.sh)。将 `CASEPILOT_CI_DATABASE_URL` 和
 `CASEPILOT_CI_REDIS_URL` 指向隔离的测试服务，然后执行 `sh examples/enterprise/ci/check.sh`。
-脚本先验证工具注册、权限、只读事务及两套 Agent 运行时，再启动本地 API 和 Web，创建测试账号和执行任务，使用 Playwright 验证页面跳转、保存中禁用、失败回滚及刷新恢复。
+脚本先验证工具注册、权限、只读事务、两套 Agent 运行时和企业目录内的示例测试，再启动本地 API 和 Web，创建测试账号和执行任务，使用 Playwright 验证页面跳转、保存中禁用、失败回滚及刷新恢复。
