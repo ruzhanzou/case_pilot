@@ -1,3 +1,5 @@
+import { caseAutomationStatus } from "./case-automation";
+import { emptyCaseFilters, matchesCaseFilters, type CaseFilters } from "./case-filters";
 import type { CaseCollectionDto, TestCaseDto } from "@/lib/casepilot-api";
 
 export function matchesCollectionSearch(
@@ -38,7 +40,7 @@ export function matchesCollectionSearch(
   return terms.every((term) => document.includes(term));
 }
 
-export function matchesCaseSearch(testCase: TestCaseDto, query: string) {
+export function matchesCaseSearch(testCase: TestCaseDto, query: string, collectionNames: string[] = []) {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return true;
 
@@ -59,6 +61,7 @@ export function matchesCaseSearch(testCase: TestCaseDto, query: string) {
       ]
     : [];
   const document = [
+    ...collectionNames,
     testCase.case_key,
     testCase.title,
     testCase.module,
@@ -74,4 +77,34 @@ export function matchesCaseSearch(testCase: TestCaseDto, query: string) {
     .toLocaleLowerCase();
 
   return terms.every((term) => document.includes(term));
+}
+
+export type CaseSearchCriteria = {
+  query: string;
+  collectionId: string;
+  priority: TestCaseDto["priority"] | "";
+  automation: "automated" | "manual" | "";
+  filters: CaseFilters;
+};
+
+export const emptyCaseSearch: CaseSearchCriteria = {
+  query: "", collectionId: "", priority: "", automation: "", filters: emptyCaseFilters,
+};
+
+export function hasCaseSearch(criteria: CaseSearchCriteria) {
+  return Boolean(criteria.query.trim() || criteria.collectionId || criteria.priority ||
+    criteria.automation || criteria.filters.conditions.some(condition => condition.value.trim()));
+}
+
+export function matchesCaseCriteria(
+  item: TestCaseDto,
+  criteria: CaseSearchCriteria,
+  collectionNames: Map<string, string>,
+) {
+  const { query, collectionId, priority, automation, filters } = criteria;
+  if (collectionId && !item.collection_ids.includes(collectionId)) return false;
+  if (priority && item.priority !== priority) return false;
+  if (automation && Boolean(caseAutomationStatus(item)) !== (automation === "automated")) return false;
+  if (!matchesCaseFilters(item, filters)) return false;
+  return matchesCaseSearch(item, query, item.collection_ids.map(id => collectionNames.get(id) ?? ""));
 }

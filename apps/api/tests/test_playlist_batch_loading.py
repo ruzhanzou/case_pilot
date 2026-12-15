@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -6,6 +7,7 @@ from sqlalchemy import event
 from casepilot_api.case_management import (
     case_to_view,
     cases_to_views,
+    create_test_case_record,
     playlist_to_view,
     playlists_to_views,
     search_space_test_cases,
@@ -29,6 +31,96 @@ from casepilot_api.models import (
 from casepilot_api.models import (
     TestCaseRevision as Revision,
 )
+from casepilot_api.schemas import TestCaseCreate as CaseCreate
+
+
+def test_space_case_filters_apply_before_pagination_and_match_each_array_item():
+    with get_session_factory()() as db:
+        account = Account(
+            email=f"filter-{uuid4().hex}@casepilot.test", display_name="QA", password_hash="unused"
+        )
+        space = Space(name="Case filters")
+        db.add_all([account, space])
+        db.flush()
+        first = CaseCollection(space_id=space.id, name="Accounts")
+        second = CaseCollection(space_id=space.id, name="Other")
+        db.add_all([first, second, SpaceMembership(space_id=space.id, account_id=account.id)])
+        db.flush()
+
+        def add(key, *, collection=first, **fields):
+            return create_test_case_record(
+                db,
+                collection=collection,
+                account=account,
+                case_key=key,
+                position=0,
+                payload=CaseCreate(
+                    title=f"Login {key}",
+                    module="Ａｕｔｈ",
+                    steps=[{"action": "Open", "expected": "Ready"}, {"action": "Go"}],
+                    **fields,
+                ),
+            )
+
+        add("MANUAL", import_fields={"automation_info": "\t\n \u3000"})
+        add("OTHER", collection=second, priority="P0", automation_type="automated")
+        add("AUTO", priority="P0", automation_type="automated", tags=["fast", "A%_B"])
+        add(
+            "IMPORTED",
+            priority="P0",
+            import_fields={"automation_info": "check.sh"},
+            preconditions=["Signed out"],
+        )
+        bound = add("BOUND")
+        db.get(Revision, bound.current_revision_id).automation_cases = [
+            {
+                "creator": "QA",
+                "git": "example.git",
+                "branch": "main",
+                "commit": "a" * 40,
+                "case_name": "login",
+                "create_time": "2026-12-01T00:00:00Z",
+                "update_time": "2026-12-01T00:00:00Z",
+            }
+        ]
+        add("DELETED", priority="P0", automation_type="automated").deleted_at = datetime.now(UTC)
+        db.flush()
+
+        def search(*conditions, mode="and", **params):
+            filters = json.dumps(
+                {
+                    "mode": mode,
+                    "conditions": [
+                        {"field": field, "operator": op, "value": value}
+                        for field, op, value in conditions
+                    ],
+                }
+            )
+            rows = search_space_test_cases(space.id, account, db, filters=filters, **params)
+            return [row.case_key for row in rows]
+
+        assert search(automation="manual") == ["MANUAL"]
+        assert search(automation="automated") == ["OTHER", "AUTO", "IMPORTED", "BOUND"]
+        scope = dict(collection_id=first.id, priority="P0", automation="automated")
+        assert search(**scope, q="login", limit=1, offset=1) == ["IMPORTED"]
+        assert search(**scope, q="manual") == []
+        assert search(("tags", "contains", "%_"), ("module", "equals", " auth ")) == ["AUTO"]
+        assert search(("tags", "not_equals", "fast"), **scope) == ["IMPORTED"]
+        assert search(("action", "not_contains", "go")) == []
+        assert search(("expected", "equals", "go")) == []
+        assert search(
+            ("expected", "equals", "READY"),
+            ("case_type", "equals", "功能"),
+            ("priority", "equals", "Ｐ０"),
+            ("preconditions", "contains", "signed"),
+        ) == ["IMPORTED"]
+        assert search(
+            ("title", "contains", "login bound"),
+            ("case_key", "equals", "auto"),
+            ("module", "contains", "   "),
+            mode="or",
+        ) == ["AUTO", "BOUND"]
+        assert search(("title", "equals", " "), mode="or", **scope) == ["AUTO", "IMPORTED"]
 
 
 def test_playlist_batches_preserve_case_metadata_and_bound_queries():

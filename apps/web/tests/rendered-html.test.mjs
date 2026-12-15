@@ -72,7 +72,9 @@ test("keeps the persisted case management and execution baseline", async () => {
     readFile(new URL("../lib/sample-cases.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/sample-audio-cases.ts", import.meta.url), "utf8"),
     readFile(new URL("../components/execution-workspace.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../components/playlist-picker.tsx", import.meta.url), "utf8"),
+    Promise.all(["playlist-picker", "playlist-case-editor", "playlist-case-browser"].map(component =>
+      readFile(new URL(`../components/${component}.tsx`, import.meta.url), "utf8"),
+    )).then(files => files.join("\n")),
     readFile(new URL("../components/new-conversation.tsx", import.meta.url), "utf8"),
     readFile(new URL("../content/conversation-examples.ts", import.meta.url), "utf8"),
     readFile(new URL("../components/conversation-history-drawer.tsx", import.meta.url), "utf8"),

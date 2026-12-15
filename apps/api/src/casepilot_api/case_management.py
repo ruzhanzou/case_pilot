@@ -1,14 +1,17 @@
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
+from unicodedata import normalize
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import Text, cast, delete, func, or_, select, update
+from pydantic import ValidationError
+from sqlalchemy import Text, and_, cast, delete, func, literal_column, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from casepilot_api.auth import CurrentAccount, normalize_email, require_space_membership
 from casepilot_api.database import get_db_session
+from casepilot_api.field_constraints import PRIORITY_PATTERN
 from casepilot_api.models import (
     Account,
     AuditEvent,
@@ -33,6 +36,8 @@ from casepilot_api.schemas import (
     CaseCollectionLifecycleStatus,
     CaseCollectionUpdate,
     CaseCollectionView,
+    CaseFilterCondition,
+    CaseSearchFilters,
     ExecutionRecordReassign,
     ExecutionRecordUpdate,
     ExecutionRecordView,
@@ -903,6 +908,38 @@ def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
     return views
 
 
+# PostgreSQL btrim defaults to space only. Use the same set as JS String.trim().
+_TRIM_CHARS = (
+    " \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+    "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _case_filter_match(condition: CaseFilterCondition, value: str):
+    """Mirror case-filters.ts, including per-element comparison for array fields."""
+
+    def matches(column):
+        text = func.lower(func.btrim(func.normalize(column, literal_column("NFKC")), _TRIM_CHARS))
+        if condition.operator in ("equals", "not_equals"):
+            return text == value
+        return func.strpos(text, value) > 0
+
+    field = condition.field
+    if field in ("action", "expected"):
+        steps = func.jsonb_array_elements(TestCaseRevision.steps).table_valued("value")
+        entry = func.jsonb_extract_path_text(steps.c.value, field)
+        found = select(1).select_from(steps).where(matches(entry)).exists()
+    elif field in ("tags", "preconditions"):
+        column = getattr(TestCaseRevision, field)
+        items = func.jsonb_array_elements_text(column).table_valued("value")
+        found = select(1).select_from(items).where(matches(items.c.value)).exists()
+    else:
+        column = TestCase.case_key if field == "case_key" else getattr(TestCaseRevision, field)
+        found = matches(column)
+    # A negative condition must exclude the whole case if any element matches.
+    return ~found if condition.operator in ("not_contains", "not_equals") else found
+
+
 @router.get(
     "/spaces/{space_id}/test-cases",
     response_model=list[TestCaseView],
@@ -914,6 +951,10 @@ def search_space_test_cases(
     q: str = "",
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    collection_id: UUID | None = None,
+    priority: Annotated[str | None, Query(pattern=PRIORITY_PATTERN)] = None,
+    automation: Literal["automated", "manual"] | None = None,
+    filters: Annotated[str | None, Query(description="JSON-encoded CaseSearchFilters")] = None,
 ) -> list[TestCaseView]:
     require_space_membership(db, account.id, space_id)
     statement = (
@@ -927,6 +968,40 @@ def search_space_test_cases(
             TestCase.deleted_at.is_(None),
         )
     )
+    if collection_id is not None:
+        members = (
+            select(CollectionCaseMembership.test_case_id)
+            .join(CaseCollection, CaseCollection.id == CollectionCaseMembership.collection_id)
+            .where(
+                CaseCollection.id == collection_id,
+                CaseCollection.space_id == space_id,
+                CaseCollection.deleted_at.is_(None),
+            )
+        )
+        statement = statement.where(TestCase.id.in_(members))
+    if priority:
+        statement = statement.where(TestCaseRevision.priority == priority)
+    if automation:
+        imported = func.coalesce(TestCase.import_fields["automation_info"].astext, "")
+        automated = or_(
+            TestCaseRevision.automation_type == "automated",
+            func.jsonb_array_length(TestCaseRevision.automation_cases) > 0,
+            func.btrim(imported, _TRIM_CHARS) != "",
+        )
+        statement = statement.where(automated if automation == "automated" else ~automated)
+    if filters is not None:
+        try:
+            parsed = CaseSearchFilters.model_validate_json(filters)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="invalid_case_filters") from exc
+        conditions = [
+            _case_filter_match(condition, value)
+            for condition in parsed.conditions
+            if (value := normalize("NFKC", condition.value).strip(_TRIM_CHARS).lower())
+        ]
+        if conditions:
+            combine = and_ if parsed.mode == "and" else or_
+            statement = statement.where(combine(*conditions))
     if q.strip():
         # Keep metadata matching in SQL; hydrate only the requested page.
         # Earliest audit creator, or earliest project owner, matches case_to_view.

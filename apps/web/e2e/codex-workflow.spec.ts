@@ -94,7 +94,7 @@ test("Playlist manager saves ordered membership and supports rename and removal"
   for (const title of ["暂停", "播放"]) {
     await manager.locator(".playlist-case-tree label").filter({ hasText: title }).click();
   }
-  await manager.getByText(/调整执行顺序/).click();
+  await expect(manager.locator(".playlist-selected-tree").getByRole("checkbox")).toHaveCount(2);
   await manager.getByRole("button", { name: "上移第 2 条" }).click();
   await manager.getByRole("button", { name: "保存 Playlist" }).click();
   await expect(manager.locator(".playlist-details li").first()).toContainText("播放");

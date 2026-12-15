@@ -1,3 +1,4 @@
+import type { CaseSearchCriteria } from "./case-search";
 import { isImageAttachment, isVideoAttachment } from "./image-attachments";
 import type { CollectionConfirmationReceipt } from "./workbench-collection-proposal";
 import { createSubmissionSender } from "./submission-retry";
@@ -1873,15 +1874,24 @@ export function listTestCases(collectionId: string): Promise<TestCaseDto[]> {
   return apiRequest(`/api/v1/collections/${collectionId}/test-cases`);
 }
 
+export const caseSearchPageSize = 100;
+
 export function searchSpaceTestCases(
   spaceId: string,
-  query = "",
+  { query, collectionId, priority, automation, filters }: CaseSearchCriteria,
   offset = 0,
+  signal?: AbortSignal,
 ): Promise<TestCaseDto[]> {
-  const params = new URLSearchParams({ limit: "100", offset: String(offset) });
+  const params = new URLSearchParams({ limit: String(caseSearchPageSize), offset: String(offset) });
   if (query.trim()) params.set("q", query.trim());
-  const suffix = params.size ? `?${params.toString()}` : "";
-  return apiRequest(`/api/v1/spaces/${spaceId}/test-cases${suffix}`);
+  if (collectionId) params.set("collection_id", collectionId);
+  if (priority) params.set("priority", priority);
+  if (automation) params.set("automation", automation);
+  const conditions = filters.conditions
+    .filter(row => row.value.trim())
+    .map(({ field, operator, value }) => ({ field, operator, value: value.trim() }));
+  if (conditions.length) params.set("filters", JSON.stringify({ mode: filters.mode, conditions }));
+  return apiRequest(`/api/v1/spaces/${spaceId}/test-cases?${params}`, { signal });
 }
 
 export function getPlaylist(playlistId: string): Promise<PlaylistDto> {

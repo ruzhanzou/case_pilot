@@ -336,6 +336,27 @@ class TestCaseView(BaseModel):
     created_at: datetime
 
 
+class CaseFilterCondition(BaseModel, extra="forbid"):
+    field: Literal[
+        "title",
+        "case_key",
+        "module",
+        "priority",
+        "tags",
+        "case_type",
+        "preconditions",
+        "action",
+        "expected",
+    ]
+    operator: Literal["contains", "not_contains", "equals", "not_equals"]
+    value: str = Field(max_length=4000, pattern=r"^[^\x00]*$")
+
+
+class CaseSearchFilters(BaseModel, extra="forbid"):
+    mode: Literal["and", "or"]
+    conditions: list[CaseFilterCondition] = Field(max_length=32)
+
+
 class PlaylistWrite(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     case_ids: list[UUID] = Field(min_length=1, max_length=500)

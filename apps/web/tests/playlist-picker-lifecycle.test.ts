@@ -141,3 +141,54 @@ test("a completed delete refreshes the catalog without closing the next editor",
   assert.doesNotMatch(container.querySelector(".playlist-saved-list")!.textContent!, /Saved playlist/);
   assert.equal(container.querySelector<HTMLInputElement>('input[placeholder^="e.g."]')!.value, "Other playlist");
 });
+
+test("bulk add is atomic on page failure and retries with the same filters and selection", async () => {
+  setup();
+  await render();
+  await reply(pending("/playlists"), []);
+  await click("New Playlist");
+  await query("login");
+  await tick();
+  const page = Array.from({ length: 100 }, (_, i) => asset(`login-${i}`));
+  await reply(pending("/test-cases"), page);
+  await act(async () => container.querySelector<HTMLInputElement>(".playlist-case-tree input")!.click());
+  const checked = () => container.querySelectorAll(".playlist-selected-tree input:checked").length;
+  await click("Add all matches");
+  const next = pending("/test-cases");
+  assert.equal(next.url.searchParams.get("offset"), "100");
+  assert.equal(next.url.searchParams.get("q"), "login");
+  await reply(next, { detail: "page_failed" }, 503);
+  assert.equal(checked(), 1);
+  assert.ok(container.querySelector('[role="alert"]'));
+  await click("Add all matches");
+  const retry = pending("/test-cases");
+  assert.equal(retry.url.href, next.url.href);
+  await reply(retry, [asset("login-last")]);
+  assert.equal(checked(), 101);
+  assert.match(container.querySelector(".playlist-editor footer")!.textContent!, /1 duplicates removed/);
+  assert.equal(container.querySelector('[role="alert"]'), null);
+});
+
+test("oversized batches do not truncate or replace a selection, and unavailable cases block saving", async () => {
+  setup();
+  await render();
+  await reply(pending("/playlists"), [{
+    ...playlist, case_count: 2, unavailable_case_ids: ["gone"],
+    cases: [
+      { case_id: "valid", position: 0, available: true, test_case: asset("valid") },
+      { case_id: "gone", position: 1, available: false, test_case: null },
+    ],
+  }]);
+  await click("Edit Saved playlist");
+  const save = container.querySelector<HTMLButtonElement>(".playlist-editor .management-button--primary")!;
+  assert.equal(save.disabled, true);
+  await click("Remove unavailable");
+  assert.equal(save.disabled, false);
+  await tick();
+  await reply(pending("/test-cases"), [asset("other")]);
+  await click("Add all");
+  await reply(pending("/collections/A/test-cases"), Array.from({ length: 500 }, (_, i) => asset(`other-${i}`)));
+  assert.match(container.querySelector('[role="alert"]')!.textContent!, /500/);
+  assert.equal(container.querySelectorAll(".playlist-selected-tree input:checked").length, 1);
+  assert.match(container.querySelector(".playlist-selected-tree")!.textContent!, /valid/);
+});

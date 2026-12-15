@@ -1,3 +1,4 @@
+import json
 from uuid import UUID, uuid4
 
 import pytest
@@ -55,6 +56,10 @@ async def test_playlist_crud_search_execution_and_snapshot_survival() -> None:
                     f"/api/v1/spaces/{space_id}/playlists"
                 )
                 assert forbidden.status_code == 403
+                forbidden_search = await other_client.get(
+                    f"/api/v1/spaces/{space_id}/test-cases", params={"priority": "P1"}
+                )
+                assert forbidden_search.status_code == 403
 
             collections = await client.get(f"/api/v1/spaces/{space_id}/collections")
             assert collections.status_code == 200
@@ -91,6 +96,32 @@ async def test_playlist_crud_search_execution_and_snapshot_survival() -> None:
             )
             assert searched.status_code == 200
             assert [item["id"] for item in searched.json()] == [test_case["id"]]
+
+            condition = {"field": "module", "operator": "equals", "value": "执行管理"}
+
+            def filters(**patch):
+                return json.dumps({"mode": "and", "conditions": [{**condition, **patch}]})
+
+            scoped = await client.get(
+                f"/api/v1/spaces/{space_id}/test-cases",
+                params={
+                    "collection_id": collection["id"],
+                    "automation": "manual",
+                    "priority": "P1",
+                    "filters": filters(),
+                },
+            )
+            assert scoped.json() == searched.json()
+            for invalid in (
+                {"collection_id": "invalid"},
+                {"priority": "P9"},
+                {"automation": "other"},
+                {"filters": "not json"},
+                {"filters": filters(field="unknown")},
+                {"filters": filters(operator="unknown")},
+            ):
+                rejected = await client.get(f"/api/v1/spaces/{space_id}/test-cases", params=invalid)
+                assert rejected.status_code == 422, rejected.text
 
             searched_by_creator = await client.get(
                 f"/api/v1/spaces/{space_id}/test-cases",
