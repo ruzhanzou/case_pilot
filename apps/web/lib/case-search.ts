@@ -65,6 +65,7 @@ export function matchesCaseSearch(testCase: TestCaseDto, query: string) {
     testCase.case_type,
     testCase.priority,
     testCase.source,
+    ...Object.values(testCase.import_fields ?? {}),
     ...testCase.tags,
     ...creatorValues,
     ...targetValues,

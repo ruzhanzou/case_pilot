@@ -1,6 +1,7 @@
 "use client";
 
 import { ExcelExportButton } from "@/components/excel-export-button";
+import { extensions } from "@/extensions/installed";
 import { createCaseWorkbook, downloadExcel } from "@/lib/excel-export";
 import { listTestCases } from "@/lib/casepilot-api";
 import { CaseMindMap } from "@/components/case-mind-map";
@@ -13,6 +14,7 @@ import type {
   TestCaseInput,
 } from "@/lib/casepilot-api";
 import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-drawer";
+import { CaseIdentifier } from "@/components/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
@@ -51,7 +53,7 @@ type CaseLibraryProps = {
   importingCollectionId?: string;
   onSelectCollection: (collectionId: string) => void;
   onCreateCollection: () => void;
-  onImportExcel: () => void;
+  onImportExcel: (onImported: () => void) => void;
   onEditCollection: () => void;
   onDeleteCollection: () => void;
   onCreateCase: (module?: string) => void;
@@ -186,7 +188,7 @@ export function CaseLibrary({
             <button
               className="management-icon-button"
               type="button"
-              onClick={onImportExcel}
+              onClick={() => onImportExcel(() => setDetailOpen(true))}
               disabled={!selectedCollection}
               aria-label={pick("Import cases from Excel", "从 Excel 导入用例")}
               title={pick("Import cases from Excel", "从 Excel 导入用例")}
@@ -298,7 +300,7 @@ export function CaseLibrary({
                   title={pick("Export all cases in this collection, across all pages", "导出当前集合的全部用例（包含所有分页）")}
                   onExport={async () => {
                     const items = await listTestCases(selectedCollection.id);
-                    await downloadExcel(await createCaseWorkbook(items), selectedCollection.name);
+                    await downloadExcel(await createCaseWorkbook(items, extensions.caseImportFields), selectedCollection.name);
                   }}
                 />
                 <button
@@ -444,7 +446,7 @@ export function CaseLibrary({
                         aria-keyshortcuts="ArrowUp ArrowDown"
                         onClick={() => selectCase(testCase.id)}
                       >
-                        <code>{testCase.case_key}</code>
+                        <code><CaseIdentifier item={testCase} /></code>
                         <strong>{testCase.title}</strong>
                       </button>
                     </td>
@@ -566,6 +568,17 @@ export function CaseLibrary({
               </header>
 
               <ReviewCaseContent item={selectedCase} />
+              {selectedCase.import_fields && Object.keys(selectedCase.import_fields).length > 0 && (
+                <details className="case-import-original">
+                  <summary>{pick("Original Excel values", "Excel 导入原文")}</summary>
+                  {Object.entries(selectedCase.import_fields).map(([key, value]) => (
+                    <div key={key}>
+                      <strong>{extensions.caseImportFields.find(field => field.key === key)?.headers[0] ?? key}</strong>
+                      <p className="case-detail__description">{value}</p>
+                    </div>
+                  ))}
+                </details>
+              )}
               {selectedCase.source && <section className="case-detail__source">
                 <Tags size={15} />
                 <span>{pick("Source", "来源")} · {selectedCase.source}</span>

@@ -1,20 +1,40 @@
 import type { ExecutionRunDto, ExecutionRunSummaryDto, TestCaseDto } from "@/lib/casepilot-api";
 import type { WorkBook } from "xlsx";
+import { buildExcelSteps, type ExcelCaseColumn } from "./test-case-excel";
 
 type Row = Record<string, string | number>;
 
-function caseRow(item: TestCaseDto): Row {
+function originalIfUnchanged(value: string, original?: string) {
+  return original !== undefined && original.trim() === value ? original : value;
+}
+
+function caseRow(item: TestCaseDto, extraColumns: readonly ExcelCaseColumn[] = []): Row {
+  const fields = item.import_fields ?? {};
+  // Restore formatting only when the imported text still represents the current revision.
+  const originalSteps = fields.test_procedure && fields.validation
+    ? buildExcelSteps(fields.test_procedure.trim(), fields.validation.trim())
+    : [];
+  const stepColumn = (key: "action" | "expected", original: string | undefined) => {
+    if (original && originalSteps.length === item.steps.length &&
+        item.steps.every((step, i) => step[key] === originalSteps[i][key])) {
+      return original;
+    }
+    if (original && item.steps.length === 1) return item.steps[0][key];
+    return item.steps.map((step, i) => `${i + 1}. ${step[key]}`).join("\n");
+  };
   return {
     "用例编号": item.case_key,
-    Test_Case_Name: item.title,
-    "Case Description": item.description ?? "",
+    Test_Case_Name: originalIfUnchanged(item.title, fields.title),
+    "Case Description": originalIfUnchanged(item.description ?? "", fields.description),
     Module: item.module,
     Priority: item.priority,
     "用例类型": item.case_type,
     Tag: item.tags.join("; "),
     "Test Setup": item.preconditions.join("\n"),
-    "Test Procedure": item.steps.map((step, index) => `${index + 1}. ${step.action}`).join("\n"),
-    "Test Validation": item.steps.map((step, index) => `${index + 1}. ${step.expected}`).join("\n"),
+    "Test Procedure": stepColumn("action", fields.test_procedure),
+    "Test Validation": stepColumn("expected", fields.validation),
+    automation_info: fields.automation_info ?? "",
+    ...Object.fromEntries(extraColumns.map(({ key, headers }) => [headers[0], fields[key] ?? ""])),
     "来源": item.source,
     "创建人": item.creator?.display_name ?? "",
     "创建时间": item.created_at,
@@ -35,8 +55,8 @@ async function workbookFromSheets(sheets: { name: string; rows: Row[] }[]) {
   return workbook;
 }
 
-export function createCaseWorkbook(cases: TestCaseDto[]) {
-  return workbookFromSheets([{ name: "用例资产", rows: cases.map(caseRow) }]);
+export function createCaseWorkbook(cases: TestCaseDto[], extraColumns: readonly ExcelCaseColumn[] = []) {
+  return workbookFromSheets([{ name: "用例资产", rows: cases.map((item) => caseRow(item, extraColumns)) }]);
 }
 
 const statuses: Record<string, string> = {

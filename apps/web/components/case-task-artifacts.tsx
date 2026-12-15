@@ -12,6 +12,7 @@ import { useState } from "react";
 import { candidateBrief } from "@/lib/candidate-planning";
 import { pointAction } from "@/lib/planning-consumption";
 import { CaseReviewDrawer, ReviewCaseContent, ReviewDisclosure } from "@/components/case-review-drawer";
+import { CaseIdentifier } from "@/components/case-automation";
 import type { GenerationStage, ConversationDto, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
 import { candidatesForTask, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { useI18n } from "@/lib/i18n";
@@ -204,7 +205,7 @@ function QueryResults({ snapshots, cases, onLocate }: Pick<Props, "cases" | "onL
         <caption>{pick("Cases at the time of this query. Open a case to see its current version.", "以下为查询时的用例快照，定位用例可查看当前版本。")}</caption>
         <thead><tr>{[pick("Case ID", "用例编号"), pick("Title / details", "用例标题 / 详情"), pick("Module", "所属模块"), pick("Priority", "优先级"), pick("Action", "操作")].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{visible.map((item) => <tr key={item.id}>
-          <td>{item.case_key}</td>
+          <td><CaseIdentifier item={item} /></td>
           <td>
             <ReviewDisclosure review={review} id={item.id} summary={item.title}>
               <CaseReviewDrawer navigation={review} title={item.title}

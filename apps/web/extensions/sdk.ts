@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Locale } from "@/lib/i18n";
+import type { ExcelCaseColumn } from "@/lib/test-case-excel";
 
 export { extensionRequest } from "@/lib/casepilot-api";
 
@@ -28,7 +29,14 @@ export type WorkbenchScope = {
 export type WorkbenchActionProps = ExtensionContext & WorkbenchScope;
 export type ExtensionPageProps = ExtensionContext & { segments: readonly string[] };
 
+/** First header is used for display/export. A reply fills only empty cells. */
+export type CaseImportField = ExcelCaseColumn & {
+  question: Record<Locale, string>;
+  hint: Record<Locale, string>;
+};
+
 export type WebExtensions = {
+  caseImportFields?: readonly CaseImportField[];
   workbenchActions?: readonly {
     id: string;
     component: ComponentType<WorkbenchActionProps>;

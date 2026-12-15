@@ -6,6 +6,7 @@ import { CodexWorkflow, workspaceFlow } from "@/components/codex-workflow";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { WorkbenchPlaylistComposer } from "@/components/workbench-playlist-composer";
 import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-drawer";
+import { CaseIdentifier } from "@/components/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters } from "@/lib/case-filters";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
@@ -27,6 +28,7 @@ import { nanoid } from "nanoid/non-secure";
 
 import { ContextSwitch, WorkspaceContext } from "@/components/workspace-context";
 import { WorkspaceFiles } from "@/components/workspace-files";
+import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { activeConversationAttachments, ConversationAttachments, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 import { planningModuleAliases } from "@/lib/case-module-tree";
 import { matchesRewriteScope, rewriteSelectionLabel, toggleRewriteSelection } from "@/lib/rewrite-selection";
@@ -179,10 +181,7 @@ type CaseWorkbenchProps = {
   onCasesChanged: () => Promise<void>;
   onCollectionsChanged: (conversationId: string) => Promise<void>;
   onWorkspaceScopeChanged: (workspace: ConversationDto, isCurrent: () => boolean) => Promise<boolean>;
-  onImportCases: (
-    collectionId: string,
-    inputs: TestCaseInput[],
-  ) => Promise<TestCaseDto[]>;
+  onImportExcel: (request: AttachmentImport) => void;
   onOpenLibrary: () => void;
   onNewConversation: () => void;
   onContinueInNewConversation: (
@@ -365,6 +364,7 @@ export function CaseWorkbench({
   onCreateCaseInline,
   onSaveCase,
   onCasesChanged,
+  onImportExcel,
   onCollectionsChanged,
   onWorkspaceScopeChanged,
   onNewConversation,
@@ -3065,7 +3065,7 @@ export function CaseWorkbench({
               )}
             </div>
           )}
-          {pendingMessage === null && <ConversationAttachments pending onOpenFile={openFile} disabled={conversationRunning || uploading}
+          {pendingMessage === null && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={openFile} disabled={conversationRunning || uploading}
             metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void removeAttachment(id)}
             onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
           {resumeTaskId && <div className="case-conversation-running"><span>{pick("Replying to task clarification", "正在补充当前任务信息")}</span><button type="button" disabled={conversationRunning} onClick={() => setResumeTaskId("")}>{pick("Cancel reply", "取消补充")}</button></div>}
@@ -3903,7 +3903,7 @@ export function CaseWorkbench({
                             {candidate?.ref.startsWith("codex-")
                               ? [pick("Draft", "候选") + " " + (candidate.position + 1), candidate.snapshot.coverage_point,
                                 candidate.snapshot.reference_cases?.map(source => source.label).join(" / ")].filter(Boolean).join(" · ")
-                              : testCase.case_key}
+                              : <CaseIdentifier item={testCase} />}
                           </span>
                           <strong>{testCase.title}</strong>
                         </span>

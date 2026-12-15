@@ -217,6 +217,10 @@ class TestCase(TimestampMixin, Base):
         index=True,
     )
     case_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    # Import provenance belongs to the case, independent of its editable revisions.
+    import_fields: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     current_revision_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("test_case_revisions.id", ondelete="SET NULL", use_alter=True),

@@ -45,6 +45,8 @@ def build_case() -> CaseView:
 
 def test_case_asset_search_matches_target_and_creator_fuzzily() -> None:
     test_case = build_case()
+    test_case.import_fields = {"ticket": "Ticket-0213"}
+    assert matches_case_search(test_case, "ticket-02 登录")
 
     assert matches_case_search(test_case, "fr_test")
     assert matches_case_search(test_case, "007920")

@@ -43,6 +43,15 @@ test("registration fails on collisions and invalid routes before rendering any a
   assert.throws(() => createRegistry({ workbenchActions: [{ ...action, id: " " }] }), /ID/);
 });
 
+test("optional spreadsheet fields are isolated from built-in values", () => {
+  const field = { key: "ticket", headers: ["Ticket No"], question: taskPage.title, hint: taskPage.title };
+  assert.deepEqual(createRegistry({}).caseImportFields, []);
+  assert.deepEqual(createRegistry({ caseImportFields: [field] }).caseImportFields, [field]);
+  for (const invalid of [{ ...field, key: "title" }, { ...field, headers: [] }, field]) {
+    assert.throws(() => createRegistry({ caseImportFields: [field, invalid] }), /import field/);
+  }
+});
+
 test("scoped API requests use the core session, encoding, errors and 204 handling", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(new URL(url).pathname, "/api/v1/spaces/s1/extensions/tasks/a%20b%3F");

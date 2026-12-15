@@ -270,6 +270,20 @@ def test_excel_headers_survive_multiple_blocks_and_preserve_identity(tmp_path):
     assert len(sources) == 45 and "行 46" in sources[-1]["locator"]
 
 
+@pytest.mark.parametrize("header", ["validation", "vaildtion", "Test Vaildtion"])
+def test_excel_validation_aliases_are_recognized_in_chat(tmp_path, header):
+    path = tmp_path / "cases.xlsx"
+    book = Workbook()
+    book.active.append(["title", "description", "test procedure", header, "automation_info"])
+    book.active.append(["登录", " 账号 ", "点击登录", "显示首页", "  run(1) "])
+    book.save(path)
+    metadata = parse_document(path, "")[0].metadata
+    assert metadata["reference_cases"][0]["steps"] == [
+        {"action": "点击登录", "expected": "显示首页"}
+    ]
+    assert metadata["spreadsheet_rows"][1]["cells"]["E2"] == "  run(1) "
+
+
 def test_incomplete_excel_case_is_not_fabricated(tmp_path):
     path = tmp_path / "不完整.xlsx"
     book = Workbook()

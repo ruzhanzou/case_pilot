@@ -115,6 +115,23 @@ def test_structured_case_requires_at_least_one_complete_step() -> None:
         CaseCreateSchema.model_validate(payload)
 
 
+def test_import_fields_preserve_original_text_with_bounded_keys_and_values() -> None:
+    payload = valid_case_payload()
+    assert CaseCreateSchema.model_validate(payload).import_fields == {}
+    fields = {"automation_info": "  [1, 2]\n", "title": "  示例  ", "ticket": "0003"}
+    imported = CaseCreateSchema.model_validate({**payload, "import_fields": fields})
+    assert imported.import_fields == fields
+    for invalid in [
+        {"": "empty key"},
+        {"title": "a\x00b"},
+        {"title": "a" * 32768},
+        {"ticket": {"id": 7}},
+        {f"key_{i}": "text" for i in range(17)},
+    ]:
+        with pytest.raises(ValidationError):
+            CaseCreateSchema.model_validate({**payload, "import_fields": invalid})
+
+
 def test_execution_status_is_scoped_to_execution_records() -> None:
     assert {item.value for item in ExecutionStatus} == {
         "not_run",

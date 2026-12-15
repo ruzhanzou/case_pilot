@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { isImageAttachment, isVideoAttachment } from "@/lib/image-attachments";
 import { FileText, Film, FileSpreadsheet, ImageOff, CircleAlert, LoaderCircle, X } from "lucide-react";
 import { mediaPreviewUrl, publicErrorMessage } from "@/lib/casepilot-api";
+import { ExcelAttachmentImport, type AttachmentImport } from "@/components/excel-attachment-import";
+import { MAX_EXCEL_IMPORT_BYTES } from "@/lib/test-case-excel";
 import { useI18n } from "@/lib/i18n";
 
 export type ConversationAttachment = {
@@ -116,7 +118,7 @@ function AttachmentCard({ file, upload, onPreview, onRemove, stopReferencing, di
 
 export function ConversationAttachments({
   metadata, onOpenFile, removableIds, pending = false, active = false, onRemove, disabled = false,
-  uploads = [], onDismissUpload,
+  uploads = [], onDismissUpload, onImportExcel,
 }: {
   metadata: Record<string, unknown>;
   onOpenFile: (id: string) => void;
@@ -126,6 +128,7 @@ export function ConversationAttachments({
   onRemove?: (id: string) => void;
   disabled?: boolean;
   uploads?: UploadAttachment[];
+  onImportExcel?: (request: AttachmentImport) => void;
   onDismissUpload?: (id: string) => void;
 }) {
   const { pick } = useI18n();
@@ -146,6 +149,11 @@ export function ConversationAttachments({
         }} />)}
     {uploads.map(upload => <AttachmentCard key={upload.id} file={upload} upload={upload} disabled={disabled}
       stopReferencing={false} onRemove={upload.status === "failed" ? onDismissUpload : undefined} />)}
+    {pending && onImportExcel && files.map(file =>
+      file.status === "ready" && file.size <= MAX_EXCEL_IMPORT_BYTES && /\.xlsx?$/i.test(file.name)
+        ? <ExcelAttachmentImport key={file.id} id={file.id} name={file.name}
+            disabled={disabled} onReview={onImportExcel} />
+        : null)}
     {image && <PreviewDialog title={image.name} onClose={() => setImage(undefined)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- Authenticated media requires browser cookies. */}
       <img hidden={failed} className="chat-full-image" src={mediaPreviewUrl(image.id)} alt={image.name} onError={() => setFailed(true)} />

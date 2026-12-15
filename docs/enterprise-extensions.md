@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | 工作台按钮 | `enterprise/web/register.tsx` 的 `workbenchActions` | 新对话顶栏、集合工作区工具栏、会话与选择上下文 |
 | 独立页面 | 同一文件的 `routes` | 登录态、空间切换、导航、标题、刷新、浏览器前进与后退 |
+| Excel 用例扩展列 | 同一文件的 `caseImportFields` | 集合和对话导入时识别列名、补充空值、预览、存储和集合导出 |
 | HTTP API | `enterprise/api/register.py` 的 `router` | 固定路径前缀、账号会话和空间成员校验 |
 | Agent 只读查询 | 同一 Python 文件的 `agent_tools` | 两个运行时共用注册、会话范围、角色检查、只读事务和工具回执 |
 
@@ -45,6 +46,10 @@ Docker 构建分别复制 `enterprise/web` 和 `enterprise/api`。变更后重�
   页面通过 `segments` 读取已解码的后续路径段。更换路径或空间时会重新挂载页面。
   `slug` 以小写字母开头，可含小写字母、数字和连字符。重复注册或占用系统路径会报错。
 - 内部 Web 依赖放入 `enterprise/web/package.json` 并提交更新后的锁文件。保持 React 版本与主线一致。
+
+### Excel 用例扩展列
+
+每个 [CaseImportField](../apps/web/extensions/sdk.ts) 提供唯一的 `key`、可识别的表头 `headers` 和中英文 `question`、`hint`。首个表头用于预览和导出。导入时逐行读取首个非空匹配单元格，用户填写的批次默认值只补空行。扩展字段和五个内置原文字段一起保存在 `TestCase.import_fields`，每条用例最多保存 16 个字段。扩展列用于保存文本，不能作为权限或外部系统身份的依据。
 
 ### 选择一致性
 

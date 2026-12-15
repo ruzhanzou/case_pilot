@@ -52,6 +52,33 @@ test("exported case columns remain compatible with the existing Excel importer",
   assert.deepEqual(imported.steps, testCase.steps.map(({ action, expected }) => ({ action, expected })));
 });
 
+test("re-exports original spreadsheet cells without overwriting subsequent edits", async () => {
+  const columns = [{ key: "ticket", headers: ["Ticket No", "Ticket"] }];
+  const fields = {
+    title: " 中文登录验证 ",
+    description: " 覆盖登录\n和退出  ",
+    test_procedure: " 1) 输入账号\n2) 提交 ",
+    validation: " 1、显示账号\n2、登录成功",
+    automation_info: "=agent_runner(1)\n  ",
+    ticket: "00123",
+  };
+  const original = { ...testCase, import_fields: fields };
+  const edited = {
+    ...original,
+    title: "新标题", description: "",
+    steps: [{ id: "s1", action: "退出", expected: "返回首页" }],
+  };
+  const workbook = await createCaseWorkbook([original, edited], columns);
+  const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+  const preview = await parseTestCaseExcel(new File([bytes], "cases.xlsx"), columns);
+  assert.deepEqual(preview.errors, []);
+  assert.deepEqual(preview.cases[0].import_fields, fields);
+  assert.deepEqual(preview.cases[1].import_fields, {
+    title: "新标题", test_procedure: "退出", validation: "返回首页",
+    automation_info: fields.automation_info, ticket: "00123",
+  });
+});
+
 test("execution export includes saved results, assignment, defects and task context", async () => {
   const workbook = reopen(await createExecutionWorkbook(run));
   assert.deepEqual(workbook.SheetNames, ["执行用例", "任务信息"]);

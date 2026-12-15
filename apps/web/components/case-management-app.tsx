@@ -2,6 +2,7 @@
 
 import { collectionDecisionDestination, loadCollectionDecisionSnapshot } from "@/lib/workbench-collection-proposal";
 import { CaseEditorDialog } from "@/components/case-editor-dialog";
+import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { CaseImportDialog } from "@/components/case-import-dialog";
 import { CaseLibrary } from "@/components/case-library";
 import { CaseWorkbench } from "@/components/case-workbench";
@@ -184,7 +185,12 @@ export function CaseManagementApp({
   const [collectionEditor, setCollectionEditor] = useState<
     { mode: "create" } | { mode: "edit"; collection: CaseCollectionDto } | null
   >(null);
-  const [caseImportOpen, setCaseImportOpen] = useState(false);
+  const [caseImport, setCaseImport] = useState<{
+    spaceId: string;
+    collection?: CaseCollectionDto;
+    attachment?: AttachmentImport;
+    onImported?: (name: string) => void;
+  }>();
   const [importingCollectionId, setImportingCollectionId] = useState("");
 
   const selectedCollection =
@@ -687,6 +693,8 @@ export function CaseManagementApp({
     if (routePath === internalRoutePathRef.current) return;
     let active = true;
     applyingRouteRef.current = true;
+    // Never carry a pending import into a history navigation or a different thread.
+    queueMicrotask(() => { if (active) setCaseImport(undefined); });
 
     if (routePage === "workbench" && routeConversationId) {
       // Resolve the conversation before choosing a collection. Publish the
@@ -996,6 +1004,7 @@ export function CaseManagementApp({
     setSelectedCollectionId("");
     setCases([]);
     setSelectedCaseId("");
+    setCaseImport(undefined);
     setSelectedSpaceId(spaceId);
   };
 
@@ -1154,32 +1163,57 @@ export function CaseManagementApp({
     }
   };
 
-  const importGeneratedCases = async (
-    collectionId: string,
-    inputs: TestCaseInput[],
-  ) => {
-    if (!collections.some((collection) => collection.id === collectionId)) {
-      throw new Error(pick("Select a target collection first", "请先选择目标用例集合"));
-    }
+  const openCaseImport = (attachment?: AttachmentImport, onImported = attachment?.onImported) => {
+    if (!space || saving) return;
+    const chooseDestination = page === "workbench" && workbenchMode === "create";
+    if (!chooseDestination && !selectedCollection) return;
+    setCaseImport({
+      spaceId: space.id,
+      collection: chooseDestination ? undefined : selectedCollection ?? undefined,
+      attachment,
+      onImported,
+    });
+  };
+
+  const importExcel = async (inputs: TestCaseInput[], targetId: string, newName: string) => {
+    if (!caseImport || caseImport.spaceId !== activeSpaceId || saving) return;
+    const navigation = collectionDecisionNavigation.current;
     setSaving(true);
     setError("");
     try {
-      const created = await createTestCasesBatch(collectionId, inputs);
-      setSelectedCollectionId(collectionId);
-      await refreshCases(collectionId, created[0]?.id);
-      return created;
-    } catch (caught) {
-      const message =
-        caught instanceof Error
-          ? caught.message === "case_key_already_exists"
-            ? pick("A candidate case ID already exists. Update it before saving.", "候选用例编号已存在，请调整候选后再保存")
-            : caught.message === "duplicate_case_key_in_batch"
-              ? pick("Candidate cases contain duplicate IDs. Update them before saving.", "候选用例中存在重复编号，请调整后再保存")
-              : caught.message
-          : pick("Failed to save candidate cases", "候选用例写入失败");
-      setError(message);
-      throw new Error(message);
+      let target = collections.find(item => item.id === targetId);
+      if (!caseImport.collection && targetId === "new" && newName) {
+        target = await createCollection(caseImport.spaceId, { name: newName, description: "" });
+        if (!navigation.active) return;
+        const collection = target;
+        setCollections(items => [collection, ...items]);
+        // A failed batch can be retried against the collection we just created.
+        setCaseImport({ ...caseImport, collection });
+      }
+      if (!target || target.space_id !== activeSpaceId ||
+          (caseImport.collection && caseImport.collection.id !== target.id)) {
+        throw new Error(pick("Select a target collection first", "请先选择目标用例集合"));
+      }
+      const id = target.id;
+      setImportingCollectionId(id);
+      const created = await createTestCasesBatch(id, inputs);
+      if (!navigation.active) return;
+      setCaseImport(undefined);
+      caseImport.onImported?.(target.name);
+      // The batch is already committed. Never offer to submit it again if refresh fails.
+      setCollections(items => items.map(item => item.id === id
+        ? { ...item, case_count: item.case_count + created.length } : item));
+      try {
+        if (id === selectedCollectionId) {
+          await refreshCases(id, created[0]?.id);
+        } else {
+          await selectCollection(id);
+        }
+      } catch {
+        if (navigation.active) setError(pick("Cases saved. Refresh to reload the list.", "用例已保存，请刷新列表查看。"));
+      }
     } finally {
+      setImportingCollectionId("");
       setSaving(false);
     }
   };
@@ -1424,6 +1458,7 @@ export function CaseManagementApp({
                 setError(caught instanceof Error ? caught.message : pick("Failed to remove attachment", "附件移除失败"));
               } finally { setSaving(false); }
             }}
+            onImportExcel={openCaseImport}
             onUploadFiles={uploadNewConversationFiles}
             onOpenLibrary={() => setPage("library")}
             onOpenHistory={() => setHistoryOpen(true)}
@@ -1466,7 +1501,7 @@ export function CaseManagementApp({
             }}
             onCollectionsChanged={async id => { if (id) await refreshCollectionDecision(id); }}
             onWorkspaceScopeChanged={adoptConversationScope}
-            onImportCases={importGeneratedCases}
+            onImportExcel={openCaseImport}
             onOpenLibrary={() => void openLibraryWithFreshCases()}
             onNewConversation={() => {
               setLandingConversation(null);
@@ -1496,7 +1531,7 @@ export function CaseManagementApp({
               if (collectionId !== selectedCollectionId) void selectCollection(collectionId);
             }}
             onCreateCollection={() => setCollectionEditor({ mode: "create" })}
-            onImportExcel={() => setCaseImportOpen(true)}
+            onImportExcel={onImported => openCaseImport(undefined, onImported)}
             onEditCollection={() =>
               selectedCollection &&
               setCollectionEditor({
@@ -1562,22 +1597,14 @@ export function CaseManagementApp({
           onSave={saveCase}
         />
       )}
-      {caseImportOpen && selectedCollection && (
+      {caseImport && caseImport.spaceId === activeSpaceId && (
         <CaseImportDialog
-          collectionName={selectedCollection.name}
+          collection={caseImport.collection}
+          collections={collections}
+          attachment={caseImport.attachment}
           saving={saving}
-          onClose={() => setCaseImportOpen(false)}
-          onImport={async (inputs) => {
-            const collectionId = selectedCollection.id;
-            setImportingCollectionId(collectionId);
-            try {
-              await importGeneratedCases(collectionId, inputs);
-              await refreshCollections(collectionId);
-              setCaseImportOpen(false);
-            } finally {
-              setImportingCollectionId("");
-            }
-          }}
+          onClose={() => setCaseImport(undefined)}
+          onImport={importExcel}
         />
       )}
 

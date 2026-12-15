@@ -3,6 +3,8 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
+import { CaseAutomationDetails, CaseAutomationIcon } from "@/components/case-automation";
+import { caseAutomationStatus } from "@/lib/case-automation";
 import type { AgentTestCaseDraft, TestCaseDto } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import { caseArrowDirection, type useTaskCaseNavigation } from "@/lib/use-case-navigation";
@@ -86,9 +88,17 @@ export function ReviewDisclosure({ review, id, summary, children }: {
 
 export function ReviewCaseContent({ item }: { item: TestCaseDto | AgentTestCaseDraft }) {
   const { pick } = useI18n();
+  const savedCase = "case_key" in item ? item : null;
+  const bindingCount = savedCase?.automation_cases?.length ?? 0;
   return <div className="case-drawer-readout">
     <div className="case-drawer-meta">
       {item.priority && <span className={`priority-badge priority-badge--${item.priority.toLowerCase()}`}>{item.priority}</span>}
+      {savedCase && caseAutomationStatus(savedCase) && <span className="automation-badge">
+        <CaseAutomationIcon />
+        {bindingCount
+          ? pick(`${bindingCount} linked ${bindingCount === 1 ? "script" : "scripts"}`, `已绑定 ${bindingCount} 个脚本`)
+          : pick("Automated", "自动化用例")}
+      </span>}
       {[item.module, item.case_type].filter(Boolean).join(" · ")}
     </div>
     {"description" in item && item.description && <section>
@@ -114,5 +124,6 @@ export function ReviewCaseContent({ item }: { item: TestCaseDto | AgentTestCaseD
       </li>)}</ol> : <p>{pick("No steps recorded.", "暂无操作步骤。")}</p>}
     </section>
     {!!item.tags?.length && <div className="case-drawer-tags">{pick("Tags", "标签")}　{item.tags.join(" · ")}</div>}
+    {savedCase && <CaseAutomationDetails item={savedCase} />}
   </div>;
 }

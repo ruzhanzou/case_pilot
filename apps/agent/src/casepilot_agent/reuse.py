@@ -78,6 +78,9 @@ HEADERS = {
         "expectedresult",
         "expectedresults",
         "expected",
+        "validation",
+        "vaildtion",
+        "testvaildtion",
         "testvalidation",
     },
     "preconditions": {

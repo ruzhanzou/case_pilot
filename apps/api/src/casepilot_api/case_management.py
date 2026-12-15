@@ -94,7 +94,9 @@ def create_test_case_record(
     case_key: str,
     position: int,
 ) -> TestCase:
-    test_case = TestCase(space_id=collection.space_id, case_key=case_key)
+    test_case = TestCase(
+        space_id=collection.space_id, case_key=case_key, import_fields=payload.import_fields
+    )
     db.add(test_case)
     db.flush()
     revision = TestCaseRevision(
@@ -533,6 +535,7 @@ def case_to_view(
     return TestCaseView(
         id=test_case.id,
         case_key=test_case.case_key,
+        import_fields=test_case.import_fields or {},
         collection_ids=collection_ids,
         current_revision_id=revision.id,
         revision_number=revision.revision_number,
@@ -603,6 +606,7 @@ def matches_case_search(item: TestCaseView, query: str) -> bool:
             item.case_type,
             item.priority,
             item.source,
+            *item.import_fields.values(),
             *item.tags,
             *item.test_domains,
             *creator_values,
@@ -1562,9 +1566,7 @@ def create_test_cases_batch(
             status_code=409,
             detail="case_key_already_exists",
         ) from error
-    for test_case in created:
-        db.refresh(test_case)
-    return [case_to_view(db, test_case) for test_case in created]
+    return cases_to_views(db, created)
 
 
 @router.patch("/test-cases/{case_id}", response_model=TestCaseView)

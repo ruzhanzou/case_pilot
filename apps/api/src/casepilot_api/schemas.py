@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -231,8 +231,15 @@ class AutomationCaseUpload(RootModel[list[AutomationCaseBinding]]):
     root: list[AutomationCaseBinding] = Field(max_length=100)
 
 
+ImportFields = dict[
+    Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")],
+    Annotated[str, Field(max_length=32767, pattern=r"^[^\x00]*$")],
+]
+
+
 class TestCaseCreate(BaseModel):
     case_key: str | None = Field(default=None, max_length=40)
+    import_fields: ImportFields = Field(default_factory=dict, max_length=16)
     title: str = Field(min_length=1, max_length=300)
     description: str = Field(default="", max_length=4000)
     module: str = Field(default="", max_length=4000)
@@ -306,6 +313,7 @@ class TestCaseTargetView(BaseModel):
 class TestCaseView(BaseModel):
     id: UUID
     case_key: str
+    import_fields: dict[str, str] = Field(default_factory=dict)
     collection_ids: list[UUID]
     current_revision_id: UUID
     revision_number: int

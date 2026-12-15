@@ -4,7 +4,9 @@ test('query workspace filters snapshots without changing cases or exposing adopt
   const collection = { id: 'alpha', space_id: 'space', name: 'Query acceptance', case_count: 25, lifecycle_status: 'maintenance', mind_map_notes: [] };
   const cases = Array.from({ length: 25 }, (_, index) => ({ id: `case-${index}`, case_key: `TC-${index}`, title: `Login ${index}`, module: index === 0 ? '' : 'Account', priority: 'P1', preconditions: ['Ready'], steps: [{ action: 'Submit', expected: 'Success' }], tags: [], source_refs: [], collection_ids: ['alpha'], revision_number: 1 }));
   const workspace = { id: 'workspace', space_id: 'space', collection_id: 'alpha', status: 'active', title: 'Query', context: { phase: 'maintenance', active_view: 'plan' }, candidates: [], test_briefs: [], workflow_runs: [], operation_plan: null,
-    operation_history: [{ id: 'query-op', intent: 'CASE_QUERY', status: 'completed', sequence: 0, payload: {}, target: {}, result: { query_cases: cases }, source_message_id: 'request' }],
+    operation_history: [{ id: 'query-op', intent: 'CASE_QUERY', status: 'completed', sequence: 0, payload: {}, target: {}, result: {
+      query_cases: cases.map((item, index) => index === 20 ? { ...item, import_fields: { automation_info: 'login_test()' } } : item),
+    }, source_message_id: 'request' }],
     messages: [{ id: 'request', role: 'user', content: 'Find login cases', metadata: {}, citations: [], status: 'completed' }, { id: 'result', role: 'assistant', intent: 'CASE_QUERY', status: 'completed', content: 'Found 25 cases', metadata: { operation_id: 'query-op' }, citations: [] }] };
   const writes: string[] = [];
   await page.route('**/api/v1/**', async route => {
@@ -36,12 +38,15 @@ test('query workspace filters snapshots without changing cases or exposing adopt
   await results.getByLabel('Filter 1 field').selectOption('module');
   await results.getByLabel('Filter 1 value').fill('Account');
   const summaries = results.locator('tbody summary');
+  await expect(results.locator('tbody tr').last().getByRole('img', { name: 'Automated test case' })).toBeVisible();
   await summaries.last().click();
   const drawer = page.getByRole('dialog', { name: 'Case details' });
   await expect(drawer.locator('h2')).toHaveText('Login 20');
+  await expect(drawer.locator('.case-automation-details')).toContainText('login_test()');
   await page.keyboard.press('ArrowDown');
   await expect(summaries.first()).toHaveText('Login 21');
   await expect(drawer.locator('h2')).toHaveText('Login 21');
+  await expect(drawer.locator('.case-automation-details')).toHaveCount(0);
   await page.keyboard.press('ArrowUp');
   await expect(summaries.last()).toHaveText('Login 20');
   await expect(drawer.locator('h2')).toHaveText('Login 20');

@@ -120,6 +120,7 @@ export type CaseProjectNavigationDto = {
 };
 
 export type TestCaseDto = {
+  import_fields?: Record<string, string>;
   description?: string;
   id: string;
   case_key: string;
@@ -230,6 +231,7 @@ export type PlaylistCreationCompleteDto = {
 };
 
 export type TestCaseInput = {
+  import_fields?: Record<string, string>;
   description?: string;
   case_key?: string;
   title: string;
@@ -2158,8 +2160,9 @@ export function previewKnowledgeDocument(documentId: string, signal?: AbortSigna
   return apiRequest(`/api/v1/knowledge-documents/${documentId}/preview`, { signal });
 }
 
-export async function downloadKnowledgeDocument(documentId: string): Promise<Blob> {
+export async function downloadKnowledgeDocument(documentId: string, signal?: AbortSignal): Promise<Blob> {
   const response = await fetch(`${apiBaseUrl}/api/v1/knowledge-documents/${documentId}/download`, {
+    signal,
     credentials: "include",
   });
   if (!response.ok) {

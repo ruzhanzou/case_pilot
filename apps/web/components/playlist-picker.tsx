@@ -15,6 +15,7 @@ import {
   type TestCaseDto,
 } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
+import { CaseAutomationDetails, CaseIdentifier } from "@/components/case-automation";
 import {
   ArrowUp,
   ArrowDown,
@@ -102,7 +103,7 @@ function CaseSelectionRows({
             onChange={() => onToggle(testCase)}
           />
           <span>
-            <code>{testCase.case_key}</code>
+            <code><CaseIdentifier item={testCase} /></code>
             <strong>{testCase.title}</strong>
             <small>
               {testCase.module || pick("Uncategorized", "未分类")} · {testCase.tags.join("、") || pick("No tags", "无标签")}
@@ -600,9 +601,10 @@ function PlaylistPickerSession({
           </header>
           <ol>{current.cases.map(({case_id, test_case: item, available}) =>
             <li key={case_id}>{item && available ? <details>
-              <summary>{item.title} <small>{item.case_key} · v{item.revision_number} · {item.priority}</small></summary>
+              <summary>{item.title} <small><CaseIdentifier item={item} /> · v{item.revision_number} · {item.priority}</small></summary>
               {item.preconditions.length > 0 && <p>{item.preconditions.join(" / ")}</p>}
               {item.steps.map((step, index) => <p key={index}>{index + 1}. {step.action} → {step.expected}</p>)}
+              <CaseAutomationDetails item={item} />
             </details> : <strong>{pick("Unavailable", "用例不可用")} · {case_id}</strong>}</li>)}</ol>
         </>}
       </section>}

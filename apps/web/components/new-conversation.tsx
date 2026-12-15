@@ -16,6 +16,7 @@ import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/imag
 import { nanoid } from "nanoid/non-secure";
 
 import { WorkspaceFiles } from "@/components/workspace-files";
+import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { activeConversationAttachments, ConversationAttachments, PreviewDialog, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 
 import {
@@ -73,6 +74,7 @@ type NewConversationProps = {
   onCollectionProposalResolved: () => Promise<void>;
   onRemoveAttachment: (id: string) => Promise<void>;
   onUploadFiles: (files: File[], onProgress?: (percent: number) => void) => Promise<void>;
+  onImportExcel: (request: AttachmentImport) => void;
   onOpenLibrary: () => void;
   onOpenHistory: () => void;
   onConfirmCollection: (
@@ -132,6 +134,7 @@ export function NewConversation({
   onUploadFiles,
   onRemoveAttachment,
   onCollectionProposalResolved,
+  onImportExcel,
   onOpenLibrary,
   onOpenHistory,
   onConfirmCollection,
@@ -319,7 +322,7 @@ export function NewConversation({
 
   const composer = (
     <form className="new-conversation__composer" onSubmit={submit}>
-      {!pendingMessage && <ConversationAttachments pending onOpenFile={setPreviewId} disabled={saving || sendingFiles}
+      {!pendingMessage && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={setPreviewId} disabled={saving || sendingFiles}
         metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void onRemoveAttachment(id)}
         onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
       {fileError && <p role="alert">{fileError}</p>}

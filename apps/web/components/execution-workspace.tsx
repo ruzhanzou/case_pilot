@@ -27,6 +27,8 @@ import {
 } from "@/lib/casepilot-api";
 import { adjacentIndex, useCaseNavigation, useTaskCaseNavigation } from "@/lib/use-case-navigation";
 import { CaseReviewDrawer, ReviewCaseContent } from "@/components/case-review-drawer";
+import { CaseIdentifier } from "@/components/case-automation";
+import { caseAutomationStatus } from "@/lib/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters, type CaseFilters } from "@/lib/case-filters";
 import { executionFilterFields, matchesExecutionFilters, type ExecutionFilterField } from "@/lib/execution-filters";
@@ -1095,11 +1097,17 @@ export function ExecutionWorkspace({
                     aria-current={
                       record.id === selectedRecordId ? "true" : undefined
                     }
-                    aria-label={`${String(index + 1).padStart(2, "0")} ${record.test_case.case_key} ${record.test_case.title} ${executionStatusLabel[record.status]}`}
+                    aria-label={[
+                      String(index + 1).padStart(2, "0"),
+                      record.test_case.case_key,
+                      record.test_case.title,
+                      caseAutomationStatus(record.test_case) && pick("Automated test case", "自动化用例"),
+                      executionStatusLabel[record.status],
+                    ].filter(Boolean).join(" ")}
                   >
                     <span>{String(index + 1).padStart(2, "0")}</span>
                     <div>
-                      <code>{record.test_case.case_key}</code>
+                      <code><CaseIdentifier item={record.test_case} /></code>
                       <strong>{record.test_case.title}</strong>
                       {record.updated_by_name && (
                         <small>{pick(`Last updated by ${record.updated_by_name}`, `${record.updated_by_name} 最后更新`)}</small>
@@ -1128,7 +1136,7 @@ export function ExecutionWorkspace({
                     <header className="execution-case__header">
                       <div>
                         <span className="management-kicker">
-                          {selectedRecord.test_case.case_key} · {pick("Result in this run", "本任务执行结果")}
+                          <CaseIdentifier item={selectedRecord.test_case} /> · {pick("Result in this run", "本任务执行结果")}
                         </span>
                         <button className="execution-case-preview" type="button" aria-haspopup="dialog"
                           disabled={!filteredRecords.some(record => record.id === selectedRecord.id)}

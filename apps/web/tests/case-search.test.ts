@@ -39,6 +39,7 @@ const testCase: TestCaseDto = {
 };
 
 test("matches test_target and creator with multi-term fuzzy search", () => {
+  assert.equal(matchesCaseSearch({ ...testCase, import_fields: { ticket: "Ticket-0213" } }, "ticket-02 登录"), true);
   assert.equal(matchesCaseSearch(testCase, "fr_test"), true);
   assert.equal(matchesCaseSearch(testCase, "007920"), true);
   assert.equal(matchesCaseSearch(testCase, "fr-2026 张三"), true);

@@ -11,6 +11,8 @@ import type {
   MindMapNote,
 } from "@/lib/casepilot-api";
 import { getCollection, updateCollection } from "@/lib/casepilot-api";
+import { CaseAutomationIcon } from "@/components/case-automation";
+import { caseAutomationStatus } from "@/lib/case-automation";
 import { isModuleWithin, moduleAncestors, modulePath } from "@/lib/case-module-tree";
 import { caseContentRows } from "@/lib/case-content";
 import { matchesCaseSearch } from "@/lib/case-search";
@@ -36,7 +38,6 @@ import {
   ArrowUp,
   ArrowDown,
   Search,
-  Bot,
   Boxes,
   ClipboardCheck,
   Eye,
@@ -74,7 +75,7 @@ type MindMapNodeData = {
   module?: string;
   priority?: TestCaseDto["priority"];
   tags?: string[];
-  automationType?: TestCaseDto["automation_type"];
+  automation?: ReturnType<typeof caseAutomationStatus>;
   leavesHidden?: boolean;
   isRewriteTarget?: boolean;
   showRewriteBadge?: boolean;
@@ -243,6 +244,7 @@ const MindMapCard = memo(function MindMapCard({
         </span>
         {data.kind === "case" && data.caseId ? (
           <div className="case-map-node__actions">
+            {data.automation && data.leavesHidden && <CaseAutomationIcon />}
             {data.onToggleLeaves && (
               <button
                 type="button"
@@ -350,9 +352,10 @@ const MindMapCard = memo(function MindMapCard({
             </span>
           )}
           {data.tags?.slice(0, 2).map((tag) => <span key={tag}>{tag}</span>)}
-          {data.automationType === "automated" && (
-            <span className="automation-badge" title={pick("This case is linked to automation", "该用例已绑定自动化用例")}>
-              <Bot size={11} /> {pick("Automated", "已绑定自动化")}
+          {data.automation && (
+            <span className="automation-badge">
+              <CaseAutomationIcon />
+              {data.automation === "bound" ? pick("Linked to automation", "已绑定自动化") : pick("Automated", "自动化用例")}
             </span>
           )}
         </footer>
@@ -427,7 +430,7 @@ function sameNodeData(left: MindMapNodeData, right: MindMapNodeData): boolean {
     left.revisionId === right.revisionId &&
     left.module === right.module &&
     left.priority === right.priority &&
-    left.automationType === right.automationType &&
+    left.automation === right.automation &&
     left.leavesHidden === right.leavesHidden &&
     left.isRewriteTarget === right.isRewriteTarget &&
     left.showRewriteBadge === right.showRewriteBadge &&
@@ -985,7 +988,7 @@ export function CaseMindMap({
             revisionId: testCase.current_revision_id,
             priority: testCase.priority,
             tags: testCase.tags,
-            automationType: testCase.automation_type,
+            automation: caseAutomationStatus(testCase),
             module: testCase.module,
             leavesHidden: detailsHidden,
             isRewriteTarget: caseTargeted,

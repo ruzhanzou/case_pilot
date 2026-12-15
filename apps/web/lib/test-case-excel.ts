@@ -1,43 +1,38 @@
 import type { TestCaseInput } from "@/lib/casepilot-api";
 
 export const MAX_EXCEL_IMPORT_ROWS = 1000;
+export const MAX_EXCEL_IMPORT_BYTES = 10 * 1024 * 1024;
 
-const REQUIRED_COLUMNS = [
-  "Test_Case_Name",
-  "Test Procedure",
-  "Test Validation",
+export type ExcelCaseColumn = {
+  key: string;
+  /** The first header is also used for exports. */
+  headers: readonly string[];
+};
+
+const ORIGINAL_COLUMNS = [
+  { key: "title", headers: ["Test_Case_Name", "Title"], required: true },
+  { key: "description", headers: ["Case Description", "Test Case Description", "Description", "用例描述"], required: false },
+  { key: "test_procedure", headers: ["Test Procedure"], required: true },
+  { key: "validation", headers: ["Test Validation", "Validation", "Vaildtion", "Test Vaildtion"], required: true },
+  { key: "automation_info", headers: ["automation_info"], required: false },
 ] as const;
-
-const COLUMN_KEYS = {
-  testcasename: "Test_Case_Name",
-  casedescription: "Case Description",
-  testcasedescription: "Case Description",
-  description: "Case Description",
-  用例描述: "Case Description",
-  testsetup: "Test Setup",
-  testprocedure: "Test Procedure",
-  testvalidation: "Test Validation",
-  level: "Level",
-  priority: "Priority",
-  "优先级": "Priority",
-  tag: "Tag",
-  tags: "Tag",
-  "标签": "Tag",
-  module: "Module",
-  featuremodule: "Module",
-  "模块": "Module",
-  "功能模块": "Module",
-} as const;
-
-type CanonicalColumn = (typeof COLUMN_KEYS)[keyof typeof COLUMN_KEYS];
 
 export type ExcelCaseImportPreview = {
   fileName: string;
   sheetName: string;
+  hasCaseHeaders: boolean;
   totalRows: number;
   cases: TestCaseInput[];
   errors: string[];
 };
+
+export function withImportDefaults(item: TestCaseInput, defaults: Record<string, string>): TestCaseInput {
+  const fields = { ...item.import_fields };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (value.trim() && !fields[key]?.trim()) fields[key] = value.trim();
+  }
+  return { ...item, import_fields: fields };
+}
 
 function normalizeHeader(value: unknown) {
   return String(value ?? "")
@@ -82,7 +77,7 @@ function parseTags(value: string): string[] {
   return [...new Set(value.split(/[,，;；\r\n]+/).map((tag) => tag.trim()).filter(Boolean))];
 }
 
-function buildSteps(procedure: string, validation: string) {
+export function buildExcelSteps(procedure: string, validation: string) {
   const actions = splitStructuredLines(procedure);
   const expectedResults = splitStructuredLines(validation);
   if (
@@ -99,6 +94,7 @@ function buildSteps(procedure: string, validation: string) {
 
 export async function parseTestCaseExcel(
   file: File,
+  extraColumns: readonly ExcelCaseColumn[] = [],
 ): Promise<ExcelCaseImportPreview> {
   const XLSX = await import("xlsx");
   const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
@@ -107,6 +103,7 @@ export async function parseTestCaseExcel(
     return {
       fileName: file.name,
       sheetName: "",
+      hasCaseHeaders: false,
       totalRows: 0,
       cases: [],
       errors: ["工作簿中没有可读取的工作表"],
@@ -119,22 +116,29 @@ export async function parseTestCaseExcel(
     raw: false,
     blankrows: false,
   });
-  const headerRow = rows[0] ?? [];
-  const columnIndexes = new Map<CanonicalColumn, number>();
-  headerRow.forEach((value, index) => {
-    const canonical = COLUMN_KEYS[normalizeHeader(value) as keyof typeof COLUMN_KEYS];
-    if (canonical && !columnIndexes.has(canonical)) {
-      columnIndexes.set(canonical, index);
-    }
-  });
+  const headers = (rows[0] ?? []).map(normalizeHeader);
+  const indexesFor = (...names: string[]) => {
+    const aliases = new Set(names.map(normalizeHeader));
+    return headers.flatMap((header, i) => aliases.has(header) ? [i] : []);
+  };
+  const originalColumns = [...ORIGINAL_COLUMNS, ...extraColumns].map(column => ({
+    ...column, indexes: indexesFor(...column.headers),
+  }));
+  const setupIndexes = indexesFor("Test Setup");
+  const levelIndexes = indexesFor("Level");
+  const priorityIndexes = indexesFor("Priority", "优先级");
+  const tagIndexes = indexesFor("Tag", "Tags", "标签");
+  const moduleIndexes = indexesFor("Module", "Feature Module", "模块", "功能模块");
 
-  const missingColumns = REQUIRED_COLUMNS.filter(
-    (column) => !columnIndexes.has(column),
-  );
+  const requiredColumns = originalColumns.filter(column => "required" in column && column.required);
+  const missingColumns = requiredColumns
+    .filter(({ indexes }) => !indexes.length)
+    .map(({ headers }) => headers[0]);
   if (missingColumns.length) {
     return {
       fileName: file.name,
       sheetName,
+      hasCaseHeaders: missingColumns.length === 1,
       totalRows: Math.max(rows.length - 1, 0),
       cases: [],
       errors: [`缺少必填列：${missingColumns.join("、")}`],
@@ -153,26 +157,36 @@ export async function parseTestCaseExcel(
   }
 
   dataRows.slice(0, MAX_EXCEL_IMPORT_ROWS).forEach(({ row, excelRow }) => {
-    const get = (column: CanonicalColumn) =>
-      textValue(row[columnIndexes.get(column) ?? -1]);
-    const title = get("Test_Case_Name");
-    const description = get("Case Description");
-    const procedure = get("Test Procedure");
-    const validation = get("Test Validation");
-    const setup = get("Test Setup");
-    const level = get("Level");
-    const explicitPriority = get("Priority");
-    const tagValue = get("Tag");
-    const caseModule = get("Module");
-    const missingValues = [
-      !title && "Test_Case_Name",
-      !procedure && "Test Procedure",
-      !validation && "Test Validation",
-    ].filter(Boolean);
+    // Keep the first populated alias per row, including its original whitespace and numbering.
+    const raw = (indexes: number[]) => {
+      const index = indexes.find((i) => textValue(row[i]));
+      return index === undefined ? "" : String(row[index]);
+    };
+    const importFields: Record<string, string> = {};
+    for (const { key, headers, indexes } of originalColumns) {
+      const value = raw(indexes);
+      if (value.includes("\0") || value.length > 32767) {
+        errors.push(`第 ${excelRow} 行 ${headers[0]} 含非法空字符或超过 32767 个字符`);
+        return;
+      }
+      if (value) importFields[key] = value;
+    }
+    const missingValues = requiredColumns
+      .filter(({ key }) => !importFields[key])
+      .map(({ headers }) => headers[0]);
     if (missingValues.length) {
       errors.push(`第 ${excelRow} 行缺少：${missingValues.join("、")}`);
       return;
     }
+    const title = importFields.title.trim();
+    const description = importFields.description?.trim() ?? "";
+    const procedure = importFields.test_procedure.trim();
+    const validation = importFields.validation.trim();
+    const setup = raw(setupIndexes).trim();
+    const level = raw(levelIndexes).trim();
+    const explicitPriority = raw(priorityIndexes).trim();
+    const tagValue = raw(tagIndexes).trim();
+    const caseModule = raw(moduleIndexes).trim();
     if (title.length > 300) {
       errors.push(`第 ${excelRow} 行 Test_Case_Name 超过 300 个字符`);
       return;
@@ -209,12 +223,13 @@ export async function parseTestCaseExcel(
       errors.push(`第 ${excelRow} 行 Test Setup 超过 50 项`);
       return;
     }
-    const steps = buildSteps(procedure, validation);
+    const steps = buildExcelSteps(procedure, validation);
     if (steps.length > 100) {
       errors.push(`第 ${excelRow} 行步骤超过 100 项`);
       return;
     }
     cases.push({
+      import_fields: importFields,
       title,
       description,
       module: caseModule,
@@ -230,6 +245,7 @@ export async function parseTestCaseExcel(
   return {
     fileName: file.name,
     sheetName,
+    hasCaseHeaders: true,
     totalRows: dataRows.length,
     cases,
     errors,

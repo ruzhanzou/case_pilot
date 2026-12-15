@@ -40,9 +40,61 @@ function excelFile(rows: unknown[][], name = "cases.xlsx") {
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, "Cases");
-  const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+  const bytes = XLSX.write(workbook, { type: "array", bookType: name.endsWith(".xls") ? "xls" : "xlsx" });
   return new File([bytes], name);
 }
+
+for (const name of ["cases.xls", "cases.xlsx"]) {
+  test(`${name} preserves original populated cells alongside structured steps`, async () => {
+    const fields = {
+      title: "  登录成功 ",
+      description: "  第一行\n第二行  ",
+      test_procedure: " 1) 输入账号\n2) 提交 ",
+      validation: "1、显示账号\n2、登录成功",
+      automation_info: '  {"suite":"smoke",\n"enabled":false}  ',
+    };
+    const result = await parseTestCaseExcel(excelFile([
+      ["title", "description", "test procedure", "vaildtion", "automation_info"],
+      Object.values(fields),
+      ["Logout", " ", "Exit", "Home", ""],
+    ], name));
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.cases[0].import_fields, fields);
+    assert.equal(result.cases[0].title, "登录成功");
+    assert.equal(result.cases[0].description, "第一行\n第二行");
+    assert.deepEqual(result.cases[0].steps, [
+      { action: "输入账号", expected: "显示账号" },
+      { action: "提交", expected: "登录成功" },
+    ]);
+    assert.deepEqual(result.cases[1].import_fields, {
+      title: "Logout", test_procedure: "Exit", validation: "Home",
+    });
+  });
+}
+
+test("uses the first nonblank alias per row and retains formatted values in configured columns", async () => {
+  const file = excelFile([
+    ["Test_Case_Name", "TITLE", "Test_Procedure", "Test Validation", "validation", "Automation Info", "Ticket No.", "Ticket"],
+    ["", "First", "Start", " ", "Running", 0, "", { t: "n", v: 27, z: "00000" }],
+    ["Second", "", "Stop", "Stopped", "", "text", 0, "ignore"],
+  ]);
+  const result = await parseTestCaseExcel(file, [{ key: "ticket", headers: ["Ticket", "ticket_no"] }]);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.cases.map((item) => item.import_fields), [
+    { title: "First", test_procedure: "Start", validation: "Running", automation_info: "0", ticket: "00027" },
+    { title: "Second", test_procedure: "Stop", validation: "Stopped", automation_info: "text", ticket: "0" },
+  ]);
+  assert.equal((await parseTestCaseExcel(file)).cases[0].import_fields?.ticket, undefined);
+});
+
+test("reports invalid original values before submission", async () => {
+  const result = await parseTestCaseExcel(excelFile([
+    ["title", "Test Procedure", "Validation", "automation_info"],
+    ["Start", "Click", "Started", "invalid\0text"],
+  ]));
+  assert.equal(result.cases.length, 0);
+  assert.match(result.errors[0], /第 2 行 automation_info/);
+});
 
 test("imports optional case descriptions with English and Chinese headers", async () => {
   for (const header of ["Case Description", "case_description", "Test Case Description", "用例描述"]) {
@@ -108,7 +160,13 @@ test("reports missing required columns", async () => {
   );
 
   assert.equal(result.cases.length, 0);
+  assert.equal(result.hasCaseHeaders, true);
   assert.deepEqual(result.errors, ["缺少必填列：Test Validation"]);
+});
+
+test("does not offer chat import for ordinary reference spreadsheets", async () => {
+  const result = await parseTestCaseExcel(excelFile([["Title", "Description"], ["Login", "Some notes"]]));
+  assert.equal(result.hasCaseHeaders, false);
 });
 
 test("imports optional module columns with English and Chinese headers", async () => {

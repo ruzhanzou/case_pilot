@@ -1309,8 +1309,8 @@ button { color: inherit; }
 .case-table tbody tr { cursor: pointer; transition: background .15s ease; }
 .case-table tbody tr:hover { background: rgba(130,232,200,.035); }
 .case-table tbody tr:last-child td { border-bottom: 0; }
-.case-table td:first-child span, .case-table td:first-child strong { display: block; }
-.case-table td:first-child span { margin-bottom: 3px; color: #6e7a75; font-family: var(--font-geist-mono); font-size: 8px; }
+.case-table td:first-child > span, .case-table td:first-child strong { display: block; }
+.case-table td:first-child > span { margin-bottom: 3px; color: #6e7a75; font-family: var(--font-geist-mono); font-size: 8px; }
 .case-table td:first-child strong { max-width: 260px; color: #d3dcd8; font-size: 10px; }
 .case-table td:nth-child(5), .case-table td:nth-child(6) { align-items: center; gap: 5px; }
 .case-table td:nth-child(5) { display: flex; }
@@ -2890,7 +2890,7 @@ body {
   font-size: var(--text-small);
 }
 
-.case-table td:first-child span {
+.case-table td:first-child > span {
   font-size: var(--text-caption);
 }
 
@@ -3063,6 +3063,16 @@ button.case-tag:hover {
   font-size: 11px;
   white-space: nowrap;
 }
+
+.case-automation-icon {
+  display: inline-flex;
+  flex: none;
+  vertical-align: middle;
+  margin-inline-end: 5px;
+  color: #08745a;
+}
+
+.automation-badge .case-automation-icon { margin-inline-end: 0; }
 
 .automation-empty {
   color: #94a3b8;
@@ -6617,6 +6627,13 @@ button.case-tag:hover {
 
 .case-import {
   width: min(820px, calc(100vw - 48px));
+  margin: auto;
+  padding: 0;
+}
+
+.case-import::backdrop {
+  background: rgba(28, 39, 57, .46);
+  backdrop-filter: blur(4px);
 }
 
 .case-import > .management-modal__header,
@@ -6668,6 +6685,80 @@ button.case-tag:hover {
 .case-import__dropzone span {
   color: #718198;
   font-size: 11px;
+}
+
+.case-import__target,
+.case-import__question,
+.excel-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: #46586e;
+  font-size: 12px;
+}
+
+.case-import__target label {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.case-import__question input,
+.case-import__target :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: white;
+  color: #23354b;
+  font-size: 13px;
+}
+
+.case-import__question small {
+  color: #63768e;
+  font-size: 11px;
+}
+
+.excel-suggestion {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #d8e6e0;
+  border-radius: 9px;
+  background: #f4f9f6;
+  color: #315f4e;
+  overflow-wrap: anywhere;
+}
+
+.excel-suggestion strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(100%, 180px);
+}
+
+.excel-suggestion .case-import__question { gap: 4px; }
+.excel-suggestion input { width: 146px; height: 30px; }
+.principle-attachments .excel-suggestion button,
+.principle-attachments .excel-suggestion-retry {
+  margin-left: auto;
+  min-width: auto;
+  padding: 5px 10px;
+  min-height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: #315f4e;
+  color: white;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.principle-attachments[data-variant="pending"]:has(.excel-suggestion) {
+  max-height: min(260px, 36vh);
 }
 
 .case-import__file-input {
@@ -6796,6 +6887,15 @@ button.case-tag:hover {
   font-size: 11px;
 }
 
+.case-import-original {
+  margin-block: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.case-import-original summary { color: var(--management-blue); cursor: pointer; }
+.case-import-original > div { margin-top: 10px; }
+
 .case-import__table-wrap {
   overflow-x: auto;
   padding: 0 14px 12px;
@@ -6803,9 +6903,7 @@ button.case-tag:hover {
 
 .case-import__table {
   width: 100%;
-  min-width: 600px;
   border-collapse: collapse;
-  table-layout: fixed;
 }
 
 .case-import__table th,
@@ -6822,11 +6920,11 @@ button.case-tag:hover {
   font-weight: 650;
 }
 
-.case-import__table th:first-child { width: 28%; }
-.case-import__table th:nth-child(2) { width: 22%; }
-.case-import__table th:nth-child(n+3) { width: 10%; }
-
 .case-import__table td {
+  min-width: 88px;
+  max-width: 200px;
+  vertical-align: top;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -7869,6 +7967,7 @@ button.case-tag:hover {
 
 .case-mind-map {
   position: relative;
+  container-type: inline-size;
   width: 100%;
   height: 100%;
   min-height: 460px;
@@ -8202,7 +8301,8 @@ button.case-tag:hover {
 }
 
 .case-map-node--case.is-collapsed {
-  width: 420px;
+  /* Leave space for the add button and the margin used when centering a branch. */
+  width: clamp(240px, 100cqw - 76px, 420px);
   min-height: 38px;
   padding: 7px 42px 7px 10px;
 }
@@ -8213,6 +8313,9 @@ button.case-tag:hover {
   top: 6px;
   margin: 0;
 }
+
+.case-map-node--case.is-collapsed:has(.case-automation-icon) { padding-right: 68px; }
+.case-map-node__actions > .case-automation-icon { align-self: center; margin-inline-end: 0; }
 
 .case-map-node--case.is-collapsed .case-map-node__meta > span,
 .case-map-node--case.is-collapsed .case-map-node__actions > button > span,
@@ -14445,6 +14548,32 @@ dialog.case-review-drawer::backdrop { background: #18263c24; }
 .case-drawer-meta, .case-drawer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .case-drawer-meta, .case-drawer-tags { color: #64748b; font-size: 12px; }
 .case-drawer-meta { margin-bottom: 12px; }
+.case-automation-details { margin-top: 14px; }
+.case-automation-original,
+.case-automation-details dl {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: #f6f8fc;
+  color: #25364e;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.case-automation-original > span, .case-automation-details dt { color: #52647b; }
+.case-automation-original pre {
+  margin: 4px 0 0;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 12px/1.6 var(--font-geist-mono), monospace;
+}
+.case-automation-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+}
+.case-automation-details dd { margin: 0; }
+.case-automation-details dd:first-of-type { font-weight: 600; }
 .case-drawer-tags { padding: 6px 0; }
 .case-drawer-preconditions, .case-drawer-finding { padding: 9px 12px; background: #f6f8fc; border-radius: 7px; margin: 12px 0; font-size: 13px; }
 .case-drawer-readout .case-drawer-preconditions ul { margin: 0; padding-left: 18px; }

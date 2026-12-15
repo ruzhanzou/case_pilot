@@ -1,10 +1,14 @@
 "use client";
 
-import type { TestCaseInput } from "@/lib/casepilot-api";
+import { ImportQuestions, type AttachmentImport } from "@/components/excel-attachment-import";
+import { extensions } from "@/extensions/installed";
+import type { CaseCollectionDto, TestCaseInput } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import {
+  MAX_EXCEL_IMPORT_BYTES,
   MAX_EXCEL_IMPORT_ROWS,
   parseTestCaseExcel,
+  withImportDefaults,
   type ExcelCaseImportPreview,
 } from "@/lib/test-case-excel";
 import {
@@ -15,32 +19,47 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 type CaseImportDialogProps = {
-  collectionName: string;
+  collection?: CaseCollectionDto;
+  collections: CaseCollectionDto[];
+  attachment?: AttachmentImport;
   saving: boolean;
   onClose: () => void;
-  onImport: (cases: TestCaseInput[]) => Promise<unknown>;
+  onImport: (cases: TestCaseInput[], collectionId: string, newName: string) => Promise<unknown>;
 };
 
 const EXCEL_ACCEPT =
   ".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel";
 
 export function CaseImportDialog({
-  collectionName,
+  collection,
+  collections,
+  attachment,
   saving,
   onClose,
   onImport,
 }: CaseImportDialogProps) {
   const { pick } = useI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [preview, setPreview] = useState<ExcelCaseImportPreview | null>(null);
+  const [preview, setPreview] = useState<ExcelCaseImportPreview | null>(attachment?.preview ?? null);
+  const [defaults, setDefaults] = useState(attachment?.defaults ?? {});
+  const [target, setTarget] = useState(collections.length ? "" : "new");
+  const [newName, setNewName] = useState("");
+  const targetId = collection?.id ?? target;
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState("");
 
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
   const readFile = async (file?: File) => {
-    if (!file) return;
+    if (!file || parsing || saving) return;
     setParsing(true);
     setError("");
     setPreview(null);
@@ -48,10 +67,10 @@ export function CaseImportDialog({
       if (!/\.xlsx?$/i.test(file.name)) {
         throw new Error(pick("Choose an .xlsx or .xls file", "请选择 .xlsx 或 .xls 文件"));
       }
-      if (file.size > 10 * 1024 * 1024) {
+      if (file.size > MAX_EXCEL_IMPORT_BYTES) {
         throw new Error(pick("Excel files cannot exceed 10 MB", "Excel 文件不能超过 10 MB"));
       }
-      setPreview(await parseTestCaseExcel(file));
+      setPreview(await parseTestCaseExcel(file, extensions.caseImportFields));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to parse the Excel file", "Excel 文件解析失败"));
     } finally {
@@ -61,20 +80,24 @@ export function CaseImportDialog({
   };
 
   const canImport = Boolean(
-    preview && preview.cases.length && !preview.errors.length && !saving,
+    preview && preview.cases.length && !preview.errors.length && !saving && !parsing &&
+    (targetId === "new" ? newName.trim() : collections.some(item => item.id === targetId)),
   );
+  const withDefaults = (item: TestCaseInput) => withImportDefaults(item, defaults);
 
   return (
-    <div className="management-modal-backdrop" role="presentation">
-      <section
+      <dialog
+        ref={dialogRef}
         className="management-modal case-import"
-        role="dialog"
-        aria-modal="true"
         aria-labelledby="case-import-title"
+        onCancel={event => {
+          event.preventDefault();
+          if (!saving) onClose();
+        }}
       >
         <header className="management-modal__header">
           <div>
-            <span className="management-kicker">{collectionName}</span>
+            <span className="management-kicker">{collection?.name ?? pick("From conversation", "来自对话附件")}</span>
             <h2 id="case-import-title">{pick("Import test cases from Excel", "从 Excel 导入用例")}</h2>
           </div>
           <button
@@ -89,7 +112,19 @@ export function CaseImportDialog({
         </header>
 
         <div className="case-import__body">
-          <button
+          {!collection && <div className="case-import__target">
+            <label>{pick("Target collection", "目标用例集合")}
+              <select value={target} disabled={saving} onChange={event => setTarget(event.target.value)}>
+                <option value="" disabled>{pick("Choose a collection", "请选择用例集合")}</option>
+                {collections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                <option value="new">{pick("Create a collection", "新建用例集合")}</option>
+              </select>
+            </label>
+            {target === "new" && <label>{pick("Collection name", "集合名称")}
+              <input value={newName} disabled={saving} maxLength={160} onChange={event => setNewName(event.target.value)} />
+            </label>}
+          </div>}
+          {!preview && <button
             type="button"
             className="case-import__dropzone"
             onClick={() => inputRef.current?.click()}
@@ -107,7 +142,7 @@ export function CaseImportDialog({
             )}
             <strong>{parsing ? pick("Parsing workbook…", "正在解析工作簿…") : pick("Choose or drop an Excel file", "选择或拖入 Excel 文件")}</strong>
             <span>{pick("Supports .xlsx and .xls up to 10 MB; reads the first worksheet", "支持 .xlsx、.xls，文件不超过 10 MB；读取第一个工作表")}</span>
-          </button>
+          </button>}
           <input
             ref={inputRef}
             className="case-import__file-input"
@@ -116,14 +151,16 @@ export function CaseImportDialog({
             onChange={(event) => void readFile(event.target.files?.[0])}
           />
 
-          <div className="case-import__columns">
+          {(!preview || !!preview.errors.length) && <div className="case-import__columns">
             <strong>{pick("Required columns", "列要求")}</strong>
             <div>
-              <span className="is-required">Test_Case_Name {pick("required", "必填")}</span>
-              <span>Case Description / 用例描述 {pick("optional", "选填")}</span>
+              <span className="is-required">Title / Test_Case_Name {pick("required", "必填")}</span>
+              <span>Description / Case Description / 用例描述 {pick("optional", "选填")}</span>
               <span>Test Setup</span>
               <span className="is-required">Test Procedure {pick("required", "必填")}</span>
-              <span className="is-required">Test Validation {pick("required", "必填")}</span>
+              <span className="is-required">Validation / Vaildtion / Test Validation {pick("required", "必填")}</span>
+              <span>automation_info</span>
+              {extensions.caseImportFields.map(({ key, headers }) => <span key={key}>{headers[0]}</span>)}
               <span>Priority / Level / 优先级</span>
               <span>Tag / Tags / 标签</span>
               <span>Module / 模块</span>
@@ -134,7 +171,8 @@ export function CaseImportDialog({
                 `Priority 或 Level 支持 P0/P1/P2、0/1/2、High/Medium/Low 或高/中/低；优先读取 Priority，留空按 P1 导入。标签可用逗号、分号或换行分隔。单次最多 ${MAX_EXCEL_IMPORT_ROWS} 条。`,
               )}
             </p>
-          </div>
+          </div>}
+          <ImportQuestions preview={preview} values={defaults} onChange={setDefaults} disabled={saving} />
 
           {error && (
             <div className="case-import__message is-error">
@@ -162,9 +200,9 @@ export function CaseImportDialog({
                     </small>
                   </span>
                 </div>
-                <button type="button" onClick={() => inputRef.current?.click()}>
+                {!attachment && <button type="button" disabled={saving || parsing} onClick={() => inputRef.current?.click()}>
                   {pick("Choose another", "重新选择")}
-                </button>
+                </button>}
               </div>
 
               {!!preview.errors.length && (
@@ -184,24 +222,30 @@ export function CaseImportDialog({
                     <thead>
                       <tr>
                         <th>{pick("Test case", "用例名称")}</th>
+                        {extensions.caseImportFields.map(({ key, headers }) => <th key={key}>{headers[0]}</th>)}
                         <th>{pick("Description", "用例描述")}</th>
+                        <th>{pick("Procedure", "操作步骤")}</th>
+                        <th>{pick("Validation", "预期结果")}</th>
+                        <th>automation_info</th>
                         <th>{pick("Module", "模块")}</th>
                         <th>Priority</th>
                         <th>Tag</th>
                         <th>{pick("Preconditions", "前置条件")}</th>
-                        <th>{pick("Steps", "步骤")}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {preview.cases.slice(0, 5).map((testCase, index) => (
+                      {preview.cases.slice(0, 5).map(withDefaults).map((testCase, index) => (
                         <tr key={`${testCase.title}-${index}`}>
                           <td>{testCase.title}</td>
+                          {extensions.caseImportFields.map(({ key }) => <td key={key}>{testCase.import_fields?.[key] || "—"}</td>)}
                           <td>{testCase.description || "—"}</td>
+                          <td>{testCase.import_fields?.test_procedure}</td>
+                          <td>{testCase.import_fields?.validation}</td>
+                          <td>{testCase.import_fields?.automation_info || "—"}</td>
                           <td>{testCase.module || "—"}</td>
                           <td>{testCase.priority}</td>
                           <td>{testCase.tags.join("、") || "—"}</td>
                           <td>{testCase.preconditions.length || "—"}</td>
-                          <td>{testCase.steps.length}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -229,10 +273,10 @@ export function CaseImportDialog({
             className="management-button management-button--primary"
             disabled={!canImport}
             onClick={async () => {
-              if (!preview) return;
+              if (!preview || !canImport) return;
               setError("");
               try {
-                await onImport(preview.cases);
+                await onImport(preview.cases.map(withDefaults), targetId, newName.trim());
               } catch (caught) {
                 setError(caught instanceof Error ? caught.message : pick("Failed to import test cases", "用例导入失败"));
               }
@@ -246,7 +290,6 @@ export function CaseImportDialog({
             {pick(`Import ${preview?.cases.length || 0} test cases`, `导入 ${preview?.cases.length || 0} 条用例`)}
           </button>
         </footer>
-      </section>
-    </div>
+      </dialog>
   );
 }
