@@ -4,6 +4,7 @@
 
 ## 产品材料
 
+- [端到端用例生成动线（提案）](./case-generation-journey.md) 覆盖需求生成、参考生成、改写、失败恢复和正式入库验收。
 - [产品设计](./product-design-v1.md)：定位、信息架构、界面与核心对象。
 - [产品规格](./product-spec-v1.md)：功能需求、数据对象、API、AI 流程与验收标准。
 - [用例生成规范](./test-case-generation-standard.md)：四段式用例结构、生成流程、兼容映射与发布门禁。
@@ -17,6 +18,7 @@
 
 ## 工程与验收
 
+- [单任务生成 100 条候选的验收用例](./evaluations/case-generation-100.md) 含十个模块的逐点预期和可重放的结构化输入。另见[真实模型验收记录](./test-reports/case-generation-100-2026-12-16.md)。
 - [内部团队与 Codex 开发入口](../enterprise/README.md) 列出路由、菜单、按钮、业务逻辑和测试的文件位置，并提供第二个模块的注册示例。
 - [企业扩展与上游同步指南](./enterprise-extensions.md)涵盖工作台选择状态、页面、空间 API、Agent 查询工具和手动同步。
 - [自然语言端到端首轮验收报告（2026-10-09）](./test-reports/natural-language-e2e-2026-10-09.md)：真实模型完整链路、分批与取消、千条界面观察；保留4项问题及首次失败/复测证据。

@@ -1,0 +1,2308 @@
+{
+  "content": {
+    "test_object": "轻账移动端 · 登录注册与账号管理（合成测试环境）",
+    "test_objective": "本次为十个模块的100个已确认测试点生成恰好100条新候选用例，每点独立生成一条，按顺序对应T001到T100。标题保留对应的T编号和测试意图。保留原始样本、文案、操作、时间边界及结果，不添加未定义的业务行为。每条写明可复现前提、步骤和可观察预期。只生成候选。",
+    "generation_strategy": "generate",
+    "scope": [
+      "手机号输入",
+      "验证码发送",
+      "验证码校验",
+      "注册协议",
+      "密码登录",
+      "找回密码",
+      "昵称编辑",
+      "头像管理",
+      "绑定邮箱",
+      "退出与账号切换"
+    ],
+    "constraints": [
+      "所有场景互相独立，每条开始前重置测试面板、测试桩及可控时钟。账号、手机号、密码与收件箱均为合成样本，只在测试桩内生效。"
+    ],
+    "planning": {
+      "feature_points": [
+        {
+          "id": "F01",
+          "name": "手机号输入",
+          "module": "手机号输入",
+          "description": "验证轻账移动端手机号输入的独立场景。",
+          "requirement_refs": [
+            "R001",
+            "R002",
+            "R003",
+            "R004",
+            "R005",
+            "R006",
+            "R007",
+            "R008",
+            "R009",
+            "R010"
+          ]
+        },
+        {
+          "id": "F02",
+          "name": "验证码发送",
+          "module": "验证码发送",
+          "description": "验证轻账移动端验证码发送的独立场景。",
+          "requirement_refs": [
+            "R011",
+            "R012",
+            "R013",
+            "R014",
+            "R015",
+            "R016",
+            "R017",
+            "R018",
+            "R019",
+            "R020"
+          ]
+        },
+        {
+          "id": "F03",
+          "name": "验证码校验",
+          "module": "验证码校验",
+          "description": "验证轻账移动端验证码校验的独立场景。",
+          "requirement_refs": [
+            "R021",
+            "R022",
+            "R023",
+            "R024",
+            "R025",
+            "R026",
+            "R027",
+            "R028",
+            "R029",
+            "R030"
+          ]
+        },
+        {
+          "id": "F04",
+          "name": "注册协议",
+          "module": "注册协议",
+          "description": "验证轻账移动端注册协议的独立场景。",
+          "requirement_refs": [
+            "R031",
+            "R032",
+            "R033",
+            "R034",
+            "R035",
+            "R036",
+            "R037",
+            "R038",
+            "R039",
+            "R040"
+          ]
+        },
+        {
+          "id": "F05",
+          "name": "密码登录",
+          "module": "密码登录",
+          "description": "验证轻账移动端密码登录的独立场景。",
+          "requirement_refs": [
+            "R041",
+            "R042",
+            "R043",
+            "R044",
+            "R045",
+            "R046",
+            "R047",
+            "R048",
+            "R049",
+            "R050"
+          ]
+        },
+        {
+          "id": "F06",
+          "name": "找回密码",
+          "module": "找回密码",
+          "description": "验证轻账移动端找回密码的独立场景。",
+          "requirement_refs": [
+            "R051",
+            "R052",
+            "R053",
+            "R054",
+            "R055",
+            "R056",
+            "R057",
+            "R058",
+            "R059",
+            "R060"
+          ]
+        },
+        {
+          "id": "F07",
+          "name": "昵称编辑",
+          "module": "昵称编辑",
+          "description": "验证轻账移动端昵称编辑的独立场景。",
+          "requirement_refs": [
+            "R061",
+            "R062",
+            "R063",
+            "R064",
+            "R065",
+            "R066",
+            "R067",
+            "R068",
+            "R069",
+            "R070"
+          ]
+        },
+        {
+          "id": "F08",
+          "name": "头像管理",
+          "module": "头像管理",
+          "description": "验证轻账移动端头像管理的独立场景。",
+          "requirement_refs": [
+            "R071",
+            "R072",
+            "R073",
+            "R074",
+            "R075",
+            "R076",
+            "R077",
+            "R078",
+            "R079",
+            "R080"
+          ]
+        },
+        {
+          "id": "F09",
+          "name": "绑定邮箱",
+          "module": "绑定邮箱",
+          "description": "验证轻账移动端绑定邮箱的独立场景。",
+          "requirement_refs": [
+            "R081",
+            "R082",
+            "R083",
+            "R084",
+            "R085",
+            "R086",
+            "R087",
+            "R088",
+            "R089",
+            "R090"
+          ]
+        },
+        {
+          "id": "F10",
+          "name": "退出与账号切换",
+          "module": "退出与账号切换",
+          "description": "验证轻账移动端退出与账号切换的独立场景。",
+          "requirement_refs": [
+            "R091",
+            "R092",
+            "R093",
+            "R094",
+            "R095",
+            "R096",
+            "R097",
+            "R098",
+            "R099",
+            "R100"
+          ]
+        }
+      ],
+      "test_points": [
+        {
+          "id": "T001",
+          "title": "T001 空号提交",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "手机号登录页号码框为空且已同意协议。点击获取验证码。",
+          "objective": "页面提示请输入手机号。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R001",
+              "excerpt": "R001 空号提交。手机号登录页号码框为空且已同意协议。点击获取验证码。页面提示请输入手机号。"
+            }
+          ]
+        },
+        {
+          "id": "T002",
+          "title": "T002 十位号码拦截",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "手机号登录页已同意协议。输入测试串1234567890后点击获取验证码。",
+          "objective": "提示请输入11位手机号。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R002",
+              "excerpt": "R002 十位号码拦截。手机号登录页已同意协议。输入测试串1234567890后点击获取验证码。提示请输入11位手机号。"
+            }
+          ]
+        },
+        {
+          "id": "T003",
+          "title": "T003 十二位号码粘贴",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "手机号框为空。粘贴测试串123456789012。",
+          "objective": "号码框只保留前11位12345678901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R003",
+              "excerpt": "R003 十二位号码粘贴。手机号框为空。粘贴测试串123456789012。号码框只保留前11位12345678901。"
+            }
+          ]
+        },
+        {
+          "id": "T004",
+          "title": "T004 粘贴带空格的号码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "手机号框为空。粘贴测试串123 4567 8901。",
+          "objective": "号码框显示去除空格后的12345678901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R004",
+              "excerpt": "R004 粘贴带空格的号码。手机号框为空。粘贴测试串123 4567 8901。号码框显示去除空格后的12345678901。"
+            }
+          ]
+        },
+        {
+          "id": "T005",
+          "title": "T005 手动键入字母",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "手机号框已有123。键入字母A。",
+          "objective": "号码框仍为123。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R005",
+              "excerpt": "R005 手动键入字母。手机号框已有123。键入字母A。号码框仍为123。"
+            }
+          ]
+        },
+        {
+          "id": "T006",
+          "title": "T006 一键清空号码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "号码框已有12345678901。点击号码框内的清空按钮。",
+          "objective": "号码框清空并恢复占位文案“手机号”。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R006",
+              "excerpt": "R006 一键清空号码。号码框已有12345678901。点击号码框内的清空按钮。号码框清空并恢复占位文案“手机号”。"
+            }
+          ]
+        },
+        {
+          "id": "T007",
+          "title": "T007 切换区号",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "号码框已填12345678901，区号为+86。从区号选择页选中+65。",
+          "objective": "区号更新为+65，原号码被清空。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R007",
+              "excerpt": "R007 切换区号。号码框已填12345678901，区号为+86。从区号选择页选中+65。区号更新为+65，原号码被清空。"
+            }
+          ]
+        },
+        {
+          "id": "T008",
+          "title": "T008 取消区号选择",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "区号为+86且已有测试串123，已打开区号列表。点击返回关闭区号列表。",
+          "objective": "原区号+86与号码123均保留。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R008",
+              "excerpt": "R008 取消区号选择。区号为+86且已有测试串123，已打开区号列表。点击返回关闭区号列表。原区号+86与号码123均保留。"
+            }
+          ]
+        },
+        {
+          "id": "T009",
+          "title": "T009 号码中间删除",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "号码为12345678901，光标紧跟第一个5。按一次退格键。",
+          "objective": "号码变成1234678901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R009",
+              "excerpt": "R009 号码中间删除。号码为12345678901，光标紧跟第一个5。按一次退格键。号码变成1234678901。"
+            }
+          ]
+        },
+        {
+          "id": "T010",
+          "title": "T010 切换登录方式带入号码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码登录页填有测试串12345678901。点击密码登录。",
+          "objective": "密码登录页手机号框保留12345678901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F01"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R010",
+              "excerpt": "R010 切换登录方式带入号码。验证码登录页填有测试串12345678901。点击密码登录。密码登录页手机号框保留12345678901。"
+            }
+          ]
+        },
+        {
+          "id": "T011",
+          "title": "T011 首次发送成功",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "已填11位测试号码并同意协议，短信桩返回成功。点击获取验证码。",
+          "objective": "打开验证码输入页并显示60秒重发倒计时。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R011",
+              "excerpt": "R011 首次发送成功。已填11位测试号码并同意协议，短信桩返回成功。点击获取验证码。打开验证码输入页并显示60秒重发倒计时。"
+            }
+          ]
+        },
+        {
+          "id": "T012",
+          "title": "T012 倒计时结束前一秒",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码在第0秒发送成功，测试时钟可调。将时钟调到第59秒，查看重发按钮。",
+          "objective": "重发按钮仍不可用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R012",
+              "excerpt": "R012 倒计时结束前一秒。验证码在第0秒发送成功，测试时钟可调。将时钟调到第59秒，查看重发按钮。重发按钮仍不可用。"
+            }
+          ]
+        },
+        {
+          "id": "T013",
+          "title": "T013 重发临界点",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "验证码在第0秒发送成功，测试时钟可调。将时钟调到第60秒，查看重发按钮。",
+          "objective": "重发按钮变为可用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R013",
+              "excerpt": "R013 重发临界点。验证码在第0秒发送成功，测试时钟可调。将时钟调到第60秒，查看重发按钮。重发按钮变为可用。"
+            }
+          ]
+        },
+        {
+          "id": "T014",
+          "title": "T014 重发后重置",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "重发按钮已可用，短信桩返回成功。点击重新发送。",
+          "objective": "重发倒计时重置为60秒。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R014",
+              "excerpt": "R014 重发后重置。重发按钮已可用，短信桩返回成功。点击重新发送。重发倒计时重置为60秒。"
+            }
+          ]
+        },
+        {
+          "id": "T015",
+          "title": "T015 防止快速重复发送",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "短信桩收件箱为空且首个请求保持处理中，合规号码已填并同意协议。快速连点获取验证码两次后让短信桩成功返回。",
+          "objective": "短信桩收件箱仅新增一条短信。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R015",
+              "excerpt": "R015 防止快速重复发送。短信桩收件箱为空且首个请求保持处理中，合规号码已填并同意协议。快速连点获取验证码两次后让短信桩成功返回。短信桩收件箱仅新增一条短信。"
+            }
+          ]
+        },
+        {
+          "id": "T016",
+          "title": "T016 断网发送",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已填有效测试号码并同意协议，设备处于离线状态。点击获取验证码。",
+          "objective": "提示网络不可用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R016",
+              "excerpt": "R016 断网发送。已填有效测试号码并同意协议，设备处于离线状态。点击获取验证码。提示网络不可用。"
+            }
+          ]
+        },
+        {
+          "id": "T017",
+          "title": "T017 短信服务拒绝",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已填有效测试号码并同意协议，短信桩设为当日次数用尽。点击获取验证码。",
+          "objective": "提示今日发送次数已达上限。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R017",
+              "excerpt": "R017 短信服务拒绝。已填有效测试号码并同意协议，短信桩设为当日次数用尽。点击获取验证码。提示今日发送次数已达上限。"
+            }
+          ]
+        },
+        {
+          "id": "T018",
+          "title": "T018 发送超时后重试",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "首次获取验证码超时，错误提示含重试按钮，短信桩已恢复。点击重试。",
+          "objective": "进入验证码输入页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R018",
+              "excerpt": "R018 发送超时后重试。首次获取验证码超时，错误提示含重试按钮，短信桩已恢复。点击重试。进入验证码输入页。"
+            }
+          ]
+        },
+        {
+          "id": "T019",
+          "title": "T019 更换接收号码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码输入页显示旧号码，旧号码倒计时未结束。点击更换手机号。",
+          "objective": "返回号码输入页，旧号码已清空。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R019",
+              "excerpt": "R019 更换接收号码。验证码输入页显示旧号码，旧号码倒计时未结束。点击更换手机号。返回号码输入页，旧号码已清空。"
+            }
+          ]
+        },
+        {
+          "id": "T020",
+          "title": "T020 接收号码脱敏",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已填测试号码12345678901并同意协议，短信桩返回成功。点击获取验证码并查看接收号码。",
+          "objective": "验证码页只显示脱敏号码123****8901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F02"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R020",
+              "excerpt": "R020 接收号码脱敏。已填测试号码12345678901并同意协议，短信桩返回成功。点击获取验证码并查看接收号码。验证码页只显示脱敏号码123****8901。"
+            }
+          ]
+        },
+        {
+          "id": "T021",
+          "title": "T021 完整验证码登录",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "已注册测试用户在验证码页，短信桩当前有效码为314159。输入314159并点击登录。",
+          "objective": "进入该用户的账本首页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R021",
+              "excerpt": "R021 完整验证码登录。已注册测试用户在验证码页，短信桩当前有效码为314159。输入314159并点击登录。进入该用户的账本首页。"
+            }
+          ]
+        },
+        {
+          "id": "T022",
+          "title": "T022 验证码位数不足",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码页输入框为空。输入五位测试码31415并查看登录按钮。",
+          "objective": "登录按钮仍为禁用状态。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R022",
+              "excerpt": "R022 验证码位数不足。验证码页输入框为空。输入五位测试码31415并查看登录按钮。登录按钮仍为禁用状态。"
+            }
+          ]
+        },
+        {
+          "id": "T023",
+          "title": "T023 保留前导零",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码页输入框为空。粘贴六位测试码001234。",
+          "objective": "输入框完整显示001234。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R023",
+              "excerpt": "R023 保留前导零。验证码页输入框为空。粘贴六位测试码001234。输入框完整显示001234。"
+            }
+          ]
+        },
+        {
+          "id": "T024",
+          "title": "T024 错误验证码提示",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已签发有效码314159且尚未过期。在验证码页输入314158并点击登录。",
+          "objective": "提示验证码错误。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R024",
+              "excerpt": "R024 错误验证码提示。已签发有效码314159且尚未过期。在验证码页输入314158并点击登录。提示验证码错误。"
+            }
+          ]
+        },
+        {
+          "id": "T025",
+          "title": "T025 到期前一秒登录",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "已注册用户在第0秒收到314159且未重发，测试时钟可调。第299秒输入314159并点击登录。",
+          "objective": "进入账本首页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R025",
+              "excerpt": "R025 到期前一秒登录。已注册用户在第0秒收到314159且未重发，测试时钟可调。第299秒输入314159并点击登录。进入账本首页。"
+            }
+          ]
+        },
+        {
+          "id": "T026",
+          "title": "T026 验证码到期",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "第0秒已签发314159且未重发，测试时钟可调。第300秒输入314159并点击登录。",
+          "objective": "提示验证码已过期。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R026",
+              "excerpt": "R026 验证码到期。第0秒已签发314159且未重发，测试时钟可调。第300秒输入314159并点击登录。提示验证码已过期。"
+            }
+          ]
+        },
+        {
+          "id": "T027",
+          "title": "T027 重发后旧码失效",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "验证码页已收到旧码314159且已可重发，短信桩将返回271828。点击重发收到新码后立即输入314159并点击登录。",
+          "objective": "提示旧验证码已失效。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R027",
+              "excerpt": "R027 重发后旧码失效。验证码页已收到旧码314159且已可重发，短信桩将返回271828。点击重发收到新码后立即输入314159并点击登录。提示旧验证码已失效。"
+            }
+          ]
+        },
+        {
+          "id": "T028",
+          "title": "T028 登录后禁止复用",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "测试账号用314159登录成功后已退出，尚在300秒内，测试面板可打开原验证页。从测试面板重开原验证页，重新提交314159。",
+          "objective": "提示验证码已使用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R028",
+              "excerpt": "R028 登录后禁止复用。测试账号用314159登录成功后已退出，尚在300秒内，测试面板可打开原验证页。从测试面板重开原验证页，重新提交314159。提示验证码已使用。"
+            }
+          ]
+        },
+        {
+          "id": "T029",
+          "title": "T029 错误码纠正",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "验证码页出现错误提示，314159仍有效，测试账号已注册。清空错误输入，填入314159并点击登录。",
+          "objective": "进入账本首页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R029",
+              "excerpt": "R029 错误码纠正。验证码页出现错误提示，314159仍有效，测试账号已注册。清空错误输入，填入314159并点击登录。进入账本首页。"
+            }
+          ]
+        },
+        {
+          "id": "T030",
+          "title": "T030 未注册用户验证",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "未注册测试号码在验证码页，当前有效码为271828。提交271828。",
+          "objective": "进入注册资料页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F03"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R030",
+              "excerpt": "R030 未注册用户验证。未注册测试号码在验证码页，当前有效码为271828。提交271828。进入注册资料页。"
+            }
+          ]
+        },
+        {
+          "id": "T031",
+          "title": "T031 协议默认状态",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "从未启动过应用的空白安装。首次打开注册页。",
+          "objective": "协议复选框默认未勾选。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R031",
+              "excerpt": "R031 协议默认状态。从未启动过应用的空白安装。首次打开注册页。协议复选框默认未勾选。"
+            }
+          ]
+        },
+        {
+          "id": "T032",
+          "title": "T032 同意全部协议",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "注册资料填写完整，协议未勾选。点击同意协议复选框。",
+          "objective": "完成注册按钮变为可用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R032",
+              "excerpt": "R032 同意全部协议。注册资料填写完整，协议未勾选。点击同意协议复选框。完成注册按钮变为可用。"
+            }
+          ]
+        },
+        {
+          "id": "T033",
+          "title": "T033 撤回勾选",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "注册资料已填完整并已勾选同意协议。再次点击协议复选框。",
+          "objective": "完成注册按钮变为禁用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R033",
+              "excerpt": "R033 撤回勾选。注册资料已填完整并已勾选同意协议。再次点击协议复选框。完成注册按钮变为禁用。"
+            }
+          ]
+        },
+        {
+          "id": "T034",
+          "title": "T034 查看用户协议",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "注册页可见用户协议入口。点击用户协议链接。",
+          "objective": "打开标题为“用户协议”的阅读页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R034",
+              "excerpt": "R034 查看用户协议。注册页可见用户协议入口。点击用户协议链接。打开标题为“用户协议”的阅读页。"
+            }
+          ]
+        },
+        {
+          "id": "T035",
+          "title": "T035 查看隐私政策",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "注册页可见隐私政策入口。点击隐私政策链接。",
+          "objective": "打开标题为“隐私政策”的阅读页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R035",
+              "excerpt": "R035 查看隐私政策。注册页可见隐私政策入口。点击隐私政策链接。打开标题为“隐私政策”的阅读页。"
+            }
+          ]
+        },
+        {
+          "id": "T036",
+          "title": "T036 阅读不自动授权",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "用户从未勾选协议的注册页进入用户协议阅读页。滑动到底部并返回注册页。",
+          "objective": "复选框仍未勾选。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R036",
+              "excerpt": "R036 阅读不自动授权。用户从未勾选协议的注册页进入用户协议阅读页。滑动到底部并返回注册页。复选框仍未勾选。"
+            }
+          ]
+        },
+        {
+          "id": "T037",
+          "title": "T037 阅读中断恢复",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "协议页加载失败，网络已恢复。点击重新加载。",
+          "objective": "阅读页显示协议正文。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R037",
+              "excerpt": "R037 阅读中断恢复。协议页加载失败，网络已恢复。点击重新加载。阅读页显示协议正文。"
+            }
+          ]
+        },
+        {
+          "id": "T038",
+          "title": "T038 协议版本变更",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "注册页已同意V1，服务端测试桩已发布V2。点击完成注册。",
+          "objective": "弹出重新同意V2的提示。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R038",
+              "excerpt": "R038 协议版本变更。注册页已同意V1，服务端测试桩已发布V2。点击完成注册。弹出重新同意V2的提示。"
+            }
+          ]
+        },
+        {
+          "id": "T039",
+          "title": "T039 取消协议更新提示",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "注册页正显示协议更新弹窗，昵称已填小青。点击暂不同意。",
+          "objective": "返回注册页并保留昵称小青。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R039",
+              "excerpt": "R039 取消协议更新提示。注册页正显示协议更新弹窗，昵称已填小青。点击暂不同意。返回注册页并保留昵称小青。"
+            }
+          ]
+        },
+        {
+          "id": "T040",
+          "title": "T040 提交首次注册",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "首次注册用户已验证手机号、填写昵称小青并同意最新版协议，注册桩返回成功。点击完成注册。",
+          "objective": "进入小青的空账本首页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F04"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R040",
+              "excerpt": "R040 提交首次注册。首次注册用户已验证手机号、填写昵称小青并同意最新版协议，注册桩返回成功。点击完成注册。进入小青的空账本首页。"
+            }
+          ]
+        },
+        {
+          "id": "T041",
+          "title": "T041 正确密码登录",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "已注册测试账号已填且已勾选协议，面板提供正确密码样本。使用面板正确密码样本并点击登录。",
+          "objective": "进入对应账号的账本首页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R041",
+              "excerpt": "R041 正确密码登录。已注册测试账号已填且已勾选协议，面板提供正确密码样本。使用面板正确密码样本并点击登录。进入对应账号的账本首页。"
+            }
+          ]
+        },
+        {
+          "id": "T042",
+          "title": "T042 空密码提交",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "密码登录页已填有效测试账号，密码框为空。查看登录按钮。",
+          "objective": "登录按钮处于禁用状态。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R042",
+              "excerpt": "R042 空密码提交。密码登录页已填有效测试账号，密码框为空。查看登录按钮。登录按钮处于禁用状态。"
+            }
+          ]
+        },
+        {
+          "id": "T043",
+          "title": "T043 密码默认遮挡",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "密码登录页密码框为空且处于默认显示模式。输入面板提供的8位密码样本。",
+          "objective": "密码框显示8个圆点。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R043",
+              "excerpt": "R043 密码默认遮挡。密码登录页密码框为空且处于默认显示模式。输入面板提供的8位密码样本。密码框显示8个圆点。"
+            }
+          ]
+        },
+        {
+          "id": "T044",
+          "title": "T044 显示密码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "密码框已有被遮挡的面板测试密码。点击显示密码图标。",
+          "objective": "密码框显示与面板样本一致的明文。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R044",
+              "excerpt": "R044 显示密码。密码框已有被遮挡的面板测试密码。点击显示密码图标。密码框显示与面板样本一致的明文。"
+            }
+          ]
+        },
+        {
+          "id": "T045",
+          "title": "T045 应用切后台恢复遮挡",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "密码登录页处于明文显示状态。将应用切到后台再回前台。",
+          "objective": "密码恢复圆点遮挡。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R045",
+              "excerpt": "R045 应用切后台恢复遮挡。密码登录页处于明文显示状态。将应用切到后台再回前台。密码恢复圆点遮挡。"
+            }
+          ]
+        },
+        {
+          "id": "T046",
+          "title": "T046 密码不匹配",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已填测试账号并同意协议，面板提供不匹配的密码样本。填入面板不匹配密码样本并点击登录。",
+          "objective": "提示账号或密码错误。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R046",
+              "excerpt": "R046 密码不匹配。已填测试账号并同意协议，面板提供不匹配的密码样本。填入面板不匹配密码样本并点击登录。提示账号或密码错误。"
+            }
+          ]
+        },
+        {
+          "id": "T047",
+          "title": "T047 冻结账号提示",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "测试面板提供已冻结账号及其匹配密码，协议已勾选。使用该账号和密码提交登录。",
+          "objective": "提示账号已冻结。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R047",
+              "excerpt": "R047 冻结账号提示。测试面板提供已冻结账号及其匹配密码，协议已勾选。使用该账号和密码提交登录。提示账号已冻结。"
+            }
+          ]
+        },
+        {
+          "id": "T048",
+          "title": "T048 忘记密码入口",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "密码登录页已填写测试号码12345678901。点击忘记密码。",
+          "objective": "找回密码页预填12345678901。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R048",
+              "excerpt": "R048 忘记密码入口。密码登录页已填写测试号码12345678901。点击忘记密码。找回密码页预填12345678901。"
+            }
+          ]
+        },
+        {
+          "id": "T049",
+          "title": "T049 取消登录请求",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "测试桩让密码登录请求停留在处理中，加载框可取消。点击取消后让测试桩返回成功。",
+          "objective": "页面仍停留在密码登录页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R049",
+              "excerpt": "R049 取消登录请求。测试桩让密码登录请求停留在处理中，加载框可取消。点击取消后让测试桩返回成功。页面仍停留在密码登录页。"
+            }
+          ]
+        },
+        {
+          "id": "T050",
+          "title": "T050 登录服务维护",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "输入有效的测试账号与匹配密码，协议已同意，登录桩处于维护模式。点击登录。",
+          "objective": "提示服务维护中。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F05"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R050",
+              "excerpt": "R050 登录服务维护。输入有效的测试账号与匹配密码，协议已同意，登录桩处于维护模式。点击登录。提示服务维护中。"
+            }
+          ]
+        },
+        {
+          "id": "T051",
+          "title": "T051 未绑定邮箱时隐藏邮箱找回",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试账号只绑定手机号，已打开找回密码页。展开找回方式列表。",
+          "objective": "仅显示「手机号找回」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R051",
+              "excerpt": "R051 未绑定邮箱时隐藏邮箱找回。测试账号只绑定手机号，已打开找回密码页。展开找回方式列表。仅显示「手机号找回」。"
+            }
+          ]
+        },
+        {
+          "id": "T052",
+          "title": "T052 返回时保留账号",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "从已填写账号青禾的登录页进入找回密码页。点击左上角返回。",
+          "objective": "登录页的账号框仍显示「青禾」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R052",
+              "excerpt": "R052 返回时保留账号。从已填写账号青禾的登录页进入找回密码页。点击左上角返回。登录页的账号框仍显示「青禾」。"
+            }
+          ]
+        },
+        {
+          "id": "T053",
+          "title": "T053 选择邮箱找回",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试账号已绑定 seed@example.test，找回方式列表已展开。选择「通过邮箱找回」。",
+          "objective": "页面显示「邮箱验证」标题。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R053",
+              "excerpt": "R053 选择邮箱找回。测试账号已绑定 seed@example.test，找回方式列表已展开。选择「通过邮箱找回」。页面显示「邮箱验证」标题。"
+            }
+          ]
+        },
+        {
+          "id": "T054",
+          "title": "T054 身份确认后设置新密码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试账号已通过找回身份验证，显示验证成功页。点击「继续」。",
+          "objective": "打开「设置新密码」页面。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R054",
+              "excerpt": "R054 身份确认后设置新密码。测试账号已通过找回身份验证，显示验证成功页。点击「继续」。打开「设置新密码」页面。"
+            }
+          ]
+        },
+        {
+          "id": "T055",
+          "title": "T055 缺少二次确认",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已进入设置新密码页，两个输入框均为空。新密码填写测试样本 Maple482，确认框留空并点击保存。",
+          "objective": "确认框下显示「请再次输入密码」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R055",
+              "excerpt": "R055 缺少二次确认。已进入设置新密码页，两个输入框均为空。新密码填写测试样本 Maple482，确认框留空并点击保存。确认框下显示「请再次输入密码」。"
+            }
+          ]
+        },
+        {
+          "id": "T056",
+          "title": "T056 两次输入不一致",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已进入设置新密码页，两个输入框均为空。依次输入测试样本 Maple482 和 Maple483 后点击保存。",
+          "objective": "显示「两次密码不一致」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R056",
+              "excerpt": "R056 两次输入不一致。已进入设置新密码页，两个输入框均为空。依次输入测试样本 Maple482 和 Maple483 后点击保存。显示「两次密码不一致」。"
+            }
+          ]
+        },
+        {
+          "id": "T057",
+          "title": "T057 显示新密码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已在设置新密码页输入测试样本 Maple482，内容被圆点遮挡。点击新密码框右侧的眼睛图标。",
+          "objective": "新密码框显示明文 Maple482。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R057",
+              "excerpt": "R057 显示新密码。已在设置新密码页输入测试样本 Maple482，内容被圆点遮挡。点击新密码框右侧的眼睛图标。新密码框显示明文 Maple482。"
+            }
+          ]
+        },
+        {
+          "id": "T058",
+          "title": "T058 取消放弃重设",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "新密码框已填写测试样本 Maple482，返回时已弹出放弃提示。点击弹窗中的「继续编辑」。",
+          "objective": "仍停留在「设置新密码」页面。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R058",
+              "excerpt": "R058 取消放弃重设。新密码框已填写测试样本 Maple482，返回时已弹出放弃提示。点击弹窗中的「继续编辑」。仍停留在「设置新密码」页面。"
+            }
+          ]
+        },
+        {
+          "id": "T059",
+          "title": "T059 离线提交密码",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "设置新密码页两次均已填写有效测试样本 Maple482，设备处于离线状态。点击「保存新密码」。",
+          "objective": "页面显示「网络不可用」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R059",
+              "excerpt": "R059 离线提交密码。设置新密码页两次均已填写有效测试样本 Maple482，设备处于离线状态。点击「保存新密码」。页面显示「网络不可用」。"
+            }
+          ]
+        },
+        {
+          "id": "T060",
+          "title": "T060 重设完成后返回登录",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "测试账号在设置新密码页，两次均已填写有效新样本 Maple482，网络正常。点击「保存新密码」。",
+          "objective": "登录页出现「密码已重置」提示。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F06"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R060",
+              "excerpt": "R060 重设完成后返回登录。测试账号在设置新密码页，两次均已填写有效新样本 Maple482，网络正常。点击「保存新密码」。登录页出现「密码已重置」提示。"
+            }
+          ]
+        },
+        {
+          "id": "T061",
+          "title": "T061 打开编辑页回填昵称",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，个人资料页显示昵称「橘子」。点击昵称行。",
+          "objective": "编辑框内显示「橘子」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R061",
+              "excerpt": "R061 打开编辑页回填昵称。已登录，个人资料页显示昵称「橘子」。点击昵称行。编辑框内显示「橘子」。"
+            }
+          ]
+        },
+        {
+          "id": "T062",
+          "title": "T062 一键清空昵称",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "昵称编辑页的输入框内为「小河」，输入框已获得焦点。点击输入框内的清除图标。",
+          "objective": "空框出现「请输入昵称」占位文字。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R062",
+              "excerpt": "R062 一键清空昵称。昵称编辑页的输入框内为「小河」，输入框已获得焦点。点击输入框内的清除图标。空框出现「请输入昵称」占位文字。"
+            }
+          ]
+        },
+        {
+          "id": "T063",
+          "title": "T063 拒绝全空格昵称",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，昵称编辑页显示原昵称「小河」。替换为三个半角空格后点击保存。",
+          "objective": "显示「昵称不能为空」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R063",
+              "excerpt": "R063 拒绝全空格昵称。已登录，昵称编辑页显示原昵称「小河」。替换为三个半角空格后点击保存。显示「昵称不能为空」。"
+            }
+          ]
+        },
+        {
+          "id": "T064",
+          "title": "T064 清理昵称两端空格",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，昵称编辑页显示原昵称「小河」。输入「 青 山 」，首尾及两字之间各含一个半角空格，点击保存。",
+          "objective": "个人资料页显示「青 山」，只保留中间空格。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R064",
+              "excerpt": "R064 清理昵称两端空格。已登录，昵称编辑页显示原昵称「小河」。输入「 青 山 」，首尾及两字之间各含一个半角空格，点击保存。个人资料页显示「青 山」，只保留中间空格。"
+            }
+          ]
+        },
+        {
+          "id": "T065",
+          "title": "T065 昵称达到八字上限",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，昵称编辑页显示原昵称「小河」。输入八个汉字「春夏秋冬风花雪月」后保存。",
+          "objective": "资料页完整显示「春夏秋冬风花雪月」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R065",
+              "excerpt": "R065 昵称达到八字上限。已登录，昵称编辑页显示原昵称「小河」。输入八个汉字「春夏秋冬风花雪月」后保存。资料页完整显示「春夏秋冬风花雪月」。"
+            }
+          ]
+        },
+        {
+          "id": "T066",
+          "title": "T066 昵称超过八字上限",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，昵称编辑页显示原昵称「小河」。输入九个汉字「春夏秋冬风花雪月夜」后保存。",
+          "objective": "显示「昵称最多八个字」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R066",
+              "excerpt": "R066 昵称超过八字上限。已登录，昵称编辑页显示原昵称「小河」。输入九个汉字「春夏秋冬风花雪月夜」后保存。显示「昵称最多八个字」。"
+            }
+          ]
+        },
+        {
+          "id": "T067",
+          "title": "T067 拒绝昵称中的换行",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，昵称编辑页显示原昵称「小河」。粘贴「山」与「海」之间含一个换行符的文本后保存。",
+          "objective": "显示「昵称不能换行」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R067",
+              "excerpt": "R067 拒绝昵称中的换行。已登录，昵称编辑页显示原昵称「小河」。粘贴「山」与「海」之间含一个换行符的文本后保存。显示「昵称不能换行」。"
+            }
+          ]
+        },
+        {
+          "id": "T068",
+          "title": "T068 放弃昵称改动",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "昵称编辑页中原昵称「小河」已改成「南山」，尚未保存。点击「取消」并选择「放弃修改」。",
+          "objective": "个人资料页仍显示「小河」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R068",
+              "excerpt": "R068 放弃昵称改动。昵称编辑页中原昵称「小河」已改成「南山」，尚未保存。点击「取消」并选择「放弃修改」。个人资料页仍显示「小河」。"
+            }
+          ]
+        },
+        {
+          "id": "T069",
+          "title": "T069 保存失败后保留草稿",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "昵称编辑页已输入「北斗」，测试服务本次保存返回失败。点击「保存」并关闭失败提示。",
+          "objective": "编辑框仍保留「北斗」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R069",
+              "excerpt": "R069 保存失败后保留草稿。昵称编辑页已输入「北斗」，测试服务本次保存返回失败。点击「保存」并关闭失败提示。编辑框仍保留「北斗」。"
+            }
+          ]
+        },
+        {
+          "id": "T070",
+          "title": "T070 跨设备修改冲突",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "设备甲正在编辑昵称，设备乙已先将同一测试账号的昵称保存为「星云」。在设备甲将昵称改为「山雀」并点击保存。",
+          "objective": "设备甲显示「昵称已在其他设备更新」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F07"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R070",
+              "excerpt": "R070 跨设备修改冲突。设备甲正在编辑昵称，设备乙已先将同一测试账号的昵称保存为「星云」。在设备甲将昵称改为「山雀」并点击保存。设备甲显示「昵称已在其他设备更新」。"
+            }
+          ]
+        },
+        {
+          "id": "T071",
+          "title": "T071 打开头像来源菜单",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，个人资料页使用默认头像。点击头像区域。",
+          "objective": "弹出的菜单中可见「从相册选择」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R071",
+              "excerpt": "R071 打开头像来源菜单。已登录，个人资料页使用默认头像。点击头像区域。弹出的菜单中可见「从相册选择」。"
+            }
+          ]
+        },
+        {
+          "id": "T072",
+          "title": "T072 拒绝相机权限",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "头像菜单已打开，测试设备首次请求相机权限。点击「拍照」，在系统授权框选择「不允许」。",
+          "objective": "应用显示「请开启相机权限」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R072",
+              "excerpt": "R072 拒绝相机权限。头像菜单已打开，测试设备首次请求相机权限。点击「拍照」，在系统授权框选择「不允许」。应用显示「请开启相机权限」。"
+            }
+          ]
+        },
+        {
+          "id": "T073",
+          "title": "T073 取消相册选图",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "原头像为蓝色小船，已从头像菜单进入系统相册。不选择图片，点击相册的「取消」。",
+          "objective": "个人资料页仍显示蓝色小船头像。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R073",
+              "excerpt": "R073 取消相册选图。原头像为蓝色小船，已从头像菜单进入系统相册。不选择图片，点击相册的「取消」。个人资料页仍显示蓝色小船头像。"
+            }
+          ]
+        },
+        {
+          "id": "T074",
+          "title": "T074 裁剪预览定位",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "头像裁剪页已载入左侧有红星、右侧有月亮的测试图。将红星移动至裁剪框正中央后点击「预览」。",
+          "objective": "圆形预览的中心显示红星。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R074",
+              "excerpt": "R074 裁剪预览定位。头像裁剪页已载入左侧有红星、右侧有月亮的测试图。将红星移动至裁剪框正中央后点击「预览」。圆形预览的中心显示红星。"
+            }
+          ]
+        },
+        {
+          "id": "T075",
+          "title": "T075 旋转头像方向",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "头像裁剪页已载入箭头朝上的测试图。点击「顺时针旋转90度」一次。",
+          "objective": "裁剪框内的箭头朝右。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R075",
+              "excerpt": "R075 旋转头像方向。头像裁剪页已载入箭头朝上的测试图。点击「顺时针旋转90度」一次。裁剪框内的箭头朝右。"
+            }
+          ]
+        },
+        {
+          "id": "T076",
+          "title": "T076 保存五兆边界图片",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "相册内已准备大小恰为5 MiB的黄色风车JPEG测试图，网络正常。选择该图，保持默认裁剪并保存头像。",
+          "objective": "个人资料页头像变为黄色风车。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R076",
+              "excerpt": "R076 保存五兆边界图片。相册内已准备大小恰为5 MiB的黄色风车JPEG测试图，网络正常。选择该图，保持默认裁剪并保存头像。个人资料页头像变为黄色风车。"
+            }
+          ]
+        },
+        {
+          "id": "T077",
+          "title": "T077 拒绝超限图片",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已进入头像选图页，相册有一张大小为5 MiB加1字节的JPEG测试图。选择这张超限图片。",
+          "objective": "显示「图片大小超过限制」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R077",
+              "excerpt": "R077 拒绝超限图片。已进入头像选图页，相册有一张大小为5 MiB加1字节的JPEG测试图。选择这张超限图片。显示「图片大小超过限制」。"
+            }
+          ]
+        },
+        {
+          "id": "T078",
+          "title": "T078 拒绝动画头像",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已进入头像选图页，相册有一张100 KiB的动画GIF测试图。选择该动画GIF。",
+          "objective": "显示「不支持动画头像」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R078",
+              "excerpt": "R078 拒绝动画头像。已进入头像选图页，相册有一张100 KiB的动画GIF测试图。选择该动画GIF。显示「不支持动画头像」。"
+            }
+          ]
+        },
+        {
+          "id": "T079",
+          "title": "T079 上传中断后重试",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "上传紫色雨伞头像时断网，已出现「重试」按钮。恢复测试网络并点击「重试」。",
+          "objective": "个人资料页显示紫色雨伞头像。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R079",
+              "excerpt": "R079 上传中断后重试。上传紫色雨伞头像时断网，已出现「重试」按钮。恢复测试网络并点击「重试」。个人资料页显示紫色雨伞头像。"
+            }
+          ]
+        },
+        {
+          "id": "T080",
+          "title": "T080 移除自定义头像",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录，头像为自定义的绿色树叶，头像菜单已打开。点击「恢复默认头像」并确认。",
+          "objective": "个人资料页显示系统默认头像。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F08"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R080",
+              "excerpt": "R080 移除自定义头像。已登录，头像为自定义的绿色树叶，头像菜单已打开。点击「恢复默认头像」并确认。个人资料页显示系统默认头像。"
+            }
+          ]
+        },
+        {
+          "id": "T081",
+          "title": "T081 从未绑定状态发起绑定",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试账号未绑定邮箱，已进入账号设置页。点击标有「未绑定」的邮箱行。",
+          "objective": "打开「绑定邮箱」页面。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R081",
+              "excerpt": "R081 从未绑定状态发起绑定。测试账号未绑定邮箱，已进入账号设置页。点击标有「未绑定」的邮箱行。打开「绑定邮箱」页面。"
+            }
+          ]
+        },
+        {
+          "id": "T082",
+          "title": "T082 空地址无法继续",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "绑定邮箱页已填写 leaf@example.test。清除输入框内全部内容。",
+          "objective": "「发送验证邮件」按钮变为不可用。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R082",
+              "excerpt": "R082 空地址无法继续。绑定邮箱页已填写 leaf@example.test。清除输入框内全部内容。「发送验证邮件」按钮变为不可用。"
+            }
+          ]
+        },
+        {
+          "id": "T083",
+          "title": "T083 校验缺少分隔符的地址",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "未绑定邮箱，已打开绑定邮箱页。输入 leaf.example.test 后点击「发送验证邮件」。",
+          "objective": "显示「邮箱格式错误」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R083",
+              "excerpt": "R083 校验缺少分隔符的地址。未绑定邮箱，已打开绑定邮箱页。输入 leaf.example.test 后点击「发送验证邮件」。显示「邮箱格式错误」。"
+            }
+          ]
+        },
+        {
+          "id": "T084",
+          "title": "T084 去除邮箱两端空格",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "未绑定邮箱，测试邮件服务可用。输入「 leaf@example.test 」，首尾各有一个半角空格，点击发送。",
+          "objective": "待验证页的收件地址为 leaf@example.test。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R084",
+              "excerpt": "R084 去除邮箱两端空格。未绑定邮箱，测试邮件服务可用。输入「 leaf@example.test 」，首尾各有一个半角空格，点击发送。待验证页的收件地址为 leaf@example.test。"
+            }
+          ]
+        },
+        {
+          "id": "T085",
+          "title": "T085 阻止重复绑定",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "邮箱 used@example.test 已被另一测试账号绑定，当前账号未绑定邮箱。输入 used@example.test 并点击发送。",
+          "objective": "显示「该邮箱已被占用」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R085",
+              "excerpt": "R085 阻止重复绑定。邮箱 used@example.test 已被另一测试账号绑定，当前账号未绑定邮箱。输入 used@example.test 并点击发送。显示「该邮箱已被占用」。"
+            }
+          ]
+        },
+        {
+          "id": "T086",
+          "title": "T086 发送后等待验证",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "未绑定邮箱，测试邮件服务可用。输入 pine@example.test 并点击「发送验证邮件」。",
+          "objective": "账号设置页的邮箱状态变为「待验证」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R086",
+              "excerpt": "R086 发送后等待验证。未绑定邮箱，测试邮件服务可用。输入 pine@example.test 并点击「发送验证邮件」。账号设置页的邮箱状态变为「待验证」。"
+            }
+          ]
+        },
+        {
+          "id": "T087",
+          "title": "T087 取消待验证邮箱",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "账号设置页中 pine@example.test 的状态为「待验证」。点击「取消绑定」并确认取消。",
+          "objective": "邮箱状态恢复为「未绑定」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R087",
+              "excerpt": "R087 取消待验证邮箱。账号设置页中 pine@example.test 的状态为「待验证」。点击「取消绑定」并确认取消。邮箱状态恢复为「未绑定」。"
+            }
+          ]
+        },
+        {
+          "id": "T088",
+          "title": "T088 验证邮件到期",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已为测试账号发送验证邮件，测试时钟已超过邮件标明的有效期。在测试收件箱内点击该邮件的「确认绑定」链接。",
+          "objective": "验证结果页显示「链接已过期」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R088",
+              "excerpt": "R088 验证邮件到期。已为测试账号发送验证邮件，测试时钟已超过邮件标明的有效期。在测试收件箱内点击该邮件的「确认绑定」链接。验证结果页显示「链接已过期」。"
+            }
+          ]
+        },
+        {
+          "id": "T089",
+          "title": "T089 成功确认绑定",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试邮箱 pear@example.test 处于待验证状态，确认链接有效。在测试收件箱内点击「确认绑定」并返回账号设置页刷新。",
+          "objective": "邮箱行显示「已绑定」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R089",
+              "excerpt": "R089 成功确认绑定。测试邮箱 pear@example.test 处于待验证状态，确认链接有效。在测试收件箱内点击「确认绑定」并返回账号设置页刷新。邮箱行显示「已绑定」。"
+            }
+          ]
+        },
+        {
+          "id": "T090",
+          "title": "T090 邮件发送失败后恢复",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试邮箱 birch@example.test 首次发送失败，页面出现「重新发送」。恢复测试邮件服务后点击「重新发送」。",
+          "objective": "显示「验证邮件已发送」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F09"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R090",
+              "excerpt": "R090 邮件发送失败后恢复。测试邮箱 birch@example.test 首次发送失败，页面出现「重新发送」。恢复测试邮件服务后点击「重新发送」。显示「验证邮件已发送」。"
+            }
+          ]
+        },
+        {
+          "id": "T091",
+          "title": "T091 请求退出时先确认",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "已登录测试账号青禾，位于设置页。点击「退出登录」。",
+          "objective": "出现「确认退出登录」对话框。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R091",
+              "excerpt": "R091 请求退出时先确认。已登录测试账号青禾，位于设置页。点击「退出登录」。出现「确认退出登录」对话框。"
+            }
+          ]
+        },
+        {
+          "id": "T092",
+          "title": "T092 取消退出保留当前身份",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "测试账号青禾已登录，退出确认框已打开。点击「取消」后打开个人资料页。",
+          "objective": "当前账号仍为「青禾」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R092",
+              "excerpt": "R092 取消退出保留当前身份。测试账号青禾已登录，退出确认框已打开。点击「取消」后打开个人资料页。当前账号仍为「青禾」。"
+            }
+          ]
+        },
+        {
+          "id": "T093",
+          "title": "T093 确认退出回到登录页",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "测试设备只登录账号青禾，退出确认框已打开。点击「确认退出」。",
+          "objective": "应用显示登录页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R093",
+              "excerpt": "R093 确认退出回到登录页。测试设备只登录账号青禾，退出确认框已打开。点击「确认退出」。应用显示登录页。"
+            }
+          ]
+        },
+        {
+          "id": "T094",
+          "title": "T094 退出后重启保持未登录",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "账号青禾已确认退出，应用当前显示登录页。彻底关闭应用后重新启动。",
+          "objective": "应用仍显示登录页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R094",
+              "excerpt": "R094 退出后重启保持未登录。账号青禾已确认退出，应用当前显示登录页。彻底关闭应用后重新启动。应用仍显示登录页。"
+            }
+          ]
+        },
+        {
+          "id": "T095",
+          "title": "T095 切换列表标记当前账号",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "设备已保存青禾和小满两个测试账号，当前使用青禾。进入设置并点击「切换账号」。",
+          "objective": "青禾一行显示「当前使用」标记。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R095",
+              "excerpt": "R095 切换列表标记当前账号。设备已保存青禾和小满两个测试账号，当前使用青禾。进入设置并点击「切换账号」。青禾一行显示「当前使用」标记。"
+            }
+          ]
+        },
+        {
+          "id": "T096",
+          "title": "T096 切换到已登录账号",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "当前使用青禾，账号列表中的小满仍处于已登录状态。点击小满一行后打开个人资料页。",
+          "objective": "当前账号显示为「小满」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R096",
+              "excerpt": "R096 切换到已登录账号。当前使用青禾，账号列表中的小满仍处于已登录状态。点击小满一行后打开个人资料页。当前账号显示为「小满」。"
+            }
+          ]
+        },
+        {
+          "id": "T097",
+          "title": "T097 切换后显示独立账本",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "青禾的账本为「旅行账」，小满的账本仅有「读书账」，两者均已登录，当前使用青禾。切换到小满后打开账本列表。",
+          "objective": "列表中仅显示「读书账」。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R097",
+              "excerpt": "R097 切换后显示独立账本。青禾的账本为「旅行账」，小满的账本仅有「读书账」，两者均已登录，当前使用青禾。切换到小满后打开账本列表。列表中仅显示「读书账」。"
+            }
+          ]
+        },
+        {
+          "id": "T098",
+          "title": "T098 切换至登录过期的账号",
+          "category": "功能测试",
+          "priority": "P0",
+          "priority_reason": "主流程或账号隔离",
+          "scenario": "当前使用青禾，账号列表中的小满已标记登录过期。点击小满一行。",
+          "objective": "显示「请重新登录」提示。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R098",
+              "excerpt": "R098 切换至登录过期的账号。当前使用青禾，账号列表中的小满已标记登录过期。点击小满一行。显示「请重新登录」提示。"
+            }
+          ]
+        },
+        {
+          "id": "T099",
+          "title": "T099 添加另一个账号",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "青禾已登录，当前位于切换账号页，设备只保存青禾。点击「添加账号」。",
+          "objective": "打开账号输入框为空的登录页。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R099",
+              "excerpt": "R099 添加另一个账号。青禾已登录，当前位于切换账号页，设备只保存青禾。点击「添加账号」。打开账号输入框为空的登录页。"
+            }
+          ]
+        },
+        {
+          "id": "T100",
+          "title": "T100 移除非当前账号记录",
+          "category": "功能测试",
+          "priority": "P1",
+          "priority_reason": "交互与异常分支",
+          "scenario": "设备只保存青禾和小满，当前使用青禾，切换账号页已打开。在管理模式移除小满并确认，重新打开切换账号页。",
+          "objective": "账号列表仅保留青禾。",
+          "executable": true,
+          "executable_analysis": "可用测试面板准备环境并观察界面结果",
+          "feature_point_ids": [
+            "F10"
+          ],
+          "source_refs": [
+            {
+              "label": "轻账合成验收规则",
+              "locator": "R100",
+              "excerpt": "R100 移除非当前账号记录。设备只保存青禾和小满，当前使用青禾，切换账号页已打开。在管理模式移除小满并确认，重新打开切换账号页。账号列表仅保留青禾。"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
