@@ -26,27 +26,39 @@ export function PlanningCoverageReview({ planning }: { planning?: TestPlanningDt
     ...item, key: `${batch.batch_index}:${index}`,
   })));
   const pointTitles = new Map(planning.test_points.map(point => [point.id, point.title]));
-  return <section className="planning-coverage-summary" aria-label="模型覆盖建议，待独立复核">
-    <strong>模型覆盖建议 · 待独立复核</strong>
-    <p>以下检查项与关联由模型提出，不是质量验收结论。已有测试点关联也不代表业务规则已充分验证，请结合原始需求逐项审阅。</p>
-    <p>模型标记待补充 {gaps.length} 项 · 待澄清 {clarifications.length} 项</p>
-    {warnings.length > 0 && <ul aria-label="覆盖检查限制">{warnings.map(code => <li key={code}>
-      {warningLabels[code] ?? "存在未识别的覆盖检查提示，请人工复核原始需求与规划。"}
-    </li>)}</ul>}
-    {gaps.length > 0 && <details open><summary>查看未覆盖检查项</summary><ul>{gaps.map(({batch, id, obligation}) => <li key={`${batch}:${id}`}>
-      <strong>{obligation ? dimensions[obligation.dimension] : "待补充"} · {id}</strong>
-      {obligation ? <p>依据：{obligation.basis}</p> : <p>该检查项依据未提供，请重新核对规划。</p>}
-    </li>)}</ul></details>}
-    {clarifications.length > 0 && <details open><summary>需要澄清的规则</summary>
-      <p>信息不足时不应自行补充业务预期，请先确认规则。</p>
-      <ul>{clarifications.map(text => <li key={text}>{text}</li>)}</ul>
-    </details>}
-    {duplicates.length > 0 && <details><summary>疑似重复建议 · 仅供人工复核（{duplicates.length}）</summary>
-      <p>不会自动合并或删除测试点。不同阈值边界、状态前提或预期结果必须分别保留；标题相似不能作为删除依据。</p>
-      <ul>{duplicates.map(item => <li key={item.key}>
-        <strong>{item.point_ids.map(id => `${id} · ${pointTitles.get(id) ?? "测试点暂不可定位"}`).join("；")}</strong>
-        <p>{item.reason}</p>
-      </li>)}</ul>
-    </details>}
-  </section>;
+  const unassessed = warnings.includes("coverage_not_assessed") && !review.batches.some(batch => batch.obligations.length);
+  const notes = [
+    gaps.length && `待补充 ${gaps.length} 项`,
+    clarifications.length && `待澄清 ${clarifications.length} 项`,
+    duplicates.length && `疑似重复 ${duplicates.length} 项`,
+    !unassessed && warnings.includes("coverage_not_assessed") && "部分未评估",
+    warnings.some(code => code !== "coverage_not_assessed") && "检查受限",
+  ].filter(Boolean);
+  return <details className="planning-coverage-review" aria-label="模型覆盖建议，待独立复核">
+    <summary>
+      {unassessed ? "模型覆盖建议 · 暂无检查项" : "模型覆盖建议 · 待独立复核"}
+      {notes.length > 0 && <span> · {notes.join(" · ")}</span>}
+    </summary>
+    <div className="planning-coverage-summary">
+      <p>以下检查项与关联由模型提出，不是质量验收结论。已有测试点关联也不代表业务规则已充分验证，请结合原始需求逐项审阅。</p>
+      {warnings.length > 0 && <ul aria-label="覆盖检查限制">{warnings.map(code => <li key={code}>
+        {warningLabels[code] ?? "存在未识别的覆盖检查提示，请人工复核原始需求与规划。"}
+      </li>)}</ul>}
+      {gaps.length > 0 && <details open><summary>查看未覆盖检查项</summary><ul>{gaps.map(({batch, id, obligation}) => <li key={`${batch}:${id}`}>
+        <strong>{obligation ? dimensions[obligation.dimension] : "待补充"} · {id}</strong>
+        {obligation ? <p>依据：{obligation.basis}</p> : <p>该检查项依据未提供，请重新核对规划。</p>}
+      </li>)}</ul></details>}
+      {clarifications.length > 0 && <details open><summary>需要澄清的规则</summary>
+        <p>信息不足时不应自行补充业务预期，请先确认规则。</p>
+        <ul>{clarifications.map(text => <li key={text}>{text}</li>)}</ul>
+      </details>}
+      {duplicates.length > 0 && <details><summary>疑似重复建议 · 仅供人工复核（{duplicates.length}）</summary>
+        <p>不会自动合并或删除测试点。不同阈值边界、状态前提或预期结果必须分别保留；标题相似不能作为删除依据。</p>
+        <ul>{duplicates.map(item => <li key={item.key}>
+          <strong>{item.point_ids.map(id => `${id} · ${pointTitles.get(id) ?? "测试点暂不可定位"}`).join("；")}</strong>
+          <p>{item.reason}</p>
+        </li>)}</ul>
+      </details>}
+    </div>
+  </details>;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Maximize, RotateCcw, Search } from "lucide-react";
 import { Background, Controls, Position, ReactFlow, type Node, type Edge, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { consumptionSummary, planningActionLabels, pointAction, type PlanningAction } from "@/lib/planning-consumption";
@@ -121,46 +122,66 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
   const detailLinks = caseLinks.filter(link => link.test_point_id === detailId);
   const activeCandidates = candidates.filter(candidate => ["candidate", "generating"].includes(candidate.status));
   const detailCandidates = activeCandidates.filter(candidate => candidate.snapshot.test_point_ids?.includes(detailId ?? ""));
+  const generatedCount = new Set(generatedPointIds).size;
   const formalIds = new Set(caseLinks.filter(link => !link.stale).map(link => link.test_point_id));
   const pendingIds = new Set(activeCandidates.filter(candidate => candidate.included).flatMap(candidate => candidate.snapshot.test_point_ids ?? []));
   const uncovered = planning.test_points.filter(point => pointAction(planning, point.id) !== "exclude" && !formalIds.has(point.id) && !pendingIds.has(point.id));
   const decision = planning.reuse?.decisions.find(item => item.point_id === detailId);
+  const hasRetrievalData = planning.reuse && (planning.reuse.source_count > 0 || !!planning.reuse.import_report?.length);
   return <section ref={surface} className="test-planning" aria-label="测试规划脑图">
     {showCoverageReview && <PlanningCoverageReview planning={planning} />}
     <div className="test-planning-toolbar">
-      <strong>测试规划 · {planning.test_points.length} 个测试点 · 已关联正式用例 {new Set(caseLinks.filter(link => !link.stale).map(link => link.test_point_id)).size} 个测试点 · {generatedPointIds.length ? `${new Set(generatedPointIds).size} 个已生成候选` : caseLinks.length ? "无待审阅候选" : "尚未生成用例"}</strong>
-      <input aria-label="搜索测试规划" placeholder="搜索功能、场景、测试点" value={search} onChange={(event) => setSearch(event.target.value)} />
-      {planning.reuse && <label>处理方式 <select aria-label="筛选处理方式" value={actionFilter} onChange={event => { setActionFilter(event.target.value as PlanningAction | "all"); setDepth(20); setFocused(null); }}>
+      <label className="planning-search">
+        <Search size={15} aria-hidden="true" />
+        <input aria-label="搜索测试规划" placeholder="搜索测试规划" title="搜索功能、场景、测试点" value={search} onChange={(event) => setSearch(event.target.value)} />
+      </label>
+      {planning.reuse && <select aria-label="筛选处理方式" title="筛选处理方式" value={actionFilter} onChange={event => { setActionFilter(event.target.value as PlanningAction | "all"); setDepth(20); setFocused(null); }}>
         <option value="all">全部测试点</option>
         {Object.entries(planningActionLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>}
-      <label>展开层级 <select aria-label="规划展开层级" value={depth} onChange={(event) => setDepth(Number(event.target.value))}>
+      </select>}
+      <select aria-label="规划展开层级" title="规划展开层级" value={depth} onChange={(event) => setDepth(Number(event.target.value))}>
         <option value={2}>功能概览</option><option value={3}>业务场景</option><option value={5}>测试点</option><option value={20}>全部层级</option>
-      </select></label>
-      <button type="button" onClick={() => { setFocused(null); setDepth(2); setSearch(""); setActionFilter("all"); }}>返回全局</button>
-      <button type="button" onClick={() => setSelected([])}>清除选择</button>
-      <button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void surface.current?.requestFullscreen(); }}>切换全屏</button>
-      {editable && <button type="button" disabled={busy || !selected.length || !summary.included} onClick={() => onGenerate(selected)}>生成选中范围（{selected.length}）</button>}
+      </select>
+      <button type="button" aria-label="返回全局" title="返回全局" onClick={() => { setFocused(null); setDepth(2); setSearch(""); setActionFilter("all"); }}><RotateCcw size={16} /></button>
+      <button type="button" aria-label="切换全屏" title="切换全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void surface.current?.requestFullscreen(); }}><Maximize size={16} /></button>
+      {selected.length > 0 && <button type="button" onClick={() => setSelected([])}>清除选择</button>}
+      {editable && <button type="button" className="planning-generate-selection" data-empty={!selected.length} disabled={busy || !selected.length || !summary.included} onClick={() => onGenerate(selected)}>生成选中范围（{selected.length}）</button>}
     </div>
-    {(search.trim() || focused || actionFilter !== "all") && <p>筛选和聚焦不会取消已有选择；生成时包含所有已选测试点，可先清除选择再选取当前范围。</p>}
+    {selected.length > 0 && (search.trim() || focused || actionFilter !== "all") && <p className="planning-filter-note">生成时也会纳入筛选或聚焦范围外的已选点。</p>}
     {editable && planning.reuse && onChooseMany && selected.length > 0 && <div className="test-planning-toolbar" aria-label="批量处理测试点">
-      <span>批量调整已选 {selected.length} 个测试点</span>
+      <span>批量调整</span>
       {([['new', '重新生成'], ['exclude', '不纳入本次'], ['suggested', '恢复建议']] as const).map(([choice, label]) =>
         <button key={choice} type="button" disabled={busy || !selected.length} onClick={() => void onChooseMany(selected, choice)}>{label}</button>)}
     </div>}
-    {planning.reuse && <details className="planning-retrieval-report"><summary>复用检索与附件解析结果</summary>
-      <p>已载入 {planning.reuse.source_count} 条完整历史用例。资产检索最多返回100条，每批最多比较30条，不代表已检查全部资产。</p>
-      {planning.reuse.import_report?.length ? <><p>Excel：识别 {planning.reuse.import_report.filter(row => row.valid).length} 行，跳过 {planning.reuse.import_report.filter(row => !row.valid).length} 行；{planning.reuse.import_report.filter(row => row.default_fields.length).length} 行使用默认字段。</p>
-      <ul>{planning.reuse.import_report.filter(row => !row.valid || row.default_fields.length).slice(0, 50).map(row => <li key={`${row.label}:${row.sheet}:${row.row}`}>{row.label} / {row.sheet} 第{row.row}行：{row.valid ? `默认字段：${row.default_fields.map(field => field === 'priority' ? '优先级P1' : '功能类型').join('、')}` : row.reason}</li>)}</ul></> : null}
-    </details>}
-    {planning.reuse && <p className="planning-consumption-summary" role="status">
-      {selected.length ? "选中范围" : "全部范围"}：纳入 {summary.included} 个测试点（直接复用 {summary.reuse} · 修改 {summary.modify} · 新增 {summary.new} · 复制 {summary.copy}），排除 {summary.exclude} 个。
-      当前集合中版本有效且正文未变的复用候选，采纳时关联原用例；其他候选新建用例，不覆盖原资产。
-    </p>}
-    <div className="planning-coverage-summary" aria-label="测试点覆盖概览">
-      <strong>正式用例已关联 {formalIds.size} 个测试点 · 候选待审阅 {pendingIds.size} 个测试点 · 待补齐 {uncovered.length} 个测试点</strong>
-      <small>候选待审阅不代表已覆盖；同一测试点可同时有关联用例和待审阅候选。</small>
-      {uncovered.length > 0 && <details><summary>查看待补齐测试点</summary>{uncovered.map(point => <button type="button" key={point.id} onClick={() => setDetailId(point.id)}>{point.title}</button>)}</details>}
+    <div className="planning-overview" aria-label="测试点覆盖概览">
+      {uncovered.length !== planning.test_points.length && <strong>共 {planning.test_points.length} 个测试点</strong>}
+      {formalIds.size > 0 && <span>已关联正式用例 {formalIds.size} 个测试点</span>}
+      {pendingIds.size > 0 && <span>候选待审阅 {pendingIds.size} 个测试点</span>}
+      {!generatedCount && !caseLinks.length && <span>尚未生成用例</span>}
+      {generatedCount > 0 && !pendingIds.size && <span>已为 {generatedCount} 个测试点生成候选</span>}
+      <details className="planning-point-coverage">
+        <summary>{uncovered.length ? `待补齐 ${uncovered.length} 个测试点` : "关联详情"}</summary>
+        <p>已关联正式用例和待审阅候选可以指向同一测试点。候选待审阅不代表已覆盖。</p>
+        {generatedCount > pendingIds.size && pendingIds.size > 0 && <p>累计已为 {generatedCount} 个测试点生成候选。</p>}
+        {uncovered.length > 0 && <div className="planning-missing-points">
+          {uncovered.map(point => <button type="button" key={point.id} onClick={() => setDetailId(point.id)}>{point.title}</button>)}
+        </div>}
+      </details>
+      {planning.reuse && <details className="planning-consumption-summary">
+        <summary><span role="status">
+          {selected.length ? "选中范围" : "生成范围"}
+          {(selected.length > 0 || summary.exclude > 0) && ` · 纳入 ${summary.included} · 排除 ${summary.exclude}`}
+        </span></summary>
+        <p>纳入 {summary.included} 个测试点（直接复用 {summary.reuse} · 修改 {summary.modify} · 新增 {summary.new} · 复制 {summary.copy}），排除 {summary.exclude} 个。</p>
+        {hasRetrievalData || summary.reuse > 0 || summary.modify > 0 || summary.copy > 0
+          ? <p>当前集合中版本有效且正文未变的复用候选，采纳时关联原用例。其他候选新建用例，不覆盖原资产。</p>
+          : <p>本次未载入历史用例。</p>}
+      </details>}
+      {planning.reuse && hasRetrievalData && <details className="planning-retrieval-report"><summary>复用检索与附件解析结果</summary>
+        <p>已载入 {planning.reuse.source_count} 条完整历史用例。资产检索最多返回100条，每批最多比较30条，不代表已检查全部资产。</p>
+        {planning.reuse.import_report?.length ? <><p>Excel：识别 {planning.reuse.import_report.filter(row => row.valid).length} 行，跳过 {planning.reuse.import_report.filter(row => !row.valid).length} 行；{planning.reuse.import_report.filter(row => row.default_fields.length).length} 行使用默认字段。</p>
+        <ul>{planning.reuse.import_report.filter(row => !row.valid || row.default_fields.length).slice(0, 50).map(row => <li key={`${row.label}:${row.sheet}:${row.row}`}>{row.label} / {row.sheet} 第{row.row}行：{row.valid ? `默认字段：${row.default_fields.map(field => field === 'priority' ? '优先级P1' : '功能类型').join('、')}` : row.reason}</li>)}</ul></> : null}
+      </details>}
     </div>
     {detail && <aside className="test-planning-detail" aria-label="测试点详情"><button type="button" onClick={() => setDetailId(null)} aria-label="关闭测试点详情">关闭详情</button><strong>{detail.title}</strong>{!planning.reuse && <p>{planning.feature_points.find((feature) => detail.feature_point_ids.includes(feature.id))?.module} / {planning.feature_points.find((feature) => detail.feature_point_ids.includes(feature.id))?.name} / {detail.scenario} / {detail.title}</p>}<p>{detail.objective}</p>
       <PlanningPointSamples point={detail} />

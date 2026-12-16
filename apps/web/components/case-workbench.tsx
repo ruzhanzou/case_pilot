@@ -502,6 +502,7 @@ export function CaseWorkbench({
   const activeBrief =
     workspace?.test_briefs.find((item) => item.status === "draft") ??
     latestBrief;
+  const briefAlreadyConfirmed = phase === "brief_review" && activeBrief?.status === "confirmed";
   const [pendingReuseSelection, setPendingReuseSelection] = useState<{ version: number; ids: string[] } | null>(null);
   const [assetScope, setAssetScope] = useState<{ version: number; ids: string[] } | null>(null);
   const [assetChoice, setAssetChoice] = useState<{ version: number; ids: string[] } | null>(null);
@@ -3284,10 +3285,12 @@ export function CaseWorkbench({
           <div>
             <div className="principle-title-row">
               <h1>{selectedCollection.name}</h1>
-              <CollectionStatusBadge status={collectionStatus} />
+              {!briefAlreadyConfirmed && <CollectionStatusBadge status={collectionStatus} />}
             </div>
             <p>
-              {localizedPhaseLabels[phase] ?? pick("Workspace restored", "工作区已恢复")} · {pick("This conversation only maintains this collection", "本对话仅维护此集合")}
+              {briefAlreadyConfirmed
+                ? pick("Test brief confirmed", "测试说明已确认")
+                : localizedPhaseLabels[phase] ?? pick("Workspace restored", "工作区已恢复")} · {pick("This conversation only maintains this collection", "本对话仅维护此集合")}
             </p>
           </div>
           <div className="principle-canvas-actions">
@@ -3383,19 +3386,7 @@ export function CaseWorkbench({
             <header className="principle-brief-toolbar">
               <div className="principle-brief-identity">
                 <Sparkles size={19} />
-                <div>
-                  <strong>{pick("Structured test brief", "结构化测试说明")}</strong>
-                  <span>
-                    {selectedBrief.status === "confirmed"
-                      ? pick("Confirmed", "已确认")
-                      : selectedBrief.status === "superseded"
-                        ? pick("Previous version · Superseded", "历史版本 · 已失效")
-                        : pick("Autosaved draft", "自动保存草稿")}
-                  </span>
-                </div>
-              </div>
-              <label>
-                <span>{pick("Version", "版本")}</span>
+                <strong>{pick("Structured test brief", "结构化测试说明")}</strong>
                 <select
                   aria-label={pick("Test brief version", "测试说明版本")}
                   value={selectedBrief.version}
@@ -3412,16 +3403,12 @@ export function CaseWorkbench({
                         {brief.status === "confirmed"
                           ? pick(" · Confirmed", " · 已确认")
                           : brief.status === "superseded"
-                            ? pick(" · Previous", " · 历史")
-                            : pick(" · Draft", " · 草稿")}
+                            ? pick(" · Superseded", " · 历史已失效")
+                            : pick(" · Autosaved draft", " · 自动保存草稿")}
                       </option>
                     ))}
                 </select>
-              </label>
-              {!!selectedBrief.content.planning?.test_points?.length && <>
-                <button type="button" aria-pressed={briefView === "map"} onClick={() => setBriefView("map")}>{pick("Planning map", "规划脑图")}</button>
-                <button type="button" aria-pressed={briefView === "text"} onClick={() => setBriefView("text")}>{pick("Test brief", "测试说明")}</button>
-              </>}
+              </div>
               <details className="principle-brief-more">
                 <summary>{pick("More", "更多")}</summary>
                 <div>
@@ -3429,6 +3416,10 @@ export function CaseWorkbench({
                   <button type="button" onClick={() => void saveBriefFile()}><Download size={16} />{pick("Download .md", "下载 .md")}</button>
                 </div>
               </details>
+              {!!selectedBrief.content.planning?.test_points?.length && <div className="principle-brief-views">
+                <button type="button" aria-pressed={briefView === "map"} onClick={() => setBriefView("map")}>{pick("Planning map", "规划脑图")}</button>
+                <button type="button" aria-pressed={briefView === "text"} onClick={() => setBriefView("text")}>{pick("Test brief", "测试说明")}</button>
+              </div>}
               {visibleCases.length > 0 && (
                 <button type="button" onClick={() => { setArtifactOpen(false); focusCaseView(); }}>
                   {pick("Back to test cases", "返回用例")}
@@ -3460,14 +3451,16 @@ export function CaseWorkbench({
             {assetSelection && activeBrief && <GenerationAssets selection={assetSelection} scope={selectedAssetScope} onScopeChange={ids => setAssetScope({ version: activeBrief.version, ids })} selected={selectedAssetIds} busy={busy || conversationRunning} preview
               onChange={ids => setAssetChoice({ version: activeBrief.version, ids })} onConfirm={() => void confirmAssetSelection()} />}
             {notice && <p role="status" className="principle-brief-guidance">{notice}</p>}
-            <PlanningCoverageReview planning={selectedBrief.content.planning} />
-            {workspace && selectedBrief.content.planning && selectedBrief.status === "draft" &&
-              <PlanningReviewPanel key={`${workspace.id}:${selectedBrief.version}`} workspaceId={workspace.id} version={selectedBrief.version}
-                planning={selectedBrief.content.planning} onApplied={() => void refreshWorkspace()} />}
-            {selectedBrief.content.planning?.reuse && <details className="principle-brief-guidance principle-brief-strategy">
-              <summary>{pick("Generation strategy", "生成策略")} · {({fresh: pick("Fresh", "全新生成"), regression: pick("Regression", "回归补充"), change: pick("Change-based", "按变更生成")})[selectedBrief.content.planning.reuse.strategy]}</summary>
-              <p>{pick("Inspect each test point to review the original case and choose reuse, regeneration, or exclusion. Confirm after reviewing your choices.", "点击测试点的「查看关联与复用依据」，检查历史用例，选择使用建议、重新生成或不纳入本次，再确认生成候选。")}</p>
-            </details>}
+            <div className="planning-insights">
+              <PlanningCoverageReview planning={selectedBrief.content.planning} />
+              {selectedBrief.content.planning?.reuse && <details className="principle-brief-strategy">
+                <summary><span>{pick("Generation strategy", "生成策略")} · </span>{({fresh: pick("Fresh", "全新生成"), regression: pick("Regression", "回归补充"), change: pick("Change-based", "按变更生成")})[selectedBrief.content.planning.reuse.strategy]}</summary>
+                <p>{pick("Inspect each test point to review the original case and choose reuse, regeneration, or exclusion. Confirm after reviewing your choices.", "点击测试点的「查看关联与复用依据」，检查历史用例，选择使用建议、重新生成或不纳入本次，再确认生成候选。")}</p>
+              </details>}
+              {workspace && selectedBrief.content.planning && selectedBrief.status === "draft" &&
+                <PlanningReviewPanel key={`${workspace.id}:${selectedBrief.version}`} workspaceId={workspace.id} version={selectedBrief.version}
+                  planning={selectedBrief.content.planning} onApplied={() => void refreshWorkspace()} />}
+            </div>
             {(!selectedBrief.content.planning?.test_points?.length || briefView === "text") && <div className="principle-brief-guidance">
               {pick("This is a read-only Markdown artifact. Use the CasePilot conversation on the left to make changes.", "这是一份只读 Markdown 产物。如需调整，请在左侧与 CasePilot 对话。")}
             </div>}

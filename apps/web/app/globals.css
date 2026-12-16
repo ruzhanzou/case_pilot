@@ -13149,9 +13149,6 @@ details.principle-workflow { display: block; }
 
 /* Planning remains independent of executable case cards. */
 .test-planning { margin: 16px; border: 1px solid var(--border, #d7dce2); border-radius: 12px; overflow: hidden; }
-.test-planning-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px; }
-.test-planning-toolbar button, .test-planning-toolbar select { padding: 6px 10px; border: 1px solid var(--border, #d7dce2); border-radius: 6px; }
-.test-planning-canvas { height: 500px; min-height: 340px; }
 .planning-node { display: grid; gap: 6px; color: #17212f; }
 .planning-node button { white-space: normal; overflow-wrap: anywhere; }
 .planning-node button[aria-pressed="true"] { background: #dcecff; outline: 2px solid #3975d5; border-radius: 4px; }
@@ -13159,13 +13156,10 @@ details.principle-workflow { display: block; }
 .test-planning-detail { padding: 16px; border-top: 1px solid var(--border, #d7dce2); max-height: 220px; overflow: auto; }
 
 .principle-brief > .test-planning { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-.test-planning-toolbar { flex: 0 0 auto; }
 .test-planning-canvas { flex: 1 1 auto; height: auto; min-height: 240px; }
 .test-planning-detail { flex: 0 1 auto; }
 .test-planning:fullscreen { margin: 0; background: #fff; display: flex; flex-direction: column; }
-.test-planning-toolbar input { max-width: 100%; border: 1px solid #d7dce2; padding: 5px; border-radius: 4px; }
 
-.principle-brief > .test-planning { overflow: auto; }
 .planning-node button:first-child { font-size: 16px; line-height: 1.5; }
 .test-planning:fullscreen .test-planning-canvas { min-height: 360px; }
 
@@ -13641,7 +13635,6 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   .case-library__main { flex: 1; }
 }
 
-.planning-consumption-summary { margin: 0; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--border, #d7dce2); }
 .planning-reuse-detail { display: grid; gap: 8px; }
 .planning-reuse-detail select { max-width: 100%; padding: 6px 10px; border: 1px solid var(--border, #d7dce2); border-radius: 6px; }
 .planning-reuse-detail details { border: 1px solid var(--border, #d7dce2); border-radius: 8px; padding: 10px; }
@@ -13693,7 +13686,8 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   color: #fff;
   white-space: normal;
 }
-.principle-brief-more { position: relative; }
+.principle-brief-identity:has(select) { margin-right: 0; }
+.principle-brief-more { position: relative; margin-right: auto; }
 .principle-brief-more > summary { cursor: pointer; white-space: nowrap; }
 .principle-brief-more > div {
   position: absolute;
@@ -13709,25 +13703,109 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   background: #fff;
   box-shadow: 0 6px 20px #0f172a1a;
 }
-.principle-brief-strategy { margin: 6px 12px 0; padding: 6px 10px; }
-.principle-brief-strategy > summary { cursor: pointer; font-weight: 600; }
-.principle-brief-strategy > p { margin: 6px 0 0; }
-.principle-brief > .test-planning { margin: 8px 12px 12px; }
-@media (max-width: 1280px), (max-height: 800px) {
+.principle-brief { container-type: inline-size; }
+.principle-brief > .principle-brief-toolbar > .principle-brief-views { gap: 0; }
+.principle-brief > .principle-brief-toolbar .principle-brief-views button:first-child { border-radius: 6px 0 0 6px; }
+.principle-brief > .principle-brief-toolbar .principle-brief-views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.principle-brief > .test-planning { margin: 0; border: 0; border-radius: 0; }
+
+.planning-insights, .planning-overview, .planning-review-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #52627a;
+}
+.planning-insights, .planning-overview {
+  flex-shrink: 0;
+  padding: 3px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.planning-insights:empty { display: none; }
+.planning-insights > .planning-coverage-summary,
+.planning-insights > details[open],
+.planning-overview > details[open],
+.planning-review-start:has(details[open], [role="alert"]) { flex-basis: 100%; }
+.planning-review-start { margin-left: auto; gap: 6px; }
+.planning-review-start [role="alert"] { color: #b91c1c; }
+.planning-insights summary, .planning-overview summary, .planning-review-start summary,
+.planning-coverage-review > summary {
+  padding: 4px 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+.planning-insights summary:hover, .planning-overview summary:hover,
+.planning-insights details[open] > summary, .planning-overview details[open] > summary { color: #1d4ed8; }
+.planning-coverage-review > summary span { color: #9a5308; }
+.planning-overview { background: #fff; padding-top: 0; }
+.planning-overview > strong { color: #1e293b; }
+.planning-point-coverage > summary { color: #1d4ed8; }
+.planning-overview > details[open], .planning-insights > details[open] { min-width: 0; overflow-wrap: anywhere; }
+.planning-overview p, .planning-insights p { margin: 0 0 6px; }
+.planning-missing-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 140px;
+  overflow: auto;
+  padding: 2px;
+}
+
+.test-planning-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 4px;
+  font-size: 13px;
+}
+.test-planning-toolbar :is(button, select, input), .planning-missing-points button, .planning-review-start button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 8px;
+  color: #334155;
+  background: #fff;
+  border: 1px solid #dbe4ef;
+  border-radius: 6px;
+  font-size: inherit;
+}
+.test-planning-toolbar button:hover:enabled, .planning-missing-points button:hover,
+.planning-review-start button:hover { background: #eff6ff; border-color: #bfdbfe; }
+.test-planning-toolbar .planning-generate-selection:enabled, .planning-review-start button { color: #1d4ed8; border-color: #bfdbfe; }
+.planning-search { position: relative; flex: 1 1 160px; min-width: 0; }
+.planning-search svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: #64748b; }
+.test-planning-toolbar .planning-search input { width: 100%; padding-left: 30px; }
+.planning-filter-note { margin: 0; padding: 0 12px; font-size: 13px; color: #9a5308; }
+
+@container (max-width: 760px) {
   .principle-brief-identity strong { font-size: 13px; }
   .principle-brief-identity > svg { display: none; }
-  .principle-brief-toolbar label { gap: 4px; }
-  .principle-brief-toolbar label > span { display: none; }
   .principle-brief > .principle-brief-toolbar { padding: 6px 8px; }
-  .principle-brief-strategy { margin: 4px 8px 0; }
-  .principle-brief > .test-planning { margin: 6px 8px 8px; }
+  .test-planning-toolbar, .planning-insights, .planning-overview { padding-inline: 8px; font-size: 12px; }
+  .planning-insights, .planning-overview { column-gap: 10px; }
 }
-@media (max-width: 1280px), (max-height: 800px) {
-  .test-planning-toolbar { gap: 6px; padding: 8px; font-size: 12px; }
-  .test-planning-toolbar > strong { flex-basis: 100%; font-size: 12px; font-weight: 500; }
-  .test-planning-toolbar button, .test-planning-toolbar select { padding: 4px 7px; font-size: 12px; }
-  .test-planning-toolbar > input { width: 148px; min-width: 0; }
-  .planning-consumption-summary { padding: 6px 8px; font-size: 12px; line-height: 1.5; }
+@container (max-width: 540px) {
+  .principle-brief > .principle-brief-toolbar > .principle-brief-identity { flex-wrap: wrap; gap: 4px; }
+  .principle-brief-identity:has(select) { flex: 1 0 calc(100% - 68px); }
+  .principle-brief-views { margin-right: auto; }
+  .planning-search { flex-basis: 130px; }
+  .planning-review-start { margin-left: 0; }
+  .planning-generate-selection[data-empty="true"] { display: none; }
+  .principle-brief-strategy:not([open]) > summary span { display: none; }
+  .principle-brief > .principle-brief-toolbar { column-gap: 6px; }
+  .principle-brief > .principle-brief-toolbar button { padding-inline: 6px; }
+  .principle-brief > .principle-brief-toolbar button.is-primary svg:not(.auth-spinner) { display: none; }
+}
+@container (max-width: 430px) {
+  .planning-search { flex-basis: 100%; }
+  .test-planning-toolbar { padding-block: 6px 2px; }
 }
 
 .planning-coverage-summary {

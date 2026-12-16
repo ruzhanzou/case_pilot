@@ -30,12 +30,18 @@ test("unmet obligations and deduplicated clarification are visible as model sugg
   const html = render(planning());
   assert.match(html, /模型覆盖建议 · 待独立复核/);
   assert.match(html, /不是质量验收结论/);
-  assert.match(html, /模型标记待补充 1 项 · 待澄清 1 项/);
+  assert.match(html.split("</summary>")[0], /待补充 1 项 · 待澄清 1 项/);
   assert.match(html, /边界条件 · boundary/);
   assert.match(html, /上限为 10，小于、等于、大于分别核验/);
   assert.match(html, /何时重置计数？/);
   assert.match(html, /<details open=""><summary>需要澄清的规则/);
   assert.doesNotMatch(html, /<button|<input|PASS|质量通过|疑似重复建议/);
+});
+test("empty review keeps the limitation available without showing zero counts", () => {
+  const html = render(planning({ batches: [], warnings: ["coverage_not_assessed"] }));
+  assert.match(html, /<summary>模型覆盖建议 · 暂无检查项<\/summary>/);
+  assert.match(html, /不能据此判断规则是否完整覆盖/);
+  assert.doesNotMatch(html, /待补充 0 项|待澄清 0 项/);
 });
 test("exact budget and bounded completion warnings retain explicit gaps", () => {
   const value = planning({warnings: ["coverage_scope_limit"]});
