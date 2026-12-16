@@ -36,9 +36,9 @@ class ScriptedCodex:
 
     def start_thread(self, **kwargs):
         assert kwargs["ephemeral"] and kwargs["disable_environment"]
-        assert {tool["name"] for tool in kwargs["dynamic_tools"]} >= {
-            "stage_case_drafts", "query_assets",
-        }
+        tools = {tool["name"]: tool["inputSchema"] for tool in kwargs["dynamic_tools"]}
+        assert "query_assets" in tools
+        assert "test_point" in tools["stage_case_drafts"]["$defs"]["_Case"]["required"]
         return "synthetic-thread"
 
     def run_turn(self, thread_id, text, *, on_tool, **_):
@@ -58,8 +58,10 @@ class ScriptedCodex:
         assert query.get("error_code") is None
         seed = dict(module="主题提醒", case_type="功能", priority="P1",
                     tags=[], preconditions=["生活记录已开启"])
+        # One newly generated objective alongside a legacy case with no objective.
         payload = {"cases": [
-            {**seed, "title": "现场对话命中主题触发一次提醒", "steps": [
+            {**seed, "title": "现场对话命中主题触发一次提醒",
+             "test_point": " 现场说出已配置的主题时只出现一次提醒 ", "steps": [
                 {"action": "现场说出火车换乘", "expected": "出现一次提醒",
                  "evidence_ids": ["REQ-1"]},
             ]},
@@ -132,6 +134,9 @@ async def run_acceptance(monkeypatch, *, real):
         assert set(turn["action"]["candidate_ids"]) == {draft["id"] for draft in drafts}
         assert all(draft["status"] == "candidate" and draft["version"] == 1 for draft in drafts)
         names = [draft["snapshot"]["title"] for draft in drafts]
+        if not real:
+            assert drafts[0]["snapshot"]["test_point"] == "现场说出已配置的主题时只出现一次提醒"
+            assert "test_point" not in drafts[1]["snapshot"]
         assert len(set(names)) == 2 and any("播放" in name or "音箱" in name for name in names)
         official = await client.get(f"{BASE}/collections/{cid}/test-cases")
         assert official.status_code == 200, official.text

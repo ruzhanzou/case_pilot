@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from casepilot_api.candidate_scope import active_candidate_scope
+from casepilot_api.candidate_scope import CANDIDATE_ORDER, current_candidates
 from casepilot_api.models import (
     CaseCollection,
     CollectionCaseMembership,
@@ -120,6 +120,7 @@ class WorkbenchSources:
                 {
                     "ref": f"asset:{case.id}",
                     "kind": "asset",
+                    "case_key": case.case_key,
                     "version": str(revision.id),
                     "source_ref": {
                         "kind": "asset",
@@ -147,17 +148,8 @@ class WorkbenchSources:
     def query_candidates(self, limit=30, offset=0, *, scope="current_collection",
                          search="", priorities=(), collection_ids=()):
         authorize(self.db, self.account, self.conversation)
-        # Latest across ALL lifecycle statuses: old candidate must not resurface.
         limit, offset = min(max(limit, 1), 100), max(offset, 0)
-        latest = select(WorkspaceCandidate.id).where(
-            WorkspaceCandidate.conversation_id == self.conversation.id,
-            active_candidate_scope(self.conversation.collection_id),
-        ).distinct(WorkspaceCandidate.ref).order_by(
-            WorkspaceCandidate.ref, WorkspaceCandidate.version.desc(),
-        )
-        query = select(WorkspaceCandidate).where(
-            WorkspaceCandidate.id.in_(latest), WorkspaceCandidate.status == "candidate",
-        )
+        query = current_candidates(self.conversation)
         if scope == "selection":
             selected = (selection_state(self.conversation) or {}).get("items", [])
             query = query.where(WorkspaceCandidate.ref.in_([
@@ -170,9 +162,9 @@ class WorkbenchSources:
                 search, autoescape=True))
         if priorities:
             query = query.where(WorkspaceCandidate.snapshot["priority"].astext.in_(priorities))
-        rows = list(self.db.scalars(query.order_by(
-            WorkspaceCandidate.position, WorkspaceCandidate.id,
-        ).offset(offset).limit(limit + 1)))
+        rows = list(self.db.scalars(
+            query.order_by(*CANDIDATE_ORDER).offset(offset).limit(limit + 1)
+        ))
         cases = [
             {
                 "ref": f"candidate:{r.ref}",

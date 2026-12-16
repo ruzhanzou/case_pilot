@@ -74,7 +74,8 @@ class CodexCaseAssets:
         limit = max(1, min(25, int(limit)))
         offset = max(0, int(offset))
         statement = self._query(
-            TestCase.id, rev.id, rev.title, rev.module, rev.priority, rev.case_type, rev.tags,
+            TestCase.id, TestCase.case_key, rev.id, rev.title, rev.module, rev.priority,
+            rev.case_type, rev.tags,
             scope=scope, collection_id=collection_id,
         )
         if (query.strip() or keywords) and not terms:
@@ -99,11 +100,11 @@ class CodexCaseAssets:
             statement.order_by(TestCase.id).offset(offset).limit(limit + 1),
         ))
         results = [
-            {"ref": f"asset:{cid}", "version": str(rid), "source_ref": {
+            {"ref": f"asset:{cid}", "case_key": case_key, "version": str(rid), "source_ref": {
                 "kind": "asset", "case_id": str(cid), "revision_id": str(rid),
             }, "title": title, "module": module[:120], "priority": priority,
                 "case_type": case_type, "tags": [str(tag)[:50] for tag in (tags or [])[:8]]}
-            for cid, rid, title, module, priority, case_type, tags in rows[:limit]
+            for cid, case_key, rid, title, module, priority, case_type, tags in rows[:limit]
         ]
         return {"cases": results, "has_more": len(rows) > limit,
                 "next_offset": offset + limit if len(rows) > limit else None,
@@ -112,16 +113,18 @@ class CodexCaseAssets:
     def detail(self, case_id, revision_id, *, scope="current_collection", collection_id=None):
         """Fetch the exact revision observed in search; do not silently substitute newer content."""
         statement = self._query(
-            TestCaseRevision, scope=scope, collection_id=collection_id,
+            TestCase.case_key, TestCaseRevision, scope=scope, collection_id=collection_id,
         ).where(TestCase.id == UUID(str(case_id)), TestCaseRevision.id == UUID(str(revision_id)))
-        revision = self.db.scalars(statement).one_or_none()
-        if revision is None:
+        row = self.db.execute(statement).one_or_none()
+        if row is None:
             return {"case": None, "status": "not_available_or_revision_changed"}
+        case_key, revision = row
         snapshot = {key: getattr(revision, key) for key in (
             "title", "description", "module", "priority", "case_type", "tags",
             "preconditions", "steps", "source_refs",
         )}
-        item = {"ref": f"asset:{case_id}", "kind": "asset", "version": str(revision.id),
+        item = {"ref": f"asset:{case_id}", "kind": "asset", "case_key": case_key,
+                "version": str(revision.id),
                 "source_ref": {"kind": "asset", "case_id": str(case_id),
                                "revision_id": str(revision.id)}, "snapshot": snapshot}
         bounded = bounded_rows([item], compact=True)

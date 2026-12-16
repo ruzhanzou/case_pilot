@@ -66,6 +66,30 @@ test("HTTP failure also closes observer, without cancelling or replaying the job
  try{await assert.rejects(sendConversationMessage("stream-failed",{content:"query",modelId:"auto",scope:"current"},{onRequest:()=>()=>{closed++;}}));assert.equal(calls,1);assert.equal(closed,1);}finally{globalThis.fetch=original;}
 });
 
+test("only explicit new-draft actions serialize a requested count", async () => {
+  const original = globalThis.fetch;
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ conversation_id: "batch-size" });
+  };
+  const input = { content: "测试需求", modelId: "auto", scope: "current" } as const;
+  try {
+    for (const workbenchAction of ["generate", "reference", "reference_excel"] as const) {
+      await sendConversationMessage("batch-size", { ...input, workbenchAction, requestedCaseCount: 8 });
+      assert.equal(bodies.at(-1)?.requested_case_count, 8);
+    }
+    for (const workbenchAction of [undefined, "build_context", "search", "coverage", "fill_gaps", "regenerate", "rewrite"] as const) {
+      await sendConversationMessage("batch-size", { ...input, workbenchAction, requestedCaseCount: 8 });
+      assert.equal(Object.hasOwn(bodies.at(-1)!, "requested_case_count"), false);
+    }
+    await sendConversationMessage("batch-size", { ...input, workbenchAction: "generate" });
+    assert.equal(Object.hasOwn(bodies.at(-1)!, "requested_case_count"), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("request ownership survives terminal stream cleanup but not thread switch or a newer request",()=>{
  let current: object | null = null, mounted=true, closed=0;
  const observer=()=>scopedAgentObserver({beforeStartIsCurrent:()=>mounted,ownerIsCurrent:token=>mounted&&current===token,start:()=>{const owner={};current=owner;return{owner,cleanup:()=>{closed++;}};}});

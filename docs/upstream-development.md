@@ -1,6 +1,6 @@
 # CasePilot 上游开发基线
 
-2026-12-15 更新，适用于公开主线 `master` 和基于它开发的内部仓库。新需求、代码审查与回归以本页的优先级和验收条件为准。V1 设计、原型与历次报告记录各自版本的行为。变更交互时，在同一个 PR 更新对应实现、自动化断言和本页。若三者不一致，记录可复现的差异，修正后再标为通过。
+2026-12-16 更新，适用于公开主线 `master` 和基于它开发的内部仓库。新需求、代码审查与回归以本页的优先级和验收条件为准。V1 设计、原型与历次报告记录各自版本的行为。变更交互时，在同一个 PR 更新对应实现、自动化断言和本页。若三者不一致，记录可复现的差异，修正后再标为通过。
 
 内部团队可直接查看 [企业功能目录、注册方法与 Codex 任务示例](../enterprise/README.md)。
 
@@ -23,7 +23,10 @@
 | 在 Playlist 管理页或创建执行任务时筛选用例 | 工作台的勾选和待确认提案保持不变 | 按集合、优先级、自动化状态和 AND / OR 条件先筛选再分页。切换条件保留已选顺序，「加入全部匹配」跨页去重，超出 500 条或加载失败时保留原选择。已保存清单的筛选只影响查看，执行仍使用整份清单 | [跨页筛选](../apps/web/e2e/playlist-filters.spec.ts) · [切换与恢复](../apps/web/tests/playlist-picker-lifecycle.test.ts) · [空间搜索](../apps/api/tests/test_playlist_batch_loading.py) |
 | 筛选并用 ↑ ↓ 连续审阅用例 | 输入框和编辑器保留原生按键行为，筛选和切换用例不改变已勾选的对话目标 | 工作区、任务和用例集合支持 AND / OR 组合，忽略空条件。方向键按结果顺序移动，查询列表可跨页，未保存的修改受保护。切换和筛选不触发采纳或执行 | [工作区与任务](../apps/web/e2e/case-review-navigation.spec.ts) · [查询结果](../apps/web/e2e/workspace-query-role.spec.ts) · [用例集合](../apps/web/e2e/case-navigation.spec.ts) · [执行任务](../apps/web/e2e/execution-compact.spec.ts) |
 | 从列表或审阅结果打开用例详情 | 审阅期间保留当前对话、筛选条件和勾选范围 | 审阅抽屉在桌面右侧、手机底部展开，短内容自适应高度。可用按钮或方向键切换。关闭或按 Esc 回到当前条目。变更保留逐字段勾选，查询和执行显示对应快照。宽屏列表保留编辑和调宽操作，筛选外有勾选时提示数量 | [抽屉与键盘](../apps/web/e2e/case-review-navigation.spec.ts) · [长文本](../apps/web/e2e/long-review-accessibility.spec.ts) · [编辑](../apps/web/e2e/case-inline-edit.spec.ts) · [批量审阅](../apps/web/e2e/bulk-review-recovery.spec.ts) |
-| 在 Codex 工作区生成候选 | 输入框上方的 Context 开关默认关闭，可直接生成。开启后有关键缺口先查授权资料，无法确定就追问，补充后自动显示结果 | Context Pack 先展示范围、规则、约束与依据，暂不生成测试点。一次操作生成候选并跳到列表。候选记录所用版本，直接生成不引用 Pack，入库仍需明确确认 | [上下文与引用](../apps/web/e2e/context-pack.spec.ts) · [真实模型](../apps/web/e2e/context-live.spec.ts) · [开关与检索](../apps/api/tests/test_codex_context_build.py) |
+| 在 Codex 工作区生成候选 | 「先梳理需求」默认关闭，可点「用附件生成」。开启后有关键缺口先查授权资料，无法确定就追问，补充后自动显示结果 | 「生成依据」展示范围、规则、约束与依据，标明未读截图，暂不生成测试点。一次操作生成候选并跳到列表。候选记录所用版本，直接生成不引用 Pack，入库仍需明确确认 | [上下文与引用](../apps/web/e2e/context-pack.spec.ts) · [真实模型](../apps/web/e2e/context-live.spec.ts) · [开关与检索](../apps/api/tests/test_codex_context_build.py) |
+| 指定新增数量 | 「生成与找用例」选择自动或 1–20 条。普通聊天和改写不带数量，成功生成后清空 | 仅对指定数量的生成操作校验整批条数。已有候选保持顺序，新批次追加。大批按编号并行，合并后检查重复，拒绝部分写入 | [批次完整性](../apps/api/tests/test_codex_batch_generation.py) · [数量约束](../apps/api/tests/test_codex_requested_case_count.py) · [请求范围](../apps/web/tests/workbench-agent-stream.test.ts) |
+| 参考已有用例生成 | 待发送区区分「预览导入」与「参考 Excel 生成」。同时提供表格和需求时，两者都可查阅。也可选择工作区用例后点「参考生成」 | 新候选保留参考来源，不替换示例。导入支持中英文表头，预览不入库，导入选填项仅在预览弹窗显示 | [混合附件](../apps/api/tests/test_codex_context_build.py) · [参考生成](../apps/web/e2e/codex-workflow.spec.ts) · [表头](../apps/web/tests/test-case-excel.test.ts) |
+| 审阅并改写 Codex 候选 | 勾选「改写或参考」后可直接改写。等待输入草稿保存完毕再发送，刷新后不恢复已发送的草稿 | 列表和详情展示测试点，分阶段生成按批次匹配，历史缺失时明确标为末步预期。改写保留测试点、未改的预期和引用。「纳入集合」单独决定入库范围，按钮标明总数 | [测试点和来源](../apps/web/e2e/candidate-point-navigation.spec.ts) · [改写与自动保存](../apps/web/e2e/context-pack.spec.ts) · [分阶段](../apps/api/tests/test_codex_phased_draft_tool.py) |
 | 需求不完整，随后补充测试对象 | 追问缺失信息，允许继续提问 | 阻塞项未解决时禁止确认规划。补充后按新版本审阅测试点，旧版本不能覆盖当前规划 | [知识与澄清](../apps/web/e2e/agent-knowledge-flow.spec.ts) |
 | 选择测试点并生成 | 进度、完成与失败对应当前请求 | 候选保留测试点归属，可单独审阅。只有用户明确采纳的内容才进入正式集合，刷新可追溯 | [语音通话](../apps/web/e2e/doubao-voice-flow.spec.ts) · [部分采纳](../apps/api/tests/test_partial_generation_commit.py) |
 | 生成 VoiceAI 候选并连续改写 | 说清话轮、触发条件与可观察结果，缺少时延口径时不猜测阈值。Codex 标注疑似重复与未关联候选的测试点 | 局部修改以选中的最新版本为准，只改操作时保留原预期和引用。改写失败不扩大范围，正式写入仍需确认 | [生成规范](test-case-generation-standard.md) · [批量生成](../apps/agent/tests/test_compact_review.py) · [连续改写](../apps/api/tests/test_codex_draft_revision.py) · [真实模型](../apps/api/tests/test_codex_voice_workflow.py) |

@@ -54,12 +54,21 @@ def _row(db, conversation):
     )
 
 
-def pack_view(db, conversation):
+def pack_view(db, conversation, *, messages, pending_attachments):
     row = _row(db, conversation)
     if row is None:
         return None
     data = row.data
     brief = {"version": row.version, "mode": data["mode"], "updated_at": data["updated_at"]}
+    # Uploading while answering a question invalidates the pack. For a rebuild
+    # carry over only the user's own turns from this conversation, never old evidence.
+    added = {str(file["id"]) for file in pending_attachments}
+    if (added and data["status"] == "waiting"
+            and set(data["uploads"]) | added == set(conversation.context.get("document_ids", []))):
+        turns = [data["origin"], *(answer["message_id"] for answer in data["answers"])]
+        user_text = {str(m.id): m.content for m in messages if m.role == "user"}
+        if all(key in user_text for key in turns):
+            brief["rebuild_input"] = "\n".join(user_text[key] for key in turns)
     try:
         assert_reference_binding(
             db, db.get(Account, conversation.account_id), conversation, data["binding"], lock=False
@@ -195,13 +204,19 @@ class ContextBuilder:
             if any(self.drafts.reference_rows.get(row["ref"]) != row["version"] for row in pins):
                 raise HTTPException(409, "context_select_assets")
             inputs["selected_examples"] = examples
-        for image in self.drafts.images.list()[:3]:
-            if used >= tool_limit:
-                break
-            observed = call("inspect_screenshot", document_id=image["document_id"])
-            if not observed.get("error_code"):
-                inputs.setdefault("screenshots", []).append(observed)
-                sources.append({"label": image["name"], "locator": "screenshot"})
+        unread_images = []
+        for image in self.drafts.images.list():
+            observed = (
+                call("inspect_screenshot", document_id=image["document_id"])
+                if used < tool_limit and self.drafts.images.can_read_more else {}
+            )
+            if not observed.get("visible"):
+                unread_images.append(image["name"])
+                continue
+            inputs.setdefault("screenshots", []).append(observed)
+            sources.append({"label": image["name"], "locator": "screenshot"})
+        if unread_images:
+            inputs["unread_screenshots"] = unread_images
         text = skill["instructions"] + "\nInput data:\n" + json.dumps(inputs, ensure_ascii=False)
         status = "ready"
         reason = ""
@@ -259,6 +274,7 @@ class ContextBuilder:
             "origin": self.previous.get("origin", self.message_id),
             "review": review.model_dump(exclude={"query"}),
             "sources": sources,
+            "unread_images": unread_images,
             "pins": _pins(self.bridge.conversation) if self.mode == "assets" else [],
             "uploads": sorted(map(str, self.bridge.conversation_document_ids)),
             "binding": self.bridge.reference_binding,

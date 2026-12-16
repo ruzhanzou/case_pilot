@@ -6741,8 +6741,6 @@ button.case-tag:hover {
   max-width: min(100%, 180px);
 }
 
-.excel-suggestion .case-import__question { gap: 4px; }
-.excel-suggestion input { width: 146px; height: 30px; }
 .principle-attachments .excel-suggestion button,
 .principle-attachments .excel-suggestion-retry {
   margin-left: auto;
@@ -6759,6 +6757,36 @@ button.case-tag:hover {
 
 .principle-attachments[data-variant="pending"]:has(.excel-suggestion) {
   max-height: min(260px, 36vh);
+}
+
+.principle-attachments .excel-reference span {
+  flex: 1 1 112px;
+}
+
+.principle-attachments .excel-reference {
+  background: #eff6ff;
+  border-color: #dbeafe;
+  color: #294576;
+}
+
+.principle-attachments .excel-reference button {
+  background: #2563eb;
+}
+
+.principle-attachments .excel-suggestion strong {
+  flex: 1 1 46px;
+}
+
+.principle-attachments .excel-suggestion:not(.excel-reference) {
+  background: white;
+  color: #46586e;
+  border-color: #e1e4e9;
+}
+
+.principle-attachments .excel-suggestion:not(.excel-reference) button {
+  background: #f4f6f9;
+  color: #33445a;
+  border: 1px solid #d8dfe8;
 }
 
 .case-import__file-input {
@@ -13890,6 +13918,14 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .case-source-inline dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; padding: 10px; margin: 4px 0; background: #f8fafc; border-radius: 6px; }
 .case-source-inline dt { color: #64748b; }
 .case-source-inline dd { margin: 0; color: #334155; overflow-wrap: anywhere; }
+.case-source-inline .draft-source-excerpts {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(36dvh, 340px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.draft-source-excerpts dd { white-space: pre-wrap; }
 .principle-case-row > .case-source-inline { grid-column: 1 / -1; margin: 0 16px 4px; }
 .principle-inspector > .case-source-inline { margin: 10px 16px; }
 .case-task-detail { padding: 16px 20px; }
@@ -14077,7 +14113,7 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .principle-composer:focus-within { border-color: #8ba99a; box-shadow: 0 0 0 2px #e7efea; }
 .principle-composer > div:last-child { flex-wrap: wrap; gap: 6px; }
 .principle-composer > div:last-child > button[type="submit"] { background: #315f4e; }
-.principle-composer .workbench-composer-hint { margin: 3px 3px 8px; color: #849087; font-size: 10px; line-height: 1.5; }
+.principle-composer .workbench-composer-hint { margin: 3px 3px 8px; color: #64748b; font-size: 11px; line-height: 1.5; }
 .workbench-reference-files { margin-bottom: 8px; font-size: 11px; color: #6a7b70; }
 .workbench-reference-files > summary { cursor: pointer; padding: 4px 0; }
 .workbench-reference-files > .principle-attachments { max-height: 150px; overflow-y: auto; margin-top: 8px; }
@@ -14245,6 +14281,17 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .flow-receipts a strong { display: block; color: #23334a; font-size: 14px; }
 .draft-choice { grid-column: 2; grid-row: 1; display: grid; gap: 3px; padding-right: 12px; font-size: 12px; }
 .draft-choice label { cursor: pointer; }
+.draft-point { display: block; margin: 0 0 10px; color: #475569; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.draft-point > span { color: #436799; font-weight: 550; margin-right: 4px; }
+.principle-case-row .draft-point {
+  grid-column: 1 / -1;
+  margin: -4px 0 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+}
 .codex-flow .flow-log { font-size: 12px; color: #66748b; }
 .codex-flow .flow-log time { min-width: 85px; font-variant-numeric: tabular-nums; }
 
@@ -14498,6 +14545,9 @@ dialog.chat-preview > section > header button { display: grid; place-items: cent
 .chat-workflow .codex-flow nav { gap: 2px; }
 .chat-workflow .codex-flow nav button { flex: 1 0 auto; padding: 4px 6px; white-space: nowrap; }
 .chat-workflow .flow-controls button { padding: 6px 8px; }
+.flow-draft-count, .flow-draft-count label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flow-draft-count select { font: inherit; color: inherit; background: white; border: 1px solid #d2ddec; border-radius: 6px; padding: 4px 6px; }
+.flow-draft-count button { color: #2452ab; background: transparent; border: 0; padding: 4px; margin-left: auto; }
 .chat-workflow .flow-receipts a { flex: 1 1 140px; min-width: 0; padding: 8px; gap: 5px; }
 .chat-workflow .flow-receipts strong { font-size: 12px; }
 .chat-workflow .workbench-playlist-composer { margin: 0; overflow-wrap: anywhere; }

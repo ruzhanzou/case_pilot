@@ -48,7 +48,16 @@ test("optional Excel descriptions survive editing and appear on case nodes", asy
   await expect(page.locator(".case-import")).toHaveCount(0);
   expect(cases[0].description).toBe(description);
   expect(cases[1].description).toBe("");
-  await page.getByRole("button", { name: /Edit current case|编辑当前用例/ }).click();
+  const search = page.getByPlaceholder(/Search ID, title|搜索编号、标题/);
+  const edit = page.getByRole("button", { name: /Edit current case|编辑当前用例/ });
+  const remove = page.getByRole("button", { name: /Delete current case|删除当前用例/ });
+  await search.fill("CASE-1");
+  await expect(page.locator(".case-detail")).toContainText(/read-only|只读/);
+  await expect(edit).toBeDisabled();
+  await expect(remove).toBeDisabled();
+  await search.clear();
+  await expect(remove).toBeEnabled();
+  await edit.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel(/Case description|用例描述/)).toHaveValue(description);
   await dialog.getByLabel(/Case description|用例描述/).fill(`${description}\nUpdated scope.`);

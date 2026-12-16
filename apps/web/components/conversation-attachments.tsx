@@ -118,7 +118,7 @@ function AttachmentCard({ file, upload, onPreview, onRemove, stopReferencing, di
 
 export function ConversationAttachments({
   metadata, onOpenFile, removableIds, pending = false, active = false, onRemove, disabled = false,
-  uploads = [], onDismissUpload, onImportExcel,
+  uploads = [], onDismissUpload, onImportExcel, excelReference,
 }: {
   metadata: Record<string, unknown>;
   onOpenFile: (id: string) => void;
@@ -129,6 +129,7 @@ export function ConversationAttachments({
   disabled?: boolean;
   uploads?: UploadAttachment[];
   onImportExcel?: (request: AttachmentImport) => void;
+  excelReference?: { build: boolean; disabled: boolean; onStart: () => void };
   onDismissUpload?: (id: string) => void;
 }) {
   const { pick } = useI18n();
@@ -136,9 +137,18 @@ export function ConversationAttachments({
   const [image, setImage] = useState<ConversationAttachment>();
   const [failed, setFailed] = useState(false);
   if (!files.length && !uploads.length) return null;
+  const sheets = pending ? files.filter(file => file.status === "ready" && /\.xlsx?$/i.test(file.name)) : [];
   return <div className="principle-attachments" data-variant={pending ? "pending" : active ? "active" : "sent"}
     aria-label={pending ? pick("Pending attachments", "待发送附件") : active ? pick("Active reference attachments", "当前引用附件") : pick("Conversation attachments", "对话附件")}>
     {active && <p className="principle-attachments__hint">{pick("These files remain available to later messages. Remove a file to stop using it as evidence.", "后续消息仍会使用这些附件作为依据。移除后将停止引用。")}</p>}
+    {!!sheets.length && excelReference && <div className="excel-suggestion excel-reference">
+      <span>{excelReference.build
+        ? pick("Review requirements before drafting. No import.", "仅作参考，核对需求后再生成候选。")
+        : pick("Draft new cases without importing the originals.", "按需求生成新候选，不导入表中原用例。")}</span>
+      <button type="button" disabled={disabled || excelReference.disabled} onClick={excelReference.onStart}>
+        {excelReference.build ? pick("Build context from Excel", "用 Excel 构建上下文") : pick("Draft from Excel", "参考 Excel 生成")}
+      </button>
+    </div>}
     {files.filter(file => !uploads.some(upload => upload.name === file.name && upload.status !== "failed")).map(file =>
       <AttachmentCard key={file.id} file={file} disabled={disabled} stopReferencing={!!removableIds}
         onRemove={!removableIds || removableIds.includes(file.id) ? onRemove : undefined}
@@ -149,10 +159,10 @@ export function ConversationAttachments({
         }} />)}
     {uploads.map(upload => <AttachmentCard key={upload.id} file={upload} upload={upload} disabled={disabled}
       stopReferencing={false} onRemove={upload.status === "failed" ? onDismissUpload : undefined} />)}
-    {pending && onImportExcel && files.map(file =>
-      file.status === "ready" && file.size <= MAX_EXCEL_IMPORT_BYTES && /\.xlsx?$/i.test(file.name)
+    {onImportExcel && sheets.map(file =>
+      file.size <= MAX_EXCEL_IMPORT_BYTES
         ? <ExcelAttachmentImport key={file.id} id={file.id} name={file.name}
-            disabled={disabled} onReview={onImportExcel} />
+            disabled={disabled} onReview={onImportExcel} showReferenceHint={!excelReference} />
         : null)}
     {image && <PreviewDialog title={image.name} onClose={() => setImage(undefined)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- Authenticated media requires browser cookies. */}

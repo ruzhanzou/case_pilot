@@ -9,7 +9,7 @@ from uuid import UUID
 
 from casepilot_agent.contracts import SourceRef
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.models import KnowledgeChunk
@@ -42,11 +42,10 @@ class CodexEvidence:
             for doc in source["documents"]
             if UUID(doc["id"]) in allowed and not doc["mime_type"].startswith(("image/", "video/"))
         }
-        if (getattr(payload, "workbench_action", None) == "reference_excel" or
-                (getattr(payload, "workbench_action", None) == "build_context"
-                 and payload.context_mode == "excel")):
-            metadata = {key: value for key, value in metadata.items()
-                        if value[1]["name"].lower().endswith((".xls", ".xlsx"))}
+        action = getattr(payload, "workbench_action", None)
+        excel_mode = action == "reference_excel" or (
+            action == "build_context" and payload.context_mode == "excel"
+        )
         query = args.get("query", "")
         if (set(args) - {"query"} or not isinstance(query, str) or len(query) > 100):
             return {"error_code": "invalid_evidence_query"}
@@ -58,6 +57,22 @@ class CodexEvidence:
         )
         if query:
             stmt = stmt.where(KnowledgeChunk.content.icontains(query, autoescape=True))
+        if excel_mode:
+            sheets = [key for key, (_, doc) in metadata.items()
+                      if doc["name"].lower().endswith((".xls", ".xlsx"))]
+            if not sheets:
+                stmt = stmt.where(False)
+            elif len(sheets) < len(metadata):
+                # Interleave examples and specifications under the same read budget.
+                # A long workbook must not hide the updated rules (or vice versa).
+                is_sheet = KnowledgeChunk.document_id.in_(sheets)
+                rank = func.row_number().over(
+                    partition_by=is_sheet,
+                    order_by=(
+                        KnowledgeChunk.ordinal, KnowledgeChunk.document_id, KnowledgeChunk.id,
+                    ),
+                )
+                stmt = stmt.order_by(rank, is_sheet.desc())
         chunks = list(bridge.db.scalars(stmt.order_by(
             KnowledgeChunk.document_id, KnowledgeChunk.ordinal, KnowledgeChunk.id,
         ).limit(_MAX_PER_READ + 1).execution_options(populate_existing=True)))

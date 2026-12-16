@@ -490,6 +490,7 @@ class SendAttachments(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
+    requested_case_count: int | None = Field(default=None, strict=True, ge=1, le=20)
     coverage_report_id: UUID | None = None
     context_pack_version: int | None = Field(default=None, ge=0)
     context_mode: Literal["requirement", "excel", "assets"] = "requirement"
@@ -530,6 +531,14 @@ class ConversationMessageCreate(BaseModel):
         default=None,
         pattern=r"^(CASE_GENERATE|CASE_MODIFY|CASE_DELETE|CASE_QUERY|CASE_REVIEW|CASE_DEDUP|COVERAGE_ANALYZE|KNOWLEDGE_QA|SMALL_TALK|UNRESOLVED)$",
     )
+
+    @model_validator(mode="after")
+    def count_for_new_cases_only(self):
+        if self.requested_case_count is not None and self.workbench_action not in {
+            "generate", "reference", "reference_excel",
+        }:
+            raise ValueError("requested_case_count_requires_generation")
+        return self
 
 
 class IntentConfirmationRequest(BaseModel):

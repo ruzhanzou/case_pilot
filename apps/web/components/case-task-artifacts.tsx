@@ -138,8 +138,8 @@ export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, 
               </button>
             </>}>
             <ReviewCaseContent item={candidate.snapshot} />
-            {!!candidate.snapshot.source_refs?.length &&
-              <CaseSource item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} />}
+            {!!(candidate.snapshot.source_refs?.length || candidate.snapshot.reference_cases?.length) &&
+              <CaseSource draft={candidate.snapshot} item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} />}
             {pointCount > 0 && <CandidatePointLinks candidate={candidate} conversation={conversation}
               onOpen={(version, point) => { review.dismiss(); onPoint(version, point); }} />}
           </CaseReviewDrawer>

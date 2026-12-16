@@ -276,6 +276,7 @@ export type SourceRefDto = {
 };
 
 export type AgentTestCaseDraft = {
+  test_point?: string;
   coverage_point?: string;
   context_pack_version?: number;
   reference_excel?: boolean;
@@ -1449,6 +1450,8 @@ export type ContextPack = {
   };
   answers: { question: string; answer: string }[];
   sources: { label: string; locator: string }[];
+  unread_images?: string[];
+  rebuild_input?: string;
   pins: { label: string; version: string; ref: string }[];
   lookups: { query: string; round: number; titles: string[]; failed: boolean }[];
 };
@@ -1458,6 +1461,13 @@ export type ContextOptions = {
   contextRestart?: boolean;
 };
 export type WorkbenchAction = "generate" | "reference_excel" | "build_context" | "search" | "coverage" | "fill_gaps" | "reference" | "rewrite" | "regenerate";
+
+/** Only new batches from a requirement or examples take a user-selected size. */
+export function generationMode(action?: WorkbenchAction): ContextMode | undefined {
+  if (action === "generate") return "requirement";
+  if (action === "reference_excel") return "excel";
+  if (action === "reference") return "assets";
+}
 
 export function prepareFollowupTask(conversationId: string, playlistId: string, description: string) {
   return apiRequest<unknown>(`/api/v1/workspaces/${conversationId}/task-proposals`, {
@@ -1471,6 +1481,7 @@ export function sendConversationMessage(
     content: string;
     modelId: AgentModelId;
     workbenchAction?: WorkbenchAction;
+    requestedCaseCount?: number;
     contextOptions?: ContextOptions;
     coverageReportId?: string;
     scope: "current" | "module";
@@ -1493,6 +1504,7 @@ export function sendConversationMessage(
   const body = JSON.stringify({
       content: input.content,
       workbench_action: input.workbenchAction,
+      requested_case_count: generationMode(input.workbenchAction) ? input.requestedCaseCount : undefined,
       context_pack_version: input.contextOptions?.contextPackVersion,
       context_mode: input.contextOptions?.contextMode,
       context_restart: input.contextOptions?.contextRestart,

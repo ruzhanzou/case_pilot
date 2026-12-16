@@ -17,6 +17,21 @@ from casepilot_api.codex_draft_revision import DraftRevision, Edit
 from casepilot_api.schemas import ConversationMessageCreate
 
 
+@pytest.mark.parametrize(("instruction", "allowed"), [
+    ("将第一步与第二步合为一步，保留原预期", True),
+    ("把前两步合成 1 步", True),
+    ("不要将前两步合为一步", False),
+    ("无需合为一步", False),
+    ("改写标题", False),
+])
+def test_explicit_action_merge_preserves_all_checks(instruction, allowed):
+    before = [{"action": "输入", "expected": ""}, {"action": "确认", "expected": "已保存"}]
+    after = [{"action": "输入并确认", "expected": "已保存"}]
+    assert revision._merge_keeps_checks(instruction, before, after) is allowed
+    after[0]["expected"] = "其他结果"
+    assert not revision._merge_keeps_checks(instruction, before, after)
+
+
 def fixture_draft():
     payload = ConversationMessageCreate(
         content="仅改第二步预期，播放后不弹出提醒",
@@ -267,6 +282,7 @@ async def test_multi_round_selected_drafts_retain_latest_edits_and_citations(
             first = original[row["ref"]]
             assert row["id"] == first["id"] and row["version"] == version + 1
             snapshot = row["snapshot"]
+            assert snapshot.get("test_point") == first["snapshot"].get("test_point")
             assert snapshot["priority"] == "P0" and snapshot["title"] == first["snapshot"]["title"]
             assert snapshot["steps"][0] == first["snapshot"]["steps"][0]
             assert snapshot["steps"][1] == {

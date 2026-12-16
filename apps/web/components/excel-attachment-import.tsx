@@ -8,16 +8,14 @@ import { MAX_EXCEL_IMPORT_BYTES, parseTestCaseExcel, type ExcelCaseImportPreview
 
 export type AttachmentImport = {
   preview: ExcelCaseImportPreview;
-  defaults: Record<string, string>;
   onImported: (collectionName: string) => void;
 };
 
-export function ImportQuestions({ preview, values, onChange, disabled, compact = false }: {
+export function ImportQuestions({ preview, values, onChange, disabled }: {
   preview: ExcelCaseImportPreview | null;
   values: Record<string, string>;
   onChange: (values: Record<string, string>) => void;
   disabled: boolean;
-  compact?: boolean;
 }) {
   const { locale, pick } = useI18n();
   return extensions.caseImportFields.map(({ key, headers, question, hint }) => {
@@ -29,22 +27,22 @@ export function ImportQuestions({ preview, values, onChange, disabled, compact =
         value={values[key] ?? ""}
         onChange={event => onChange({ ...values, [key]: event.target.value })}
         onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
-      {!compact && <small>{hint[locale]}</small>}
+      <small>{hint[locale]}</small>
     </label>;
   });
 }
 
 // Read the authenticated attachment by ID, including after a refresh. Unrelated
 // spreadsheets remain normal chat references and never trigger an import.
-export function ExcelAttachmentImport({ id, name, disabled, onReview }: {
+export function ExcelAttachmentImport({ id, name, disabled, onReview, showReferenceHint }: {
   id: string;
   name: string;
   disabled: boolean;
   onReview: (request: AttachmentImport) => void;
+  showReferenceHint: boolean;
 }) {
   const { pick } = useI18n();
   const [preview, setPreview] = useState<ExcelCaseImportPreview>();
-  const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [imported, setImported] = useState("");
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -68,9 +66,9 @@ export function ExcelAttachmentImport({ id, name, disabled, onReview }: {
   return <div className="excel-suggestion">
     <strong>{name}</strong>
     {imported ? <span role="status">{pick(`Imported ${count} cases into ${imported}`, `已导入 ${count} 条用例到「${imported}」`)}</span> : <>
-      <span>{pick(`${count} cases detected`, `已识别 ${count} 条用例`)}</span>
-      <ImportQuestions preview={preview} values={defaults} onChange={setDefaults} disabled={disabled} compact />
-      <button type="button" disabled={disabled} onClick={() => onReview({ preview, defaults, onImported: setImported })}>
+      <span>{pick(`${count} cases on the first sheet`, `首张表识别到 ${count} 条用例`)}</span>
+      {showReferenceHint && <span>{pick("To use as examples, send with your requirement. Import is optional.", "仅作参考时，随需求发送即可，无需导入。")}</span>}
+      <button type="button" disabled={disabled} onClick={() => onReview({ preview, onImported: setImported })}>
         {preview.errors.length ? pick("Check errors", "查看导入错误") : pick("Review import", "预览导入")}
       </button>
     </>}

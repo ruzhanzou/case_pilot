@@ -41,7 +41,7 @@ test("asset export preserves all 1001 cases and writes formula-like titles as te
 });
 
 test("exported case columns remain compatible with the existing Excel importer", async () => {
-  const workbook = await createCaseWorkbook([testCase]);
+  const workbook = await createCaseWorkbook([testCase, { ...testCase, case_key: "TC-002", steps: testCase.steps.slice(0, 1) }]);
   const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
   const preview = await parseTestCaseExcel(new File([bytes], "用例.xlsx"));
   assert.deepEqual(preview.errors, []);
@@ -50,6 +50,7 @@ test("exported case columns remain compatible with the existing Excel importer",
     assert.deepEqual(imported[key], testCase[key]);
   }
   assert.deepEqual(imported.steps, testCase.steps.map(({ action, expected }) => ({ action, expected })));
+  assert.deepEqual(preview.cases[1].steps, [{ action: "输入账号", expected: "显示账号" }]);
 });
 
 test("re-exports original spreadsheet cells without overwriting subsequent edits", async () => {

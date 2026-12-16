@@ -169,6 +169,24 @@ test("does not offer chat import for ordinary reference spreadsheets", async () 
   assert.equal(result.hasCaseHeaders, false);
 });
 
+test("recognizes Chinese reference case headers and keeps each expected result with its action", async () => {
+  const result = await parseTestCaseExcel(excelFile([
+    ["用例标题", "前置条件", "操作步骤", "预期结果", "优先级"],
+    ["恢复草稿", "已有草稿", "1. 打开草稿\n2. 恢复", "1. 显示草稿\n2. 正文恢复", "P0"],
+  ]));
+  assert.equal(result.hasCaseHeaders, true);
+  assert.deepEqual(result.errors, []);
+  const [item] = result.cases;
+  assert.equal(item.title, "恢复草稿");
+  assert.equal(item.priority, "P0");
+  assert.deepEqual(item.preconditions, ["已有草稿"]);
+  assert.deepEqual(item.steps, [
+    { action: "打开草稿", expected: "显示草稿" },
+    { action: "恢复", expected: "正文恢复" },
+  ]);
+  assert.equal(item.import_fields?.validation, "1. 显示草稿\n2. 正文恢复");
+});
+
 test("imports optional module columns with English and Chinese headers", async () => {
   for (const header of ["Module", "Feature Module", "模块", "功能模块"]) {
     const result = await parseTestCaseExcel(

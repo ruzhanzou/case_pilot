@@ -34,6 +34,9 @@ for (const mode of ["new", "workspace"] as const) {
     const thread = (await upload).url().replace(/\/attachments$/, "");
     const review = composer.getByRole("button", { name: "预览导入" });
     await expect(review).toBeEnabled({ timeout: 60_000 });
+    await expect(composer).toContainText("首张表识别到 1 条用例");
+    if (mode === "new") await expect(composer).toContainText("随需求发送即可，无需导入");
+    await expect(composer.locator(".case-import__question")).toHaveCount(0);
     await review.click();
     const dialog = page.getByRole("dialog", { name: "从 Excel 导入用例" });
     await expect(dialog.locator("table")).toContainText("run_login(0)");

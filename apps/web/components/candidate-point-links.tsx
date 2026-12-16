@@ -3,6 +3,20 @@
 import type { ConversationDto, WorkspaceCandidateDto } from '@/lib/casepilot-api';
 import { candidateBrief } from '@/lib/candidate-planning';
 import { planningActionLabels, pointAction } from '@/lib/planning-consumption';
+import { useI18n } from '@/lib/i18n';
+
+export function DraftPoint({ candidate, point, compact = false }: {
+  candidate: WorkspaceCandidateDto; point: string; compact?: boolean;
+}) {
+  const { pick } = useI18n();
+  const value = point || (compact ? candidate.snapshot.steps.at(-1)?.expected : '');
+  if (!value) return null;
+  const label = !point ? pick('Last step expected', '末步预期') :
+    candidate.version > 1 ? pick('Original test point', '生成时测试点') : pick('Test point', '测试点');
+  return <span className="draft-point" title={compact ? value : undefined}>
+    <span>{label}</span> {value}
+  </span>;
+}
 
 export function CandidatePointLinks({ candidate, conversation, onOpen }: {
   candidate: WorkspaceCandidateDto;

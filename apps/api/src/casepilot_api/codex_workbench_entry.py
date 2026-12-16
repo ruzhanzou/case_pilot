@@ -7,6 +7,7 @@ from dataclasses import replace
 from casepilot_agent.codex_voice_generation import VoiceGenerationError
 from fastapi import HTTPException
 
+from casepilot_api.codex_batch_generation import BATCH_GUIDE, direct_batch
 from casepilot_api.codex_case_assets import case_asset_tools
 from casepilot_api.codex_context_envelope import MAX_HISTORY_MESSAGES, compact_history
 from casepilot_api.codex_draft_revision import DraftRevision
@@ -32,13 +33,23 @@ results. Drafts and proposals require separate human approval. Never claim execu
 """
 _READ = """Prefer search_case_assets for discovery, get_case_asset for details. Asset IDs are
 ref without asset: and version is revision_id. Use scope=selection for selected cases.
+Display the observed case_key as the case number. Never use internal UUIDs as numbers.
 """
-_EVIDENCE = """Read only relevant evidence on demand. Inspect required screenshots first,
-cite I- IDs for visible facts only. Flag gaps and conflicts. Do not infer product rules.
+_EVIDENCE = """Read relevant attachments before drafting. Inspect required screenshots first.
+Cite I- IDs for visible facts and document excerpts for behavior. Never substitute sample
+names or counts for unreadable UI. If a required detail cannot be read, ask for that
+specific detail instead of staging guesses. Flag conflicts. Do not infer product rules.
 """
 _GENERATE = """For a requested new batch use the draft tool. Read selected examples before
 reference=true. Use existing coverage for follow-ups. Supply gap_ids only for missing or
 partial points. Zero gaps means no supplement. Never replace a draft by adding a batch.
+Respect the requested number of NEW cases. For a target total, query current cases in
+scope and add only the difference. Do not count examples, steps or business values.
+Never pad with duplicates or unsupported expectations. If evidence cannot support the
+count, explain the gap. Each draft must be independently runnable with 1–4 steps.
+Use priority P0, P1 or P2. Combine setup actions when necessary. Make initial data
+explicit for exact totals. Give every step an observable expected result. Put evidence
+IDs only in structured citation fields. Use readable titles and filenames in review notes.
 """
 _REVISE = """To edit private drafts query_candidates (scope=selection if selected), then
 revise_case_drafts in place using the latest observed numeric versions. For local edits
@@ -52,8 +63,9 @@ analyze_coverage after querying assets. Clarify unsupported expectations.
 _INSTRUCTIONS = _BASE + _READ + _EVIDENCE + _COVERAGE + _GENERATE + _REVISE + """
 For multi-step requests outline_work once before starting. Only declare public steps,
 never internal reasoning. Use load_workbench_skill for relevant design guidance.
-For Excel examples read_attachment_evidence, then reference=true and cite an Excel
-evidence_id in each draft. For existing assets query and select exact case versions
+For Excel examples read_attachment_evidence, then reference=true and put the returned
+Excel evidence_id in each case's excel_reference_id. Only cite support for the actual
+expectation in step evidence_ids. For existing assets query and select exact case versions
 before drafting with reference=true. Preserve the source cases.
 Select exact observed refs before revision if needed. For the last adopted cases read
 last_adoption via get_workspace_context. Use exact formal revisions for prepare_playlist.
@@ -67,8 +79,10 @@ _SHORTCUTS = {
     "generate": _EVIDENCE + _GENERATE,
     "reference_excel": _EVIDENCE + _GENERATE + """
 Use read_attachment_evidence to read the attached Excel examples. Use their format and
-coverage as references, cite a returned Excel evidence_id in each draft, and do not
-treat an example as a requirement. No case selection is required. Do not copy cases.
+coverage as references. Set excel_reference_id on each case to a returned Excel
+evidence_id. For each step cite REQ-1 for current user rules or the actual supporting
+specification in evidence_ids. Never cite a style example as proof of an expected result.
+No case selection is required. Do not copy cases.
 """,
     "search": _READ,
     "coverage": _READ + _EVIDENCE + _COVERAGE,
@@ -233,6 +247,10 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             allowed.add("revise_case_drafts")
         tools = [t for t in tools if t.name in allowed]
 
+    batch = direct_batch(bridge, payload, drafts, history, continuation)
+    if batch:
+        tools = [tool for tool in tools if tool.name == "stage_case_drafts"]
+
     def observe_tool(item):
         bridge.observe_tool_result(item)
         drafts.coverage.observe(item)
@@ -249,7 +267,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             model=settings.codex_app_server_model,
             timeout=settings.codex_app_server_timeout_seconds,
             messages=messages,
-            instructions=(
+            instructions=BATCH_GUIDE if batch else (
                 (_BASE + _SHORTCUTS[action] if action else _INSTRUCTIONS + FORMAL_CASE_GUIDANCE)
                 + "\n"
                 + (drafts.design_instructions()
@@ -261,6 +279,8 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             tools=tools,
             tool_limit=settings.workbench_agent_max_tool_calls,
             **({"context_builder": builder} if builder else {}),
+            **({"direct_batch": batch,
+                "batch_effort": settings.codex_batch_reasoning_effort} if batch else {}),
             on_event=record,
             on_tool_result=observe_tool,
             is_cancelled=cancelled,

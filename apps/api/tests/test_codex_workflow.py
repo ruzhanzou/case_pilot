@@ -11,6 +11,8 @@ from test_codex_workbench_acceptance import ScriptedCodex
 from casepilot_api import codex_workbench_entry as entry
 from casepilot_api import codex_workbench_runtime as runtime
 from casepilot_api.codex_context_envelope import compact_schema, model_projection
+from casepilot_api.codex_workbench_drafts import CodexCaseDrafts
+from casepilot_api.codex_workflow import batch_duplicate_error
 
 
 def draft(title):
@@ -23,6 +25,92 @@ def draft(title):
         preconditions=[],
         steps=[dict(action=title, expected="无提醒", evidence_ids=["REQ-1"])],
     )
+
+
+@pytest.mark.parametrize("requested", [None, 2])
+def test_generate_rejects_renamed_duplicates_before_staging_and_allows_retry(requested):
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(
+            content="录音回放和播放音乐均不提醒", workbench_action="generate",
+            requested_case_count=requested,
+        ),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        durable_run=SimpleNamespace(root_message_id=uuid4()),
+        authorize=lambda: None, current_payload=lambda: None, reference_binding={},
+    )
+    drafts = CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    first = draft("录音回放")
+    renamed = {**first, "title": "TC-02 回放时不提醒", "test_point": "另一个测试点"}
+    result = drafts.stage({"cases": [first, renamed], "review_notes": []})
+    assert result["error_code"] == "existing_coverage_duplicate"
+    assert result["matches"] == [renamed["title"]]
+    assert result["duplicate_pairs"] == [[1, 2]]
+    assert "第1条与第2条" in result["message"]
+    assert drafts.result is None and not drafts.snapshots
+    assert drafts.persist() is None
+    retried = drafts.stage({"cases": [first, draft("播放音乐")], "review_notes": []})
+    assert retried["status"] == "staged" and retried["candidate_count"] == 2
+
+
+def test_batch_ignores_numbering_and_layout_but_identifies_the_original_positions():
+    first = {
+        **draft("回放"), "preconditions": ["1、已登录", "2、提醒已开启"],
+        "steps": [{"action": "用例 01：播放录音", "expected": "预期结果1：无提醒"}],
+    }
+    numbered = {
+        **draft("换编号"), "preconditions": ["(1) 提醒已开启", "(2) 已登录"],
+        "steps": [
+            {"action": "用例 02：播放录音", "expected": ""},
+            {"action": "", "expected": "预期结果2：无提醒"},
+        ],
+    }
+    copy = {**draft("播放录音"), "preconditions": ["已登录", "提醒已开启"]}
+    result = batch_duplicate_error([draft("拨打电话"), first, numbered, copy])
+    assert result["duplicate_pairs"] == [[2, 3], [2, 4]]
+    assert result["matches"] == ["换编号", "播放录音"]
+
+
+def test_batch_limits_reports_and_retains_indices_when_only_step_numbers_change():
+    rows = [draft(f"第{n}步：播放录音") for n in range(1, 21)]
+    result = batch_duplicate_error(rows)
+    assert result["duplicate_pairs"] == [[1, n] for n in range(2, 7)]
+    assert len(result["matches"]) == 5
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("将数量改为0", "将数量改为1"),
+    ("0.5秒后重试", "1.5秒后重试"),
+    ("10:30播放录音", "11:30播放录音"),
+    ("从首页打开", "从搜索页打开"),
+    ("订单编号001", "订单编号002"),
+    ("1.xlsx 导入完成", "2.xlsx 导入完成"),
+    ("输入“a b”", "输入“ab”"),
+    ("输入“ABC”", "输入“abc”"),
+    ("输入“１”", "输入“1”"),
+])
+def test_batch_preserves_distinct_inputs_in_each_field(left, right):
+    first = draft(left)
+    assert not batch_duplicate_error([first, draft(right)])
+    assert not batch_duplicate_error([
+        {**first, "preconditions": [left]}, {**first, "preconditions": [right]},
+    ])
+    assert not batch_duplicate_error([
+        {**first, "steps": [{"action": "查看", "expected": value}]} for value in (left, right)
+    ])
+
+
+def test_batch_preserves_action_order_and_when_a_result_is_observed():
+    steps = [
+        {"action": "编辑数量", "expected": "数量为3"},
+        {"action": "刷新页面", "expected": ""},
+    ]
+    after_refresh = [
+        {"action": "编辑数量", "expected": ""},
+        {"action": "刷新页面", "expected": "数量为3"},
+    ]
+    assert not batch_duplicate_error([
+        {"steps": steps}, {"steps": steps[::-1]}, {"steps": after_refresh},
+    ])
 
 
 @pytest.mark.asyncio
@@ -54,6 +142,8 @@ async def test_workflow(sandbox, monkeypatch):  # noqa: F811
 
             if scenario in ("search", "coverage", "reference"):
                 row = call("query_assets", search="正常")["cases"][0]
+                assert row["case_key"] == seed["case_key"] == "EX-1"
+                assert row["ref"] == f"asset:{seed['id']}"
                 assert "source_refs" not in row["snapshot"]
                 if scenario == "coverage":
                     assert "stage_case_drafts" not in self.names
@@ -93,10 +183,16 @@ async def test_workflow(sandbox, monkeypatch):  # noqa: F811
                         )["error_code"]
                         == "missing_or_invalid_gap_ids"
                     )
+                proposal = draft("录音回放")
+                if repeat:
+                    proposal["title"] = "只换了标题的录音回放"
                 stage = call(
-                    "stage_case_drafts", cases=[draft("录音回放")], gap_ids=["G2"], review_notes=[]
+                    "stage_case_drafts", cases=[proposal], gap_ids=["G2"], review_notes=[]
                 )
-                assert stage.get("status") == "staged", stage
+                if repeat:
+                    assert stage["error_code"] == "existing_coverage_duplicate"
+                else:
+                    assert stage.get("status") == "staged", stage
             elif scenario == "playlist":
                 result = call("prepare_playlist", name="回归", cases=pins)
                 assert result.get("status") == "staged", result
@@ -181,11 +277,16 @@ async def test_workflow(sandbox, monkeypatch):  # noqa: F811
     assert not rejected["candidates"]
     assert "重新分析" in rejected["messages"][-1]["content"]
     stale = False
+    repeat = False
     view = await send("fill_gaps", report["id"])
     row = view["candidates"][0]
     assert row["snapshot"]["coverage_gap"] == "G2"
     assert row["snapshot"]["coverage_point"] == "录音"
     assert report["message_id"] in row["snapshot"]["source_refs"][0]["locator"]
+    repeat = True
+    duplicate = await send("fill_gaps", report["id"])
+    assert duplicate["candidates"] == [row]
+    assert "重复" in duplicate["messages"][-1]["content"]
     await select("candidate:" + row["ref"], "1")
     for i, action in enumerate(["rewrite", "rewrite", "regenerate"], 2):
         view = await send(action)

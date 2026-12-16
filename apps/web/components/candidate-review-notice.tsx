@@ -12,9 +12,11 @@ export function CandidateReviewNotice({ conversation, candidates }: {
   const { pick } = useI18n();
   const groups = candidateReviewGroups(conversation, candidates);
   if (!groups.length) return null;
+  const noteCount = groups.reduce((count, group) => count + group.notes.length, 0);
   return <aside role="note" className="task-generation-notes" data-testid="candidate-review-notice">
     <details open={groups.some(group => group.notes.some(note => note.severity === "error"))}>
-    <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {candidates.length} {pick("candidates", "条候选")}</summary>
+    <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {candidates.length} {pick("candidates", "条候选")}
+      {noteCount > 0 && pick(` · Review notes (${noteCount})`, ` · ${noteCount} 条待核对说明`)}</summary>
     <p>{pick("Accepting saves cases; it does not certify business expectations or coverage. Review the content and sources before accepting.", "采纳仅保存用例，不代表业务预期或覆盖已认证。请先审阅内容与原始依据。")}</p>
     {groups.map(group => <div key={group.key}>
       <p>{group.count} {pick("candidate(s)", "条候选")} · {group.status === "pending_manual"

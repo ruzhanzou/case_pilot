@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
 from copy import deepcopy
 from typing import Literal
@@ -20,6 +21,19 @@ from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.models import GenerationJob, WorkspaceCandidate
 from casepilot_api.schemas import TestCaseCreate
 from casepilot_api.workbench_selection import refresh_selection_after_candidate_edit
+
+
+def _merge_keeps_checks(instruction, before, after):
+    # “合为一步” authorizes combining actions, not dropping or replacing a check.
+    normalized = re.sub(r"合[为成]\s*[一1]\s*步", "合并为一步", instruction)
+    if (normalized == instruction or not permits_step_removal(normalized)
+            or re.search(r"(?:无需|不用|不需要|不必|别)[^，。；;\n]*合并为一步", normalized)):
+        return False
+
+    def checks(steps):
+        return [s["expected"].strip() for s in steps if s["expected"].strip()]
+
+    return len(after) < len(before) and checks(before) == checks(after)
 
 
 class DraftStep(BaseModel):
@@ -163,6 +177,9 @@ class DraftRevision:
                     for field in ("action", "expected")
                 )
                 and not permits_step_removal(self.bridge.payload.content)
+                and not _merge_keeps_checks(
+                    self.bridge.payload.content, row.snapshot["steps"], snapshot["steps"],
+                )
             ):
                 return {"error_code": "preserve_draft_actions_and_checks"}
             if snapshot == row.snapshot:

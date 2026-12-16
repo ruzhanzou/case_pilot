@@ -19,7 +19,7 @@ function caseRow(item: TestCaseDto, extraColumns: readonly ExcelCaseColumn[] = [
         item.steps.every((step, i) => step[key] === originalSteps[i][key])) {
       return original;
     }
-    if (original && item.steps.length === 1) return item.steps[0][key];
+    if (item.steps.length === 1) return item.steps[0][key];
     return item.steps.map((step, i) => `${i + 1}. ${step[key]}`).join("\n");
   };
   return {

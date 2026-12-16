@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     codex_app_server_timeout_seconds: float = Field(
         default=180, gt=0, le=900, validation_alias="CASEPILOT_CODEX_APP_SERVER_TIMEOUT_SECONDS",
     )
+    codex_batch_reasoning_effort: Literal["", "low", "medium", "high"] = Field(
+        default="", validation_alias="CASEPILOT_CODEX_BATCH_REASONING_EFFORT",
+    )
     codex_image_enabled: bool = Field(
         default=False, validation_alias="CASEPILOT_CODEX_IMAGE_ENABLED",
     )

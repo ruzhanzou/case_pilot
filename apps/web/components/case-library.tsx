@@ -530,7 +530,10 @@ export function CaseLibrary({
                 <CaseDrawerControls index={detailIndex} count={filteredCases.length} move={moveCase} close={closeDetail} />
               </div>
               {detailIndex < 0 && (
-                <p role="status" className="case-filter-note">{pick("The open case is outside the current filters.", "当前打开的用例不在筛选结果中。")}</p>
+                <p role="status" className="case-filter-note">{pick(
+                  "This case is outside the results and is read-only. Adjust the filters to edit or delete it.",
+                  "这条用例不在筛选结果中，当前只读。调整筛选条件后可编辑或删除。",
+                )}</p>
               )}
               <header className="case-detail__header">
                 <div>
@@ -550,6 +553,7 @@ export function CaseLibrary({
                     className="management-icon-button"
                     type="button"
                     onClick={() => onEditCase(selectedCase)}
+                    disabled={detailIndex < 0}
                     aria-label={pick("Edit current case", "编辑当前用例")}
                     title={pick("Edit case", "编辑用例")}
                   >
@@ -559,6 +563,7 @@ export function CaseLibrary({
                     className="management-icon-button management-icon-button--danger"
                     type="button"
                     onClick={() => onDeleteCase(selectedCase)}
+                    disabled={detailIndex < 0}
                     aria-label={pick("Delete current case", "删除当前用例")}
                     title={pick("Delete case", "删除用例")}
                   >

@@ -1625,6 +1625,15 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                    f"其中 {gaps} 个可补充。尚未生成新用例。")
         if report["partial_search"]:
             content += "检索范围不完整，请核对未读结果。"
+    elif mismatch := next((
+        row["result"] for row in reversed(result.tool_results)
+        if row["result"].get("error_code") == "requested_case_count_mismatch"
+    ), None):
+        content = (
+            f"本次要求新增 {mismatch['requested_case_count']} 条，"
+            f"模型返回 {mismatch['received_case_count']} 条，未保存本批候选。"
+            "请补充不同场景、调整数量或重试。"
+        )
     elif any(item["result"].get("error_code") == "generation_no_supported_points"
              for item in result.tool_results):
         content = "现有资料没有支持范围内的测试点。请补充具体操作和可观察的预期，本轮未生成候选。"
@@ -1635,6 +1644,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         content = "独立模型审阅发现需要补核的问题，本轮没有保存待审草稿。"
         if blocked.get("review_notes"):
             content += "\n" + "\n".join(f"- {note}" for note in blocked["review_notes"][:4])
+    elif result.status == "failed" and result.error_code == "agent_output_validation_failed":
+        content = "模型返回的内容格式不符合要求，本次未提交修改。请重试，或切换模型后再试。"
     elif result.status == "failed":
         content = ("未能建立完整任务计划，尚未创建任务或提案。可以重试；如目标有变化再补充。"
                    if any(item["result"].get("error_code") == "plan_required"
@@ -1648,6 +1659,30 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             "未生成新用例。请在 Context 中梳理需求或使用已有的 Context Pack，"
             "也可以关闭 Context 直接生成。"
         )
+    elif not codex_action and any(
+        row["result"].get("error_code") == "preserve_draft_actions_and_checks"
+        for row in result.tool_results
+    ):
+        content = "改写会减少操作或检查项，未保存。若要合并或删除，请说明涉及的步骤及要保留的预期。"
+    elif (not codex_action and any(row["result"].get("error_code") in {
+        "generation_output_invalid", "generation_candidate_schema_invalid",
+    } for row in result.tool_results)):
+        content = "生成的用例格式校验未通过，本轮未保存候选。可以重试，或分批生成。"
+    elif (not codex_action and any(row["result"].get("error_code") in {
+        "invalid_excel_reference_id", "cite_excel_reference_per_case",
+        "read_excel_references_first",
+    } for row in result.tool_results)):
+        content = "未能为每条新用例关联已读取的 Excel 示例，本轮未保存候选。请核对参考表后重试。"
+    elif (not codex_action and any(row["result"].get("error_code") ==
+                                   "generation_duplicate_or_empty_title"
+                                   for row in result.tool_results)):
+        content = "本批有标题为空或重名的用例，未保存。请让标题体现不同的场景。"
+    elif (duplicate := next((
+        row["result"] for row in reversed(result.tool_results)
+        if row["tool"] in {"stage_case_drafts", "generate_case_drafts"}
+        and row["result"].get("duplicate_pairs")
+    ), None)):
+        content = duplicate["message"]
     elif (settings.workbench_agent_runtime == "codex_app_server" and not codex_action
           and any(row["result"].get("error_code") == "existing_coverage_duplicate"
                   for row in result.tool_results)):

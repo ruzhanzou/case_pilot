@@ -25,9 +25,11 @@ export function workspaceFlow(workspace: ConversationDto): Flow {
   return flows?.[workspace.collection_id ?? ""] ?? {};
 }
 
-export function CodexWorkflow({ contextControl, readyMode, expanded, onToggle, instructions, workspace, disabled, selected, drafts, included, onAction, onSelect,
+export function CodexWorkflow({ contextControl, readyMode, quickAction, requestedCaseCount, onCaseCount, expanded, onToggle, instructions, workspace, disabled, selected, drafts, included, onAction, onSelect,
   onCommit, onPlaylist, onTask, pending, onList, selectionVersion, hasExcel }: {
   contextControl?: ReactNode; readyMode?: ContextMode; hasExcel: boolean;
+  quickAction?: "rewrite" | "generate";
+  requestedCaseCount?: number; onCaseCount?: (count?: number) => void;
   expanded: boolean; onToggle: () => void;
   instructions: string; workspace: ConversationDto; selectionVersion: number; disabled: boolean; selected: number; drafts: number; included: number;
   onAction: (action: WorkbenchAction, content: string) => void;
@@ -55,12 +57,16 @@ export function CodexWorkflow({ contextControl, readyMode, expanded, onToggle, i
   const current = groups.find(group => group.actions.includes(last?.replace(/^prepare_/, "") ?? "")) ?? groups[0];
   const [tab, setTab] = useState("");
   const group = groups.find(item => item.id === tab) ?? current;
+  const showCountPicker = expanded && group.id === "draft";
   const [confirming, setConfirming] = useState(false);
   const reviewRows = workspace.candidates.filter(row => row.included);
   const [text, setText] = useState("");
   const run = (action: WorkbenchAction, prompt: string) => {
     onAction(action, [prompt, instructions.trim()].filter(Boolean).join("\n"));
   };
+  const rewrite = () => run("rewrite", instructions.trim()
+    ? pick("Update only the specified fields of the selected drafts", "只按以下要求改写所选候选，保留其他字段")
+    : pick("Refine selected drafts in place", "原位改写选中候选，明确操作和可验证的预期"));
   const playlist = flow.playlist;
   const task = flow.execute_task;
   const open = (id: string) => {
@@ -73,11 +79,31 @@ export function CodexWorkflow({ contextControl, readyMode, expanded, onToggle, i
       <button className="flow-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
         <Workflow size={16} />{pick("Case workflow", "用例工作流")}<ChevronDown size={14} />
       </button>
+      {!expanded && quickAction === "rewrite" && <button type="button" className="flow-pack"
+        disabled={disabled} onClick={rewrite}>{pick("Rewrite", "改写所选")} · {drafts}</button>}
+      {!expanded && quickAction === "generate" && <button type="button" className="flow-pack" disabled={disabled}
+        onClick={() => run("generate", pick("Draft cases using the attached requirements", "依据附件和以下需求生成待审用例"))}>
+        {pick("From files", "用附件生成")}
+      </button>}
       {contextControl}
     </div>
+    {expanded && <nav>{groups.map(item => <button key={item.id} type="button" aria-pressed={item === group}
+      onClick={() => open(item.id)}>{item.label}</button>)}</nav>}
+    {onCaseCount && (showCountPicker || requestedCaseCount !== undefined) && <div className="flow-draft-count">
+      {showCountPicker ? <label>
+        {pick("New drafts", "本次新增")}
+        <select disabled={disabled} value={requestedCaseCount ?? ""}
+          onChange={event => onCaseCount(event.target.value ? Number(event.target.value) : undefined)}>
+          <option value="">{pick("Auto", "自动")}</option>
+          {Array.from({ length: 20 }, (_, i) =>
+            <option key={i} value={i + 1}>{pick(String(i + 1), `${i + 1} 条`)}</option>)}
+        </select>
+      </label> : <span>{pick(`Next workflow run · ${requestedCaseCount} new drafts`, `下次工作流生成 · 新增 ${requestedCaseCount} 条候选`)}</span>}
+      {showCountPicker && <small>{pick("One batch only. Review before saving.", "仅本次生成候选，入库另选")}</small>}
+      {requestedCaseCount !== undefined && <button type="button" disabled={disabled} onClick={() => onCaseCount()}
+        aria-label={pick("Clear new draft count", "清空本次新增数量")}>{pick("Clear", "清空")}</button>}
+    </div>}
     {expanded && <>
-      <nav>{groups.map(item => <button key={item.id} type="button" aria-pressed={item === group}
-        onClick={() => open(item.id)}>{item.label}</button>)}</nav>
       <div className="flow-controls">
         {group.id === "draft" && <button disabled={disabled || (!instructions.trim() && readyMode !== "requirement")}
           onClick={() => run("generate", pick("Draft cases for this requirement", "根据以下需求生成待审用例"))}>{readyMode === "requirement" && !instructions.trim() ? pick("Generate from Context", "按 Context 生成") : pick("From requirements", "需求生成")}</button>}
@@ -97,7 +123,7 @@ export function CodexWorkflow({ contextControl, readyMode, expanded, onToggle, i
           onClick={() => run("reference", pick("Generate new drafts from selected examples", "参考选中用例生成新的候选，保留原用例"))}>
           {pick("Use as reference", "参考生成")} · {selected}</button>}
         {group.id === "review" && !confirming && workspace.candidates.length > 0 && <>
-          <button className="primary-action" disabled={disabled || !drafts} onClick={() => run("rewrite", pick("Refine selected drafts in place", "原位改写选中候选，明确操作和可验证的预期"))}>{pick("Rewrite", "改写所选")} · {drafts}</button>
+          <button className="primary-action" disabled={disabled || !drafts} onClick={rewrite}>{pick("Rewrite", "改写所选")} · {drafts}</button>
           <button disabled={disabled || !drafts} onClick={() => run("regenerate", pick("Regenerate selected drafts in place", "按原需求重新生成选中候选的步骤，原位替换草稿"))}>{pick("Regenerate", "重新生成")}</button>
           <button onClick={() => { setConfirming(true); onList(); }}>{pick("Review", "核对入库")}</button>
         </>}
@@ -121,7 +147,7 @@ export function CodexWorkflow({ contextControl, readyMode, expanded, onToggle, i
         {report.points.map(point => <div key={point.id}><b data-status={point.status}>{names[point.status]}</b>
           <span>{point.point} · {point.reason}<small>{report.sources.filter(row => point.refs.includes(row.ref)).map(row => row.title).join(" / ")}</small></span></div>)}</details>}
       {group.id === "review" && !workspace.candidates.length && <small>{pick("Generate drafts first.", "生成候选后即可审阅。")}</small>}
-      {group.id === "review" && !confirming && workspace.candidates.length > 0 && !drafts && <small>{pick("Select drafts in the list below.", "在列表勾选改写目标，可连续修改同一份候选。")}</small>}
+      {group.id === "review" && !confirming && workspace.candidates.length > 0 && !drafts && <small>{pick("Select drafts in the list below.", "在列表勾选「改写或参考」，可连续修改同一份候选。")}</small>}
       {group.id === "review" && !confirming && flow.last_edits?.map((item, index) => <small key={index}>{item.title} · v{item.version} · {item.changed_fields.map(k => pick(k, fields[k] ?? k)).join(" / ")}</small>)}
       {group.id === "review" && confirming && (reviewRows.length ? <details open>
         <summary>{pick("Review selected versions before saving", "核对将要入库的版本与预期")}</summary>

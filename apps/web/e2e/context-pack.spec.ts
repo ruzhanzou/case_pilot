@@ -5,7 +5,7 @@ import * as XLSX from "xlsx";
 test.skip(process.env.CASEPILOT_CHAT_PLAN_FIXTURE !== "1", "Requires the scripted context review fixture");
 test.use({ video: "off", viewport: { width: 1480, height: 1000 } });
 
-test("Excel → question → versioned Context Pack → review-only candidates", async ({ page }, info) => {
+async function setupContext(page: import("@playwright/test").Page) {
   const api = process.env.CASEPILOT_E2E_API_URL + "/api/v1";
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   const post = async (path: string, data: object) => {
@@ -22,6 +22,39 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await page.goto("/workbench" + url);
   const composer = page.locator(".principle-composer");
   const textarea = composer.locator("textarea");
+  return { api, collection, conversation, url, composer, textarea };
+}
+
+test("a new attachment during clarification rebuilds with the original goal", async ({ page }) => {
+  const { composer, textarea } = await setupContext(page);
+  const chat = page.locator(".principle-chat");
+  const context = page.getByLabel("Context Pack", { exact: true });
+  await chat.getByRole("switch", { name: "Context Build" }).click();
+  await expect(context.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+  const goal = "为主题提醒生成现场发言和音箱回放两条用例。";
+  await textarea.fill(goal);
+  await textarea.press("Enter");
+  await expect(context).toContainText("v1 · 等待补充");
+  await composer.locator('input[type="file"]').setInputFiles({
+    name: "回放补充.md", mimeType: "text/markdown", buffer: Buffer.from("只测试外置音箱，提醒已开启。"),
+  });
+  await expect(composer.locator('[data-status="ready"]')).toHaveCount(1, { timeout: 45_000 });
+  await expect(context).toContainText("需重新构建");
+  const extra = "补充下设备范围，详见附件。";
+  await textarea.fill(extra);
+  const submitted = page.waitForResponse(r => r.url().endsWith("/messages") && r.request().method() === "POST");
+  await textarea.press("Enter");
+  const response = await submitted;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  expect(response.request().postDataJSON()).toMatchObject({
+    content: [goal, extra].join("\n"), context_pack_version: 1, context_restart: true, workbench_action: "build_context",
+  });
+  await expect(context).toContainText("v2 · 等待补充");
+  await expect(context).toContainText("回放补充.md");
+});
+
+test("Excel → question → versioned Context Pack → review-only candidates", async ({ page }, info) => {
+  const { api, collection, conversation, url, composer, textarea } = await setupContext(page);
   await expect(composer.getByText(/集合资料与当前上下文|引用文件/)).toHaveCount(0);
   const context = page.getByLabel("Context Pack", { exact: true });
   await page.getByRole("button", { name: "Context", exact: true }).click();
@@ -39,26 +72,61 @@ test("Excel → question → versioned Context Pack → review-only candidates",
     name: "参考用例.xlsx", buffer: sample, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   await expect(context.getByText("已引用 1 份表格")).toBeVisible({ timeout: 45_000 });
+  await expect(composer.getByRole("button", { name: "参考 Excel 生成" })).toBeEnabled();
+  await expect(composer.getByRole("button", { name: "预览导入" })).toBeEnabled();
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const conflicts: number[] = [];
+  page.on("response", response => {
+    if (response.url().endsWith("/workspaces/" + conversation.id) && response.status() === 409) {
+      conflicts.push(response.status());
+    }
+  });
   await textarea.fill("参考表格的用例格式，准备会议主题提醒用例。已开启提醒并配置「火车换乘」，现场说出该主题只提醒一次。也要测试音箱回放。");
-  await context.getByRole("button", { name: "构建上下文", exact: true }).click();
+  const building = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
+  await composer.getByRole("button", { name: "用 Excel 构建上下文" }).click();
+  expect((await building).postDataJSON()).toMatchObject({ workbench_action: "build_context", context_mode: "excel" });
   await expect(context).toContainText("等待补充");
   await expect(page.locator(".principle-chat")).toContainText("context-builder");
   await page.screenshot({ path: info.outputPath("question.png") });
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(textarea).toHaveValue("");
+  const flow = page.getByRole("region", { name: "用例工作流" });
+  const toggleFlow = flow.getByRole("button", { name: "用例工作流" });
+  await toggleFlow.click();
+  await flow.getByRole("button", { name: "生成与找用例" }).click();
+  const count = flow.getByRole("combobox", { name: "本次新增" });
+  await expect(count).toHaveValue("");
+  await count.selectOption("20");
+  const clearCount = flow.getByRole("button", { name: "清空本次新增数量" });
+  await clearCount.click();
+  await expect(count).toHaveValue("");
+  await count.selectOption("2");
+  await toggleFlow.click();
+  await expect(flow).toContainText("新增 2 条候选");
   await textarea.fill("只有外置音箱回放同一句话时不触发提醒。生成两条独立用例。");
+  const answer = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await textarea.press("Enter");
+  const answerBody = (await answer).postDataJSON();
+  expect(answerBody.workbench_action).toBe("build_context");
+  expect(answerBody).not.toHaveProperty("requested_case_count");
   await expect(context).toContainText("v2 · 待核对");
+  await expect(context).toContainText("才会生成测试点和候选用例");
   await expect(context).toContainText("外置音箱回放");
   const state = async () => (await page.request.get(api + url)).json();
   const preview = await state();
   expect(preview.candidates).toHaveLength(0);
   expect(preview.context.context_pack.review.test_points).toBeUndefined();
   await page.screenshot({ path: info.outputPath("pack.png") });
+  await expect(clearCount).toBeVisible();
+  const generating = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await context.getByRole("button", { name: "按 Context 生成", exact: true }).click();
+  expect((await generating).postDataJSON()).toMatchObject({
+    workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
+  });
   await expect(page.locator(".draft-choice")).toHaveCount(2);
+  await expect(clearCount).toHaveCount(0);
   await expect(page.locator(".principle-case-area")).toContainText("外置音箱单独回放不触发主题提醒");
   const saved = await state();
   expect(saved.candidates).toHaveLength(2);
@@ -82,6 +150,55 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await context.getByRole("button", { name: "直接生成候选" }).click();
   const body = (await submitted).postDataJSON();
   expect(body.workbench_action).toBe("generate");
+  expect(body).not.toHaveProperty("requested_case_count");
   expect(body.context_pack_version).toBeUndefined();
   await expect(page.locator(".principle-case-area")).toContainText("录音回放");
+  expect(conflicts).toEqual([]);
+});
+
+test("file shortcut waits for autosave, then revises only the checked draft", async ({ page }) => {
+  const { conversation: thread } = await setupContext(page);
+  const chat = page.locator(".principle-chat");
+  const input = chat.locator("textarea");
+  await chat.locator('input[type="file"]').setInputFiles({
+    name: "rules.txt", mimeType: "text/plain", buffer: Buffer.from("重放录音时不出现提醒。"),
+  });
+  const generate = chat.getByRole("button", { name: "用附件生成" });
+  await expect(generate).toBeEnabled({ timeout: 45_000 });
+  await expect(chat).toContainText("回车仅发送附件");
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const requirement = "生成一条回放用例";
+  const isSave = (r: import("@playwright/test").Request) =>
+    r.method() === "PATCH" && r.url().endsWith("/workspaces/" + thread.id) && r.postDataJSON().draft_text === requirement;
+  await page.route("**/workspaces/" + thread.id, async route => {
+    if (isSave(route.request())) await held;
+    await route.continue();
+  });
+  const autosave = page.waitForRequest(isSave);
+  const actions: string[] = [];
+  const conflicts: number[] = [];
+  page.on("request", r => {
+    if (r.method() === "POST" && r.url().endsWith("/messages")) actions.push(r.postDataJSON().workbench_action);
+  });
+  page.on("response", r => { if (r.status() === 409) conflicts.push(r.status()); });
+  try {
+    await input.fill(requirement);
+    await autosave;
+    await generate.click();
+    await expect(input).toBeDisabled();
+    expect(actions).toEqual([]);
+  } finally { release(); }
+  const row = page.locator(".principle-case-row");
+  await expect(row).toHaveCount(1);
+  await expect(input).toHaveValue("");
+  await row.getByRole("checkbox", { name: "改写或参考 · 录音回放" }).check();
+  await input.fill("标题中注明版本");
+  await chat.getByRole("button", { name: "改写所选 · 1" }).click();
+  await expect(row).toContainText("第2版回放");
+  await page.reload();
+  await expect(input).toHaveValue("");
+  await expect(row).toContainText("第2版回放");
+  expect(actions).toEqual(["generate", "rewrite"]);
+  expect(conflicts).toEqual([]);
 });

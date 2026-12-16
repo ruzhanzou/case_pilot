@@ -37,7 +37,7 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   await click(/^补充生成/);
   const choice = page.locator(".draft-choice");
   await expect(choice).toHaveCount(1);
-  await choice.getByLabel(/改写目标/).check();
+  await choice.getByLabel(/改写或参考/).check();
   for (const [index, change] of ["标题注明回放", "标题改为短句", "步骤改为连续播放两次，不触发提醒"].entries()) {
     await prompt.fill(change);
     await click(index === 2 ? /^重新生成/ : /^改写所选/);

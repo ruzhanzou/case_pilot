@@ -70,8 +70,96 @@ def test_legacy_pack_keeps_saved_points_out_of_design_inputs(monkeypatch):
     assert legacy["review"]["test_points"] == ["旧版设计建议"]
 
 
+def test_final_format_retry_cannot_run_tools_or_invent_receipts():
+    calls = []
+
+    class Server(ScriptedCodex):
+        def start_thread(self, **kwargs):
+            return "same-thread"
+
+        def run_turn(self, thread_id, text, *, on_tool, **kwargs):
+            assert thread_id == "same-thread"
+            call = dict(tool="read", arguments={}, callId="original")
+            if not calls:
+                self.receipt = on_tool(call)["_receipt"]["id"]
+                return SimpleNamespace(text="非结构化的结果")
+            assert 0 < self.timeout <= 10
+            assert on_tool({**call, "callId": "replay"}) == {"error_code": "tool_not_allowed"}
+            return SimpleNamespace(text=json.dumps(dict(
+                kind="answer", message="已查询", effect="read",
+                receipt_ids=[self.receipt, "invented", self.receipt],
+            )))
+
+    result = runtime.run_codex_workbench(
+        command="test", model="", timeout=10, messages=[], instructions="", tool_limit=1,
+        tools=[runtime.CodexTool("read", "", {}, lambda _: calls.append(1) or {})],
+        make_server=Server,
+    )
+    assert result.status == "completed"
+    assert calls == [1]
+    assert result.final.receipt_ids == [f"{result.receipt_namespace}:1"]
+
+
 @pytest.mark.asyncio
-async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa: F811
+async def test_invalid_model_response_identifies_format_error(sandbox, monkeypatch):  # noqa: F811
+    c, post, _, _, wid = sandbox
+    attach_server(monkeypatch, lambda text, call: {})
+    path = f"/conversations/{wid}"
+    turn = await post(path + "/messages", {
+        "content": "生成会议提醒用例", "workbench_action": "generate",
+    })
+    message = turn["assistant_message"]
+    assert message["metadata"]["workbench_agent"]["error_code"] == "agent_output_validation_failed"
+    assert "内容格式不符合要求" in message["content"]
+    assert "未提交修改" in message["content"]
+    assert not (await c.get(path)).json()["candidates"]
+
+
+@pytest.mark.asyncio
+async def test_context_distinguishes_dense_screenshot_from_unread_files(
+    sandbox, monkeypatch, tmp_path,  # noqa: F811
+):
+    from PIL import Image
+
+    from casepilot_api import codex_image_evidence as vision
+
+    c, post, _, _, wid = sandbox
+    monkeypatch.setattr(get_settings(), "knowledge_storage_path", str(tmp_path))
+    monkeypatch.setattr(tasks.settings, "knowledge_storage_path", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "codex_image_enabled", True)
+    path = f"/conversations/{wid}"
+    files = []
+    for index in range(3):
+        buf = BytesIO()
+        Image.new("RGB", (32, 32), (index, 0, 0)).save(buf, "PNG")
+        files.append(("files", (f"screen-{index}.png", buf.getvalue(), "image/png")))
+    upload = await c.post(path + "/attachments", files=files)
+    assert upload.status_code == 202, upload.text
+    assert tasks.index_knowledge_source.run(upload.json()["source"]["id"])["status"] == "ready"
+
+    observations = iter(["Navigation " * 45 + "任务 A", ""])
+    monkeypatch.setattr(vision, "_observe", lambda *_: vision._Observation(
+        visible=next(observations), uncertainty="",
+    ))
+
+    def respond(text, call):
+        data = json.loads(text.split("Input data:\n")[-1])
+        assert data["screenshots"][0]["visible"].endswith("任务 A")
+        assert len(data["unread_screenshots"]) == 2
+        return review()
+
+    attach_server(monkeypatch, respond)
+    await post(path + "/messages", context_req("核对截图中的任务名"))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert len(pack["sources"]) == 1 and pack["sources"][0]["locator"] == "screenshot"
+    assert sorted([pack["sources"][0]["label"], *pack["unread_images"]]) == [
+        "screen-0.png", "screen-1.png", "screen-2.png"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template_only", [True, False])
+async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path, template_only):  # noqa: F811
     c, post, collection, other, wid = sandbox
     monkeypatch.setattr(get_settings(), "knowledge_storage_path", str(tmp_path))
     monkeypatch.setattr(tasks.settings, "knowledge_storage_path", str(tmp_path))
@@ -80,12 +168,16 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
     book = Workbook()
     book.active.append(["标题", "步骤", "预期结果"])
     book.active.append(["现场识别", "现场说出主题", "显示提醒"])
+    # More example chunks than fit in one read must leave room for the new rules.
+    for i in range(6):
+        book.create_sheet().append([f"其他示例 {i}"])
     buf = BytesIO()
     book.save(buf)
     file = await c.post(
         path + "/attachments",
         files=[
             ("files", ("examples.xlsx", buf.getvalue(), "application/octet-stream")),
+            ("files", ("rules.txt", "麦克风静音时不提醒".encode(), "text/plain")),
         ],
     )
     assert file.status_code == 202, file.text
@@ -96,19 +188,42 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
     def respond(text, call):
         seen.append(text)
         if len(seen) < 3:
-            assert "现场识别" in text
+            assert "现场识别" in text and "麦克风静音时不提醒" in text
             return review("重放是否提醒？") if len(seen) == 1 else review()
         assert "context_pack" in text and "重放不提醒" in text
         evidence = call(dict(tool="read_attachment_evidence", arguments={}, callId="r"))
-        key = evidence["excerpts"][0]["evidence_id"]
+        assert evidence["truncated"] and len(evidence["excerpts"]) == 6
+        example, spec = evidence["excerpts"][:2]
+        assert example["document"] == "examples.xlsx"
+        assert spec["document"] == "rules.txt"
+        match = call(dict(tool="read_attachment_evidence", arguments={"query": "静音"}, callId="q"))
+        assert match["excerpts"] == [spec]
         case = draft("重放隔离")
-        case["steps"][0]["evidence_ids"] = ["REQ-1", key]
+        case["preconditions"] = [
+            f"已配置主题（{spec['evidence_id']}）。",
+            f"设备（E-{'f' * 32}）({example['evidence_id']})",
+        ]
+        case["steps"][0]["evidence_ids"] = ["REQ-1", spec["evidence_id"]]
+        missing_example = call(dict(
+            tool="stage_case_drafts", arguments={"cases": [case], "review_notes": []}, callId="bad"
+        ))
+        assert missing_example.get("error_code") == "cite_excel_reference_per_case"
+        if template_only:
+            case["excel_reference_id"] = spec["evidence_id"]
+            wrong_type = call(dict(
+                tool="stage_case_drafts", arguments={"cases": [case], "review_notes": []},
+                callId="not_a_workbook",
+            ))
+            assert wrong_type.get("error_code") == "invalid_excel_reference_id"
+            case["excel_reference_id"] = example["evidence_id"]
+        else:
+            case["steps"][0]["evidence_ids"].append(example["evidence_id"])
         result = call(
             dict(
                 tool="stage_case_drafts",
                 arguments={
                     "cases": [case],
-                    "review_notes": [],
+                    "review_notes": [f"参考 examples.xlsx（{example['evidence_id']}）。"],
                 },
                 callId="d",
             )
@@ -130,7 +245,7 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
     assert pack["version"] == 2 and pack["rounds"] == 1
     assert pack["review"]["constraints"] == ["已配置主题"]
     assert "test_points" not in pack["review"]
-    assert pack["sources"][0]["label"] == "examples.xlsx"
+    assert {ref["label"] for ref in pack["sources"]} == {"examples.xlsx", "rules.txt"}
     assert not state["candidates"]
     fresh = await post("/conversations", {"collection_id": other})
     assert not fresh["context"]["context_pack"]
@@ -141,9 +256,18 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path):  # noqa
         ),
     )
     assert result["action"]["candidate_count"] == 1
+    assert result["action"]["review_notes"] == ["参考 examples.xlsx。"]
     (row,) = (await c.get(path)).json()["candidates"]
     assert row["snapshot"]["context_pack_version"] == 2
-    assert any(r["label"] == "examples.xlsx" for r in row["snapshot"]["source_refs"])
+    assert row["snapshot"]["preconditions"] == ["已配置主题。", f"设备（E-{'f' * 32}）"]
+    step_ids = row["snapshot"]["step_evidence_ids"][0]
+    if template_only:
+        assert len(step_ids) == 2
+        assert row["snapshot"]["excel_reference_id"] not in step_ids
+    else:
+        assert len(step_ids) == 3
+        assert "excel_reference_id" not in row["snapshot"]
+    assert {"examples.xlsx", "rules.txt"} <= {r["label"] for r in row["snapshot"]["source_refs"]}
     assert (await c.get(f"/collections/{collection}/test-cases")).json() == []
     await c.delete(path + "/attachments/" + file.json()["document_ids"][0])
     stale = (await c.get(path)).json()["context"]["context_pack"]

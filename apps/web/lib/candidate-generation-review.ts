@@ -1,4 +1,5 @@
 import type { ConversationDto, WorkspaceCandidateDto } from "./casepilot-api";
+import { codexGeneration } from "./candidate-planning";
 
 type ReviewNote = { code: string; message: string; objectId?: string; severity?: string };
 export type CandidateReviewGroup = {
@@ -34,6 +35,13 @@ export function candidateReviewGroups(
       }
     }
     if (jobId) {
+      const work = codexGeneration(conversation.messages, jobId);
+      for (const list of [work?.review_notes, work?.phase_review?.findings]) {
+        if (!Array.isArray(list)) continue;
+        for (const message of list) {
+          if (typeof message === "string" && message.trim()) notes.push({ code: "codex_review", message });
+        }
+      }
       // Old API messages retain useful notes, but never gain verified status.
       for (const message of conversation.messages.filter(item => item.related_job_id === jobId)) {
         const issues = message.metadata.generation_quality_issues;

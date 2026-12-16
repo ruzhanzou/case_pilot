@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from test_codex_workflow import draft
 
 from casepilot_api import codex_workbench_drafts as module
 
@@ -41,8 +42,12 @@ def build(monkeypatch, *, blocking):
         assert kwargs["goal"] == "生成草稿"
         assert kwargs["knowledge_hints"] is drafts.knowledge_hints
         assert kwargs["workbench_context"] == (drafts.pack["review"] if drafts.pack else {})
+        result = module.validate_generation_output(
+            {"cases": [draft("现场提醒")], "review_notes": []}, request,
+        )
+        result.cases[0].test_point_ids = ["TP-1"]
         return SimpleNamespace(
-            drafts=object(), usage=[],
+            drafts=result, usage=[],
             points=SimpleNamespace(points=[SimpleNamespace(
                 model_dump=lambda **_: {"objective": "现场提醒", "evidence_ids": ["REQ-1"]},
             )]),
@@ -74,6 +79,51 @@ def test_phase_tool_dispatch_respects_review(monkeypatch, blocking):
         assert outcome["status"] == "staged"
         assert len(staged) == 1
     assert tool.handler({"goal": "生成草稿"})["error_code"] == "one_case_batch_per_turn"
+
+
+def test_phase_receipt_exposes_only_the_objective_for_each_point(monkeypatch):
+    drafts = build(monkeypatch, blocking=False)
+    bridge = drafts.bridge
+    bridge.account = SimpleNamespace(id=uuid4())
+    bridge.db = SimpleNamespace(add=lambda _: None, flush=lambda: None, scalar=lambda _: None)
+    bridge.reference_binding = {}
+    bridge.conversation = SimpleNamespace(
+        context={}, id=uuid4(), collection_id=drafts._scope()[0], space_id=uuid4(),
+    )
+    bridge.durable_run = SimpleNamespace(root_message_id=uuid4())
+    assert drafts.generation_tool().handler({"goal": "生成草稿"})["status"] == "staged"
+    assert drafts.snapshots[0]["test_point_ids"] == ["TP-1"]
+    assert drafts.persist()["phase_review"]["test_points"] == {"TP-1": {"objective": "现场提醒"}}
+    assert drafts.phase_report["test_points"]["TP-1"]["evidence_ids"] == ["REQ-1"]
+
+
+@pytest.mark.parametrize("invalid", [" ", "测" * 401, None, ["TP-1"]])
+def test_direct_tool_rejects_malformed_objectives(invalid):
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(content="测试发言"),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        authorize=lambda: None,
+    )
+    drafts = module.CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    case = {**draft("静音"), "test_point": invalid}
+    outcome = drafts.generation_tool().handler({"cases": [case], "review_notes": []})
+    assert outcome["error_code"] == "generation_output_invalid"
+    assert not drafts.snapshots
+
+
+def test_schema_hints_exclude_values_and_arbitrary_field_names():
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(content="测试发言"),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        authorize=lambda: None,
+    )
+    drafts = module.CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    case = {**draft("静音"), "priority": "private value", "private field": "extra"}
+    outcome = drafts.stage({"cases": [case], "review_notes": []})
+    assert outcome["error_code"] == "generation_output_invalid"
+    assert "private" not in str(outcome)
+    assert {"path": ["cases", 0, "priority"], "type": "enum"} in outcome["issues"]
+    assert not drafts.snapshots
 
 
 def test_feature_flag_rejects_missing_skill_root():

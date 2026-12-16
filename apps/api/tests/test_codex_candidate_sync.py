@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -9,10 +10,12 @@ from sqlalchemy import event
 from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
 
 from casepilot_api import codex_workbench_entry, codex_workbench_runtime, generation
+from casepilot_api.codex_workflow import duplicate_titles
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
+    Account,
     Conversation,
     ConversationOperation,
     GenerationJob,
@@ -20,6 +23,7 @@ from casepilot_api.models import (
     WorkbenchRun,
     WorkspaceCandidate,
 )
+from casepilot_api.workbench_sources import WorkbenchSources
 
 
 @pytest.fixture
@@ -224,10 +228,51 @@ async def test_bound_legacy_drafts_are_parked_but_unbound_imports_remain_usable(
 
 
 @pytest.mark.asyncio
+async def test_draft_duplicate_scope_follows_visible_latest_revisions(sandbox):
+    client, post, current, other, wid = sandbox
+    second = (await post("/conversations", {"collection_id": current}))["id"]
+    await post(f"/conversations/{wid}/messages", {"content": REQUIREMENT})
+    path = f"/conversations/{wid}"
+    row = (await client.get(path)).json()["candidates"][0]
+    snapshot = row["snapshot"]
+    with get_session_factory()() as db:
+        thread = db.get(Conversation, UUID(wid))
+        bridge = SimpleNamespace(db=db, conversation=thread)
+        assert duplicate_titles(bridge, [snapshot], check_drafts=True) == [snapshot["title"]]
+        assert not duplicate_titles(bridge, [snapshot])
+        different = {
+            **snapshot, "steps": [{"action": "现场说出火车 换乘", "expected": "出现一次提醒"}],
+        }
+        assert not duplicate_titles(bridge, [different], check_drafts=True)
+        bridge.conversation = db.get(Conversation, UUID(second))
+        assert not duplicate_titles(bridge, [snapshot], check_drafts=True)
+        bridge.conversation = thread
+        thread.collection_id = UUID(other)
+        assert not duplicate_titles(bridge, [snapshot], check_drafts=True)
+        thread.collection_id = UUID(current)
+        db.add(WorkspaceCandidate(
+            conversation_id=thread.id, generation_job_id=UUID(row["generation_job_id"]),
+            ref=row["ref"], version=2, status="discarded", snapshot=snapshot,
+        ))
+        db.flush()
+        assert not duplicate_titles(bridge, [snapshot], check_drafts=True)
+        db.commit()
+    assert row["ref"] not in {r["ref"] for r in (await client.get(path)).json()["candidates"]}
+
+
+@pytest.mark.asyncio
 async def test_adoption_completes_only_the_producing_job_while_other_batches_stay_open(sandbox):
     client, post, _, _, w = sandbox
     turns = [await post(f"/conversations/{w}/messages", {"content": REQUIREMENT}) for _ in range(2)]
+    drafts = (await client.get(f"/conversations/{w}")).json()["candidates"]
+    assert [row["id"] for row in drafts] == [
+        item for turn in turns for item in turn["action"]["candidate_ids"]
+    ]
     with get_session_factory()() as db:
+        thread = db.get(Conversation, UUID(w))
+        source = WorkbenchSources(db, db.get(Account, thread.account_id), thread)
+        queried = [source.query_candidates(offset=i, limit=1)["cases"][0] for i in range(4)]
+        assert [item["ref"] for item in queried] == ["candidate:" + row["ref"] for row in drafts]
         keys = []
         for turn in turns:
             op = ConversationOperation(

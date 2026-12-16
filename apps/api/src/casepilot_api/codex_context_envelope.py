@@ -61,8 +61,10 @@ def model_projection(tool, data):
             if not isinstance(row, dict) or not isinstance(row.get("snapshot"), dict):
                 return row
             snap = row["snapshot"]
-            return {**{k: row[k] for k in ("ref", "version", "kind", "snapshot_truncated")
-                       if k in row},
+            fields = ("ref", "version", "kind", "snapshot_truncated")
+            if tool in {"query_assets", "get_case_asset"}:
+                fields += ("case_key",)
+            return {**{k: row[k] for k in fields if k in row},
                     "snapshot": {k: snap[k] for k in (
                         "title", "module", "description", "priority", "case_type", "tags",
                         "preconditions", "steps",

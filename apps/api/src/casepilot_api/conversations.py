@@ -27,7 +27,11 @@ from casepilot_api.agent_router import (
     select_query_case_ids,
 )
 from casepilot_api.auth import CurrentAccount, require_space_membership
-from casepilot_api.candidate_scope import active_candidate_scope
+from casepilot_api.candidate_scope import (
+    CANDIDATE_ORDER,
+    active_candidate_scope,
+    current_candidates,
+)
 from casepilot_api.case_management import (
     case_to_view,
     create_test_case_record,
@@ -1039,17 +1043,7 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
             .order_by(WorkspaceTestBrief.version)
         )
     )
-    candidates = list(
-        db.scalars(
-            select(WorkspaceCandidate)
-            .where(
-                WorkspaceCandidate.conversation_id == conversation.id,
-                active_candidate_scope(conversation.collection_id),
-                WorkspaceCandidate.status == "candidate",
-            )
-            .order_by(WorkspaceCandidate.position, WorkspaceCandidate.created_at)
-        )
-    )
+    candidates = list(db.scalars(current_candidates(conversation).order_by(*CANDIDATE_ORDER)))
     operations = list(
         db.scalars(
             select(ConversationOperation)
@@ -1225,7 +1219,9 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
             and conversation.collection_id and conversation.account_id):
         from casepilot_api.codex_context_build import pack_view
 
-        projected_context["context_pack"] = pack_view(db, conversation)
+        projected_context["context_pack"] = pack_view(
+            db, conversation, messages=message_views, pending_attachments=pending_attachments,
+        )
     return ConversationView(
         generation_reviews=generation_reviews(db, conversation, candidate_history),
         id=conversation.id,
@@ -5529,7 +5525,7 @@ def commit_workspace_candidates(
         query = query.where(active_candidate_scope(conversation.collection_id))
     candidates = list(
         db.scalars(
-            query.order_by(WorkspaceCandidate.position, WorkspaceCandidate.id).with_for_update()
+            query.order_by(*CANDIDATE_ORDER).with_for_update()
         )
     )
     expected_versions = payload.candidate_versions
@@ -6767,7 +6763,8 @@ def _send_message(
         )
     payload = payload.model_copy(update=strategy_update)
     if (payload.workbench_action in {"build_context", "reference_excel", "generate"}
-            or payload.context_pack_version is not None) and not codex_freeform:
+            or payload.context_pack_version is not None
+            or payload.requested_case_count is not None) and not codex_freeform:
         raise HTTPException(422, "context_requires_codex")
     attachment_request = payload if codex_freeform else None
     payload = _resolve_turn_attachments(db, conversation, payload, codex=codex_freeform)

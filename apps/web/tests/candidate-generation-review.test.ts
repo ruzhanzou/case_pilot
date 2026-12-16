@@ -96,3 +96,18 @@ test("historical errors cannot be weakened by an otherwise equal current warning
   } } } as ConversationDto;
   assert.equal(candidateReviewGroups(malformed, candidates)[0].notes[0].severity, "error");
 });
+
+test("Codex notes belong to the generating batch and never certify an edited draft", () => {
+  const work = {
+    type: "generation", batch_id: "job", review_notes: ["Check boundaries"],
+    phase_review: { findings: ["Check boundaries", "Review expected text"] },
+  };
+  const history = { messages: [
+    { role: "user", metadata: { codex_work: { ...work, review_notes: ["User input"] } } },
+    { role: "assistant", metadata: { codex_work: { ...work, batch_id: "other", review_notes: ["Wrong batch"] } } },
+    { role: "assistant", metadata: { codex_work: work } },
+  ] } as unknown as ConversationDto;
+  const [group] = candidateReviewGroups(history, candidates);
+  assert.equal(group.status, "not_assessed");
+  assert.deepEqual(group.notes.map(note => note.message), ["Check boundaries", "Review expected text"]);
+});

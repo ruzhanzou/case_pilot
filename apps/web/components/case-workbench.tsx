@@ -16,12 +16,12 @@ import { CandidateReviewNotice } from "@/components/candidate-review-notice";
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
 import { CollectionReferencePanel } from "@/components/collection-reference-panel";
-import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
+import { attachmentAccept, clipboardImages, isImageAttachment, isVideoAttachment } from "@/lib/image-attachments";
 import { CaseSource, type AssetProvenance } from "@/components/workspace-case-sources";
 import { CompactModificationConfirmation } from "@/components/compact-modification-confirmation";
 import { GenerationAssets } from "@/components/generation-assets";
-import { candidateBrief } from "@/lib/candidate-planning";
-import { CandidatePointLinks } from "@/components/candidate-point-links";
+import { candidateBrief, codexTestPoints } from "@/lib/candidate-planning";
+import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-links";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { nanoid } from "nanoid/non-secure";
@@ -86,7 +86,7 @@ import {
   retryConversationMessage,
   retryGeneration,
   resumeConversationOperation,
-  prepareFollowupTask, type WorkbenchAction,
+  generationMode, prepareFollowupTask, type WorkbenchAction,
   sendConversationMessage,
   sendConversationFiles,
   saveTaskReview,
@@ -539,9 +539,15 @@ export function CaseWorkbench({
   );
   const scopeFilter = caseSearch.collection === selectedCollection?.id
     ? caseSearch : { ...emptyCaseSearch, collection: selectedCollection?.id ?? "" };
+  // Server positions are local to a generation batch. Number the combined list before filtering.
+  const draftsById = useMemo(() => new Map(candidates.map((candidate, index) =>
+    [candidate.id, { candidate, number: index + 1 }])), [candidates]);
+  const draftPoints = useMemo(() => new Map(candidates
+    .filter(row => row.ref.startsWith("codex-"))
+    .map(row => [row.id, codexTestPoints(workspace?.messages ?? [], row)])), [candidates, workspace?.messages]);
   const filteredCases = useMemo(() => filterWorkbenchCases(
-    visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters,
-  ), [visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters]);
+    visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints,
+  ), [visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints]);
   const selectedIds = new Set(selectedTargets.flatMap(({ target }) => [
     ...(target.case_ids ?? []),
     ...candidates.filter(candidate => target.candidate_refs?.includes(candidate.ref)).map(candidate => candidate.id),
@@ -1626,15 +1632,21 @@ export function CaseWorkbench({
   const waitingForFiles = pendingFiles.some(file => file.status !== "ready");
   const imageBlocked = hasImages && !models.find(model => model.id === effectiveModelId)?.supports_images;
 
-  const pack = workspace?.context.context_pack as ContextPack | undefined;
+  const savedPack = workspace?.context.context_pack as ContextPack | undefined;
+  // New files invalidate the source binding even while the model is awaiting an answer.
+  const pack: ContextPack | undefined = pendingFiles.length && savedPack && ["ready", "waiting"].includes(savedPack.status)
+    ? { ...savedPack, status: "stale", review: undefined } : savedPack;
   const contextEnabled = codexEnabled && workspace?.context.context_build_enabled === true;
   const [contextChoice, setContextChoice] = useState<{ scope: string; mode: ContextMode }>();
   const contextScope = `${workspace?.id}:${selectedCollectionId}`;
+  // The workflow panel remounts on tool receipts. Keep the choice with this conversation.
+  const [draftCount, setDraftCount] = useState<{ scope: string; count: number }>();
+  const requestedCaseCount = draftCount?.scope === contextScope ? draftCount.count : undefined;
   const excelCount = [...activeAttachments, ...pendingFiles].filter(file =>
     file.status === "ready" && /\.xlsx?$/i.test(file.name)).length;
   const contextMode = contextChoice?.scope === contextScope ? contextChoice.mode : pack?.mode ?? "requirement";
   const currentPack = pack?.mode === contextMode ? pack : undefined;
-  const readyMode = contextEnabled && pack?.status === "ready" && !pendingFiles.length ? pack.mode : undefined;
+  const readyMode = contextEnabled && pack?.status === "ready" ? pack.mode : undefined;
   const contextReady = readyMode === contextMode && currentPack?.status === "ready";
   const contextUsed = currentPack?.status === "ready" && workspace?.messages.some(message =>
     (message.metadata.codex_work as {context_pack_version?: number} | undefined)?.context_pack_version === currentPack.version);
@@ -1646,6 +1658,8 @@ export function CaseWorkbench({
       pendingFiles.length + activeAttachments.length > 0)));
   const contextBusy = conversationRunning || candidateSaving || uploading;
   const [savingContext, setSavingContext] = useState(false);
+  const workflowDisabled = contextBusy || savingContext || imageBlocked || waitingForFiles;
+  const draftTargets = candidates.filter(row => selectedIds.has(row.id)).length;
   const toggleContext = async () => {
     if (!workspace || savingContext || conversationRunning) return;
     setSavingContext(true);
@@ -1682,21 +1696,64 @@ export function CaseWorkbench({
     }
   };
 
+  const clearSentDraft = (
+    id: string, revision: number, presentation: Parameters<typeof updateWorkspaceState>[1],
+    isCurrent: () => boolean,
+  ) => readWorkspaceSnapshot(async () => {
+    try {
+      return await updateWorkspaceState(id, {
+        ...presentation, draft_text: "", draft_base_revision: revision,
+      });
+    } catch (error) {
+      if (!(error instanceof Error) || !["workspace_draft_changed", "workbench_destination_changed"]
+        .some(code => error.message === publicErrorMessage(code)) || !isCurrent()) throw error;
+      return getConversation(id);
+    }
+  }, isCurrent);
+
   const runShortcut = (workbenchAction: WorkbenchAction, content: string, contextOptions?: ContextOptions) => workflowAction(async () => {
     if (!workspace || imageBlocked) return;
-    setPendingMessage(content);
     const observer = agentRun.createObserver();
+    // A shortcut consumes the composer just like Enter. Cancel its pending
+    // debounce and wait for any in-flight save before taking the base revision.
+    const submitted = pendingDraftEdit.current;
+    const consumesDraft = !!prompt.trim();
+    if (consumesDraft) pendingDraftEdit.current = null;
+    await draftWrites.current;
+    const base = submitted?.workspaceId === workspace.id
+      ? submitted.base : Number(workspace.context.draft_revision ?? 0);
+    const saved = lastDraftWrite.current;
+    const revision = saved?.workspaceId === workspace.id && saved.from === base ? saved.to : base;
+    if (observer.isCurrent?.() === false || scopeRecovery.current) return;
+    setPendingMessage(content);
     const turn = await sendConversationMessage(workspace.id, {
-      content, workbenchAction, contextOptions, modelId: effectiveModelId, scope: "current",
+      content, workbenchAction, contextOptions, requestedCaseCount, modelId: effectiveModelId, scope: "current",
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       selectionVersion: selectionSync.version,
-    }, observer).finally(() => {
+    }, observer).catch(error => {
+      if (consumesDraft && knownWorkspaceId.current === workspace.id && !pendingDraftEdit.current) {
+        pendingDraftEdit.current = submitted;
+      }
+      throw error;
+    }).finally(() => {
       if (knownWorkspaceId.current === workspace.id) setPendingMessage(null);
     });
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
+    if (requestedCaseCount && generationMode(workbenchAction) &&
+        turn.action.type === "generation" && turn.action.status === "awaiting_review") {
+      setDraftCount(undefined);
+    }
     snapshotClock.current.invalidatePending();
-    if (prompt.trim()) editPrompt("");
+    if (consumesDraft && !pendingDraftEdit.current) {
+      setPrompt("");
+      try {
+        sessionStorage.removeItem(`casepilot.draft.v1:${workspace.id}`);
+        sessionStorage.removeItem(`casepilot.draft.v2:${workspace.id}`);
+      } catch { /* The server still owns the saved draft. */ }
+      if (!await clearSentDraft(workspace.id, revision, { expected_collection_id: workspace.collection_id },
+        () => observer.isCurrent?.() !== false)) return;
+    }
     await refreshWorkspace();
     if (observer.isCurrent?.() === false) return;
     if (turn.action.type === "context_pack") {
@@ -1724,7 +1781,10 @@ export function CaseWorkbench({
     }
     if (!restart && mode === contextMode && !canStartContext) return;
     const building = contextEnabled && (readyMode !== mode || restart);
-    const instruction = prompt.trim() || (restart && sameMode ? pack.goal : "") || (readyMode === mode
+    const supplemental = contextEnabled && pendingFiles.length && sameMode && pack.rebuild_input
+      ? [pack.rebuild_input, prompt.trim()].filter(Boolean).join("\n")
+      : prompt.trim();
+    const instruction = supplemental || (restart && sameMode ? pack.goal : "") || (readyMode === mode
       ? pick("Generate drafts using this context.", "按当前 Context Pack 生成待审用例。")
       : mode === "requirement" ? pick("Use the attached requirements.", "依据所附需求生成待审用例。")
       : mode === "excel" ? pick("Draft cases from the Excel examples.", "参考 Excel 生成新用例。")
@@ -1739,8 +1799,7 @@ export function CaseWorkbench({
   };
 
   const runWorkflowAction = (action: WorkbenchAction, content: string) => {
-    const mode = action === "generate" ? "requirement" : action === "reference_excel" ? "excel"
-      : action === "reference" ? "assets" : undefined;
+    const mode = generationMode(action);
     if (!contextEnabled || !mode) return runShortcut(action, content);
     setContextChoice({ scope: contextScope, mode });
     const continuing = pack?.mode === mode && pack.status === "waiting";
@@ -1949,18 +2008,8 @@ export function CaseWorkbench({
             target: item.target,
           })),
       };
-      const updatedWorkspace = await readWorkspaceSnapshot(async () => {
-        try {
-          return await updateWorkspaceState(workspace.id, {
-            ...presentation, draft_text: "", draft_base_revision: consumedDraftRevision,
-          });
-        } catch (caught) {
-          if (!(caught instanceof Error) || !["workspace_draft_changed", "workbench_destination_changed"]
-              .some(code => caught.message === publicErrorMessage(code))) throw caught;
-          if (requestObserver.isCurrent?.() === false) throw caught;
-          return getConversation(workspace.id);
-        }
-      }, () => requestObserver.isCurrent?.() !== false);
+      const updatedWorkspace = await clearSentDraft(workspace.id, consumedDraftRevision, presentation,
+        () => requestObserver.isCurrent?.() !== false);
       if (!updatedWorkspace || requestObserver.isCurrent?.() === false) return;
       const jobId = turn.action.job_id;
       if (jobId) {
@@ -2543,7 +2592,7 @@ export function CaseWorkbench({
                   <strong>CasePilot</strong>
                   <p>
                     {codexEnabled
-                      ? pick("Describe what to test. Turn on Context to clarify the requirements first.", "描述要测试的功能和预期。开启 Context 后，我会先帮你梳理需求。")
+                      ? pick("Describe what to test or attach requirements. Turn on Context Build to review rules before generating.", "输入需求，或上传文档和截图。想先核对规则再生成用例，可打开「先梳理需求」。")
                       : pick("Describe the feature to prepare a test brief.", "请说明测试对象，我会整理成测试说明。")}
                   </p>
                 </div>
@@ -2944,10 +2993,16 @@ export function CaseWorkbench({
               expanded={expandedFlowId === workspace.id}
               onToggle={() => setExpandedFlowId(current => current === workspace.id ? "" : workspace.id)}
               workspace={workspace} instructions={prompt} hasExcel={!!excelCount} selected={selectedIds.size}
+              requestedCaseCount={requestedCaseCount}
+              onCaseCount={codexEnabled ? count => setDraftCount(count ? { scope: contextScope, count } : undefined) : undefined}
               readyMode={readyMode}
-              drafts={candidates.filter(row => selectedIds.has(row.id)).length}
+              drafts={draftTargets}
+              quickAction={!codexEnabled || effectivePendingOperationId ? undefined
+                : draftTargets && draftTargets === selectedIds.size ? "rewrite"
+                : !contextEnabled && !selectedIds.size && !excelCount && pendingFiles.some(file => !isVideoAttachment(file)) ? "generate"
+                : undefined}
               included={selectedCandidatesNeedReview ? 0 : includedCandidates.length}
-              disabled={contextBusy || savingContext || imageBlocked || waitingForFiles}
+              disabled={workflowDisabled}
               selectionVersion={acknowledgedSelection?.version ?? 0}
               pending={proposal?.status === "pending"} onAction={(action, content) => void runWorkflowAction(action, content)}
               onList={openWorkflowList} onSelect={pins => void selectPins(pins)}
@@ -3066,6 +3121,13 @@ export function CaseWorkbench({
             </div>
           )}
           {pendingMessage === null && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={openFile} disabled={conversationRunning || uploading}
+            excelReference={codexEnabled && !effectivePendingOperationId ? {
+              build: contextEnabled, disabled: workflowDisabled,
+              onStart: () => runWorkflowAction("reference_excel", [
+                pick("Draft new cases from Excel examples", "参考 Excel 中的用例生成新候选，保留原始示例"),
+                prompt.trim(),
+              ].filter(Boolean).join("\n")),
+            } : undefined}
             metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void removeAttachment(id)}
             onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
           {resumeTaskId && <div className="case-conversation-running"><span>{pick("Replying to task clarification", "正在补充当前任务信息")}</span><button type="button" disabled={conversationRunning} onClick={() => setResumeTaskId("")}>{pick("Cancel reply", "取消补充")}</button></div>}
@@ -3113,7 +3175,16 @@ export function CaseWorkbench({
             rows={3}
             disabled={(conversationRunning && !currentJobId) || !workspace}
           />
-          <p className="workbench-composer-hint">{pick("Documents, Excel, images and videos · Shift+Enter for a new line", "文档、Excel、图片、视频 · Shift+回车换行")}</p>
+          <p className="workbench-composer-hint">{filesOnly
+            ? pick("Enter sends files only. Add instructions to generate cases.", "回车仅发送附件。可输入需求后生成用例。")
+            : inContextMode
+              ? contextWaiting ? pick("Enter submits your answer", "回车提交补充")
+              : contextReady ? pick("Enter generates drafts from this context", "回车按当前规则生成候选")
+              : pick("Enter builds context for review first", "回车先梳理需求，核对后再生成用例")
+            : requestedCaseCount
+              ? pick(`Use a workflow generation button for ${requestedCaseCount} new drafts. Enter sends a message without this count.`,
+                `点工作流的生成按钮新增 ${requestedCaseCount} 条。回车发消息不带此数量。`)
+            : pick("Documents, Excel, images and videos · Shift+Enter for a new line", "文档、Excel、图片、视频 · Shift+回车换行")}</p>
           <div>
             <input
               ref={fileRef}
@@ -3559,8 +3630,9 @@ export function CaseWorkbench({
                 )}
               </div>
               {(viewMode === "map" || viewMode === "list") && <span>
-                {phase === "candidate_review" ? pick(
-                  `${includedCandidates.length} of ${candidates.length} included`, `纳入 ${includedCandidates.length} / ${candidates.length} 条`,
+                {phase === "candidate_review" ? (codexEnabled
+                  ? pick(`${candidates.length} drafts`, `共 ${candidates.length} 条候选`)
+                  : pick(`${includedCandidates.length} of ${candidates.length} included`, `纳入 ${includedCandidates.length} / ${candidates.length} 条`)
                 ) : pick(
                   `${visibleCases.length} test cases · ${new Set([...visibleCases.map((item) => planningModuleAliases(selectedBrief?.content.planning)[item.module] ?? item.module), ...(selectedCollection.mind_map_notes ?? []).filter((note) => note.kind === "module").map((note) => note.module)]).size} modules`,
                   `${visibleCases.length} 条用例 · ${new Set([...visibleCases.map((item) => planningModuleAliases(selectedBrief?.content.planning)[item.module] ?? item.module), ...(selectedCollection.mind_map_notes ?? []).filter((note) => note.kind === "module").map((note) => note.module)]).size} 个模块`,
@@ -3572,7 +3644,9 @@ export function CaseWorkbench({
                     onClick={() => void commitCandidates()}
                     disabled={!candidates.some((item) => item.included) || selectedCandidatesNeedReview || busy || candidateHasUnsavedChanges}
                   >
-                    <Save size={16} /> {pick("Accept selected", "采纳所选")}
+                    <Save size={16} /> {codexEnabled
+                      ? pick(`Adopt ${includedCandidates.length} drafts`, `采纳入库 ${includedCandidates.length} 条`)
+                      : pick("Accept selected", "采纳所选")}
                   </button>
                 )}
               </span>}
@@ -3586,7 +3660,9 @@ export function CaseWorkbench({
                 onClearExtra={scopeFilter.query || scopeFilter.priority ? () => setCaseSearch(emptyCaseSearch) : undefined}>
                 <label>
                   {pick("Search cases", "搜索用例")}
-                  <input type="search" value={scopeFilter.query} placeholder={pick("Title, ID, module, or tag", "标题、编号、模块或标签")}
+                  <input type="search" value={scopeFilter.query} placeholder={draftPoints.size
+                    ? pick("Title, test point, ID, module, or tag", "标题、测试点、编号、模块或标签")
+                    : pick("Title, ID, module, or tag", "标题、编号、模块或标签")}
                     onChange={event => setCaseSearch({ ...scopeFilter, query: event.target.value })} />
                 </label>
                 <label>
@@ -3599,7 +3675,7 @@ export function CaseWorkbench({
               {phase === "candidate_review" ? <>
                 {(filteredCases.length !== candidates.length || selectedIds.size > 0) && <span role="status">
                   {pick(`${filteredCases.length} matches`, `${filteredCases.length} 条命中`)}
-                  {selectedIds.size > 0 && pick(` · ${selectedIds.size} to revise`, ` · 改写目标 ${selectedIds.size} 条`)}
+                  {selectedIds.size > 0 && pick(` · ${selectedIds.size} to revise or use as examples`, ` · 已选 ${selectedIds.size} 条用于改写或参考`)}
                   {hiddenIncluded > 0 && pick(` · Includes ${hiddenIncluded} hidden drafts`, ` · 另有 ${hiddenIncluded} 条筛选外候选会一并纳入`)}
                 </span>}
               </> : <span role="status">{pick(
@@ -3608,7 +3684,7 @@ export function CaseWorkbench({
               )}</span>}
               {selectedIds.size > 0 && <button type="button" disabled={conversationRunning}
                 onClick={() => { setSelectedTargets([]); setRewriteTargets([]); persistTargetSelection([]); }}>
-                {phase === "candidate_review" ? pick("Clear revision targets", "清空改写目标") : pick("Clear selection", "清空选择")}
+                {phase === "candidate_review" ? pick("Clear drafts selected for revision or reference", "清空改写和参考选择") : pick("Clear selection", "清空选择")}
               </button>}
               {phase === "maintenance" && <>
               <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.pending}
@@ -3799,7 +3875,7 @@ export function CaseWorkbench({
             )}
             </CaseTaskWorkspace></div>
             {viewMode === "context" && workspace && <WorkspaceContext
-              pack={pendingFiles.length && pack?.status === "ready" ? { ...pack, status: "stale", review: undefined } : pack}
+              pack={pack}
               enabled={contextEnabled} used={!!contextUsed} mode={contextMode} disabled={contextBusy || savingContext}
               canStart={canStartContext && !imageBlocked && !waitingForFiles} mcp={knowledgeAvailable === true} codex={codexEnabled}
               selected={selectedIds.size} excelCount={excelCount}
@@ -3864,9 +3940,8 @@ export function CaseWorkbench({
               <div className="principle-case-list" ref={caseListRef} data-testid="workspace-case-sources">
                 {!filteredCases.length && <p className="principle-empty">{pick("No matching cases. Adjust or clear the filters.", "没有匹配用例，请调整或清空筛选条件。")}</p>}
                 {filteredCases.map((testCase) => {
-                  const candidate = candidates.find(
-                    (item) => item.id === testCase.id,
-                  );
+                  const draft = draftsById.get(testCase.id);
+                  const candidate = draft?.candidate;
                   return (
                     <div
                       key={testCase.id}
@@ -3901,8 +3976,7 @@ export function CaseWorkbench({
                         <span className="principle-case-row__main">
                           <span className="principle-case-row__key">
                             {candidate?.ref.startsWith("codex-")
-                              ? [pick("Draft", "候选") + " " + (candidate.position + 1), candidate.snapshot.coverage_point,
-                                candidate.snapshot.reference_cases?.map(source => source.label).join(" / ")].filter(Boolean).join(" · ")
+                              ? pick("Draft ", "候选 ") + draft?.number
                               : <CaseIdentifier item={testCase} />}
                           </span>
                           <strong>{testCase.title}</strong>
@@ -3913,10 +3987,12 @@ export function CaseWorkbench({
                         >
                           {testCase.priority}
                         </i>
+                        {candidate?.ref.startsWith("codex-") &&
+                          <DraftPoint compact candidate={candidate} point={draftPoints.get(candidate.id) ?? ""} />}
                       </button>
-                      {!!(testCase.source_refs?.length || sourceProvenance[testCase.id]) &&
+                      {!!(testCase.source_refs?.length || candidate?.snapshot.reference_cases?.length || sourceProvenance[testCase.id]) &&
                         <CaseSource item={testCase} provenance={sourceProvenance[testCase.id]}
-                        referenceMode={candidate?.snapshot.reference_excel ? "excel" : candidate?.snapshot.reference_cases?.length ? "assets" : undefined} />}
+                        draft={candidate?.snapshot} />}
                       {candidate && !!candidate.snapshot.test_point_ids?.length && workspace && !candidate.ref.startsWith("codex-") && <CandidatePointLinks candidate={candidate} conversation={workspace} onOpen={(version, pointId) => { setPlanningFocusPointId(pointId); selectBriefVersion(version); setBriefView("map"); }} />}
                       {!candidate && workspace?.planning_case_links?.some(link => link.test_case_id === testCase.id) && <div className="case-row-point-links" aria-label="用例关联测试点"><span className="point-links-label">测试点</span>
                         {(workspace?.planning_case_links ?? []).filter(link => link.test_case_id === testCase.id).map(link => {
@@ -3927,9 +4003,10 @@ export function CaseWorkbench({
                       {candidate && (
                         <div className="draft-choice">
                         {codexEnabled && <label><input type="checkbox" checked={selectedIds.has(testCase.id)}
+                          aria-label={pick("Revise or reference · " + testCase.title, "改写或参考 · " + testCase.title)}
                           disabled={conversationRunning || candidateSaving}
                           onChange={() => toggleTarget(caseTarget(testCase), testCase.title)} />
-                          {pick("Revise", "改写目标")} · v{candidate.version}</label>}
+                          {pick("Revise or reference", "改写或参考")} · v{candidate.version}</label>}
                         <label>
                           <input
                             type="checkbox"
@@ -3942,7 +4019,7 @@ export function CaseWorkbench({
                               )
                             }
                           />
-                          {pick("Include", "纳入")}
+                          {codexEnabled ? pick("Include for adoption", "纳入集合") : pick("Include", "纳入")}
                         </label></div>
                       )}
                       {!candidate && phase === "maintenance" && (
@@ -4043,7 +4120,7 @@ export function CaseWorkbench({
               </div>}
               <header>
                 <span>{viewMode !== "list" ? pick("CASE DETAILS", "用例详情")
-                  : candidateDraft?.ref.startsWith("codex-") ? pick("Draft ", "候选 ") + (candidateDraft.position + 1) + " · v" + candidateDraft.version
+                  : candidateDraft?.ref.startsWith("codex-") ? pick("Draft ", "候选 ") + draftsById.get(candidateDraft.id)?.number + " · v" + candidateDraft.version
                   : selectedCase.case_key}</span>
                 <button type="button" className="case-polish-trigger" disabled={!workspace || conversationRunning || candidateSaving} onClick={() => setPolishOpen(true)}><Sparkles size={15} /> {pick("AI polish", "AI 润色")}</button>
                 {viewMode !== "list" && <button type="button" className="case-details-close" aria-label={pick("Close case details", "关闭用例详情")} title={pick("Close case details", "关闭用例详情")} onClick={closeInspector}><X size={16} /></button>}
@@ -4062,12 +4139,14 @@ export function CaseWorkbench({
               )}
               {!editingCandidate && <>
                 <h2>{selectedCase.title}</h2>
+                {candidateDraft?.ref.startsWith("codex-") &&
+                  <DraftPoint candidate={candidateDraft} point={draftPoints.get(candidateDraft.id) ?? ""} />}
                 <ReviewCaseContent item={candidateDraft?.snapshot ?? selectedCase} />
                 {candidateDraft && candidateSaveMessage && <p role="status">{candidateSaveMessage}</p>}
               </>}
-              {(selectedCase.source_refs?.length > 0 || !!sourceProvenance[selectedCase.id]) &&
-                <CaseSource item={selectedCase} provenance={sourceProvenance[selectedCase.id]} />}
-              {candidateDraft && !!candidateDraft.snapshot.test_point_ids?.length && workspace && <CandidatePointLinks candidate={candidateDraft} conversation={workspace} onOpen={(version, pointId) => { setPlanningFocusPointId(pointId); selectBriefVersion(version); setBriefView("map"); setInspectorHidden(true); }} />}
+              {(selectedCase.source_refs?.length > 0 || !!candidateDraft?.snapshot.reference_cases?.length || !!sourceProvenance[selectedCase.id]) &&
+                <CaseSource item={selectedCase} provenance={sourceProvenance[selectedCase.id]} draft={candidateDraft?.snapshot} />}
+              {candidateDraft && !candidateDraft.ref.startsWith("codex-") && !!candidateDraft.snapshot.test_point_ids?.length && workspace && <CandidatePointLinks candidate={candidateDraft} conversation={workspace} onOpen={(version, pointId) => { setPlanningFocusPointId(pointId); selectBriefVersion(version); setBriefView("map"); setInspectorHidden(true); }} />}
               {!candidateDraft && workspace?.planning_case_links?.some(link => link.test_case_id === selectedCase.id) && <section className="case-point-links" aria-label="关联测试点">
                 <strong>关联测试点</strong>
                 {(workspace?.planning_case_links ?? []).filter(link => link.test_case_id === selectedCase.id).map(link => {

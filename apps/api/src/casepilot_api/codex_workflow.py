@@ -12,8 +12,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from casepilot_api.candidate_scope import current_candidates
 from casepilot_api.codex_workbench_runtime import CodexTool
-from casepilot_api.models import CollectionCaseMembership, TestCase, TestCaseRevision
+from casepilot_api.models import (
+    CollectionCaseMembership,
+    TestCase,
+    TestCaseRevision,
+    WorkspaceCandidate,
+)
 from casepilot_api.workbench_selection import selection_state
 
 
@@ -74,25 +80,96 @@ class Coverage(BaseModel):
     points: list[Point] = Field(min_length=1, max_length=20)
 
 
-def _key(case):
+def _key(case, *, literal=False):
     def norm(text):
+        if literal:
+            return text or ""
         return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or "")).casefold()
 
     return (
         tuple(norm(x) for x in case.get("preconditions", [])),
-        tuple((norm(s["action"]), norm(s["expected"])) for s in case["steps"]),
+        tuple((norm(s.get("action")), norm(s.get("expected"))) for s in case["steps"]),
     )
 
 
-def duplicate_titles(bridge, snapshots):
-    # The model may miss duplicates even after observing the exact existing steps.
-    seen = set()
+# Remove only explicit list labels. Digits in business data (0.5, 10:30,
+# order numbers), case, internal whitespace and punctuation can all be test inputs.
+_LIST_LABEL = re.compile(
+    r"""^(?:
+        (?:测试用例|用例|场景|步骤|前置条件|预期结果|case|step|TC)
+            \s*(?:编号\s*)?[-#]?\s*\d+\s*[:：、]
+        | 第\s*\d+\s*步\s*[:：、]
+        | \d{1,2}(?:[、)）]|[.．](?=\s))
+        | [（(]\d{1,2}[)）]
+    )\s*(?=\S)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _batch_execution_key(case):
+    def content(text):
+        return _LIST_LABEL.sub("", text.strip())
+
+    # Preconditions describe a set of facts. Each action and its checks must
+    # remain in execution order, even when a check occupies its own row.
+    return (
+        tuple(sorted(content(text) for text in case.get("preconditions", []))),
+        tuple(
+            (field, content(step[field]))
+            for step in case["steps"]
+            for field in ("action", "expected")
+            if step.get(field)
+        ),
+    )
+
+
+def batch_duplicate_error(snapshots):
+    """Reject only equivalent executions. Leave near matches for human review."""
+    first = {}
+    pairs = []
+    for position, case in enumerate(snapshots, 1):
+        original = first.setdefault(_batch_execution_key(case), position)
+        if original != position:
+            pairs.append([original, position])
+            if len(pairs) == 5:
+                break
+    if not pairs:
+        return None
+    positions = "、".join(f"第{a}条与第{b}条" for a, b in pairs)
+    return {
+        "error_code": "existing_coverage_duplicate",
+        "matches": [snapshots[index - 1]["title"] for _, index in pairs],
+        "duplicate_pairs": pairs,
+        "retry_hint": (
+            "Replace duplicates with distinct supported scenarios and resubmit the full batch. "
+            "If evidence is insufficient, ask for clarification. Keep any user-specified count."
+        ),
+        "message": (
+            f"{positions}的前置条件、操作和预期相同，整批未保存。"
+            "只改标题或编号不会增加覆盖。请补充不同的入口、边界值或预期后重试，"
+            "也可以减少本次新增数量。"
+        ),
+    }
+
+
+def duplicate_titles(bridge, snapshots, *, check_drafts=False):
+    """Compare the validated batch with existing cases in the current scope."""
+    seen = {_key(case) for case in snapshots}
     duplicates = []
-    for case in snapshots:
-        key = _key(case)
-        if key in seen:
-            duplicates.append(case["title"])
-        seen.add(key)
+    if check_drafts:
+        # A changed title alone is not a new test. Preserve literal inputs such as
+        # case-sensitive values and whitespace boundaries when comparing drafts.
+        exact = {_key(case, literal=True) for case in snapshots}
+        data = WorkspaceCandidate.snapshot
+        drafts = current_candidates(bridge.conversation).with_only_columns(
+            data["title"].astext, data["preconditions"], data["steps"],
+        ).execution_options(yield_per=250)
+        for title, conditions, steps in bridge.db.execute(drafts):
+            case = {"preconditions": conditions or [], "steps": steps}
+            if steps and _key(case, literal=True) in exact:
+                duplicates.append(title)
+                if len(duplicates) >= 5:
+                    return duplicates[:5]
     query = (
         select(TestCaseRevision.title, TestCaseRevision.preconditions, TestCaseRevision.steps)
         .join(TestCase, TestCase.current_revision_id == TestCaseRevision.id)

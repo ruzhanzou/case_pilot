@@ -59,3 +59,90 @@ for (const width of [1280, 768]) test(`candidate navigation preserves version an
   await expect(detail.getByRole('region', { name: '关联候选用例' })).toContainText('候选用例（0）');
   await expect(page.getByLabel('测试点覆盖概览')).toContainText('待补齐 2 个测试点');
 });
+
+test('Codex candidates show their own test points, notes and source while reviewing and filtering', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem('casepilot.locale.v1', 'zh-CN'));
+  const collection = { id: 'alpha', space_id: 'space', name: '待办事项', lifecycle_status: 'maintenance', case_count: 0, mind_map_notes: [] };
+  const candidates = [
+    { title: '切换为已完成', test_point: '仅显示已勾选的任务', reference_excel: true },
+    { title: '取消勾选', test_point_ids: ['TP-1'], reference_cases: [{ ref: 'candidate:1', version: '1', label: '完成状态切换' }] },
+    { title: '重新加载', test_point_ids: ['TP-1'] },
+    { title: '历史候选' },
+  ].map((item, index) => ({
+    id: String(index), ref: 'codex-' + index, generation_job_id: 'job-' + index, version: index === 1 ? 2 : 1,
+    position: index % 2, status: 'candidate', included: true, updated_at: '',
+    snapshot: { ...item, module: '筛选', priority: 'P1', case_type: '功能', preconditions: [], tags: [],
+      steps: [{ action: '查看列表', expected: '可见两条记录' }], source_refs: [
+        { label: '规则.md', locator: '筛选', excerpt: 'R1 仅展示目标状态任务' },
+        { label: '规则.md', locator: '计数', excerpt: 'R2 仅统计未完成任务' },
+        { label: '列表.png', locator: 'screenshot_model_observation', excerpt: 'Model-observed visible UI only: Active 页签' },
+        ...(index === 0 ? [{ label: '示例.xlsx', locator: 'Sheet1', excerpt: '示例标题' }] : []),
+      ] },
+  }));
+  const workspace = {
+    id: 'workspace', space_id: 'space', collection_id: 'alpha', status: 'active', title: collection.name,
+    context: { phase: 'candidate_review', active_view: 'list' }, test_briefs: [], candidates, workflow_runs: [],
+    messages: ['取消后从已完成列表移除', '刷新保留原状态'].map((objective, index) => ({
+      id: 'msg-' + index, role: 'assistant', intent: 'KNOWLEDGE_QA', status: 'completed', content: '候选已生成',
+      target_case_ids: [], citations: [], metadata: { codex_work: { type: 'generation', batch_id: 'job-' + (index + 1),
+        review_notes: index ? [] : ['请核对取消前的状态'], phase_review: { test_points: { 'TP-1': { objective } } } } },
+    })),
+  };
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let data: unknown = [];
+    if (path.endsWith('/auth/me')) data = { id: 'account', display_name: 'QA', spaces: [{ id: 'space', name: 'Space', role: 'owner' }] };
+    else if (path.endsWith('/generation-models')) data = { models: [{ id: 'auto', label: 'Auto', provider: 'Codex App Server' }], default_model_id: 'auto' };
+    else if (path.endsWith('/spaces/space/collections')) data = [collection];
+    else if (path.endsWith('/collections/alpha')) data = collection;
+    else if (path.endsWith('/workspace') || /\/(workspaces|conversations)\//.test(path)) data = workspace;
+    await route.fulfill({ json: data });
+  });
+  await page.goto('/workbench/collections/alpha');
+  const rows = page.locator('.principle-case-row');
+  const detail = page.locator('.principle-inspector');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.first()).toContainText('仅显示已勾选的任务');
+  await expect(rows.nth(1)).toContainText('生成时测试点 TP-1 · 取消后从已完成列表移除');
+  await expect(rows.nth(2)).toContainText('TP-1 · 刷新保留原状态');
+  await expect(rows.last()).toContainText('末步预期 可见两条记录');
+  await expect(rows.last()).not.toContainText('测试点');
+  const notice = page.locator('.principle-canvas').getByTestId('candidate-review-notice').first();
+  const summary = notice.locator('summary').first();
+  await expect(summary).toContainText('1 条待核对说明');
+  await summary.click();
+  await expect(notice.getByText('请核对取消前的状态')).toBeVisible();
+  await summary.click();
+  await rows.first().getByRole('button').first().click();
+  await expect(detail).toContainText('Excel 参考生成');
+  await expect(detail).toContainText('仅显示已勾选的任务');
+  const sources = detail.getByTestId('case-source-details');
+  await expect(sources.locator('summary')).toContainText('规则.md · 列表.png · 示例.xlsx');
+  await sources.locator('summary').click();
+  await expect(sources.getByText('R2 仅统计未完成任务')).toBeVisible();
+  await expect(sources).toContainText('列表.png · 截图识别');
+  await expect(sources).not.toContainText('screenshot_model_observation');
+  await page.keyboard.press('ArrowDown');
+  await expect(detail).toContainText('参考已有用例');
+  await expect(sources.locator('summary')).toContainText('1 条参考用例');
+  if (!await sources.getByText('完成状态切换').isVisible()) await sources.locator('summary').click();
+  await expect(sources.getByText('完成状态切换')).toBeVisible();
+  await expect(detail).toContainText('取消后从已完成列表移除');
+  await expect(detail).not.toContainText('原规划不可用');
+  await page.screenshot({ path: info.outputPath('points.png') });
+  await page.keyboard.press('Escape');
+  await page.getByRole('searchbox', { name: '搜索用例' }).fill('TP-1 刷新');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('重新加载');
+  await expect(rows.first().locator('.principle-case-row__key')).toHaveText('候选 3');
+  await expect(rows.first().getByRole('checkbox', { name: '纳入集合' })).toBeChecked();
+  await expect(rows.first().getByRole('checkbox', { name: '改写或参考 · 重新加载' })).not.toBeChecked();
+  await expect(page.getByRole('button', { name: '采纳入库 4 条' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '另有 3 条筛选外候选会一并纳入' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 840 });
+  await page.getByRole('button', { name: '结果与审阅', exact: true }).click();
+  await expect(rows.first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: info.outputPath('points-mobile.png') });
+});

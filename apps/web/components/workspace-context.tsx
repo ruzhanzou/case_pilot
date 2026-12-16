@@ -10,10 +10,10 @@ export function ContextSwitch({ enabled, disabled, onToggle }: {
 }) {
   const { pick } = useI18n();
   return <button type="button" className={styles.toggle} role="switch" aria-checked={enabled}
-    aria-label="Context Build" title={enabled
+    aria-label={pick("Context Build", "Context Build · 先梳理需求")} title={enabled
       ? pick("Clarify requirements before generating", "生成前梳理需求，有疑问时再追问")
       : pick("Generate directly with Codex", "关闭时由 Codex 直接生成")}
-    disabled={disabled} onClick={onToggle}><i />Context</button>;
+    disabled={disabled} onClick={onToggle}><i />{pick("Context Build", "先梳理需求")}</button>;
 }
 
 export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart, mcp, codex, selected, excelCount,
@@ -41,25 +41,32 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
     here?.status === "ready" && used ? pick("Generate again", "再次生成") :
     here?.status === "ready" ? pick("Generate from Context", "按 Context 生成") :
     waiting ? pick("Submit answer", "提交补充") : pick("Build context", "构建上下文");
-  const sources = here?.sources?.map(source => [source.label, source.locator].filter(Boolean).join(" · ")) ?? [];
+  const sources = here?.sources?.map(source => [source.label,
+    source.locator === "screenshot" ? pick("Screenshot", "截图识别") : source.locator].filter(Boolean).join(" · ")) ?? [];
   const examples = here?.pins?.map(pin => [pin.label, pin.version].join(" · ")) ?? [];
   const missingInput = mode === "assets" && !selected || mode === "excel" && !excelCount;
 
   return <section className={styles.panel} aria-label="Context Pack">
     <header className={styles.row}>
-      <h2>Context Pack</h2>
+      <h2>{pick("Context Pack", "生成依据")}</h2>
       {here && <span className={styles.badge} data-status={here.status}>v{here.version} · {status[here.status]}</span>}
       {codex && <ContextSwitch enabled={enabled} disabled={disabled} onToggle={onToggle} />}
     </header>
     {codex && <>
       <p className={styles.hint}>{enabled
-        ? mcp ? pick("Check available sources first. Only unresolved requirements need your input.", "先查已有资料和知识库，仍有疑问时再请你补充。")
+        ? here?.status === "ready" ? used
+          ? pick("Drafts generated. You can revise them in the case list.", "已生成候选。在用例列表勾选「改写或参考」后，可继续调整。")
+          : pick("Check the rules below. Generating drafts will also create test points.", "请核对下方规则。点击「按 Context 生成」后才会生成测试点和候选用例。")
+          : mcp ? pick("Check available sources first. Only unresolved requirements need your input.", "先查已有资料和知识库，仍有疑问时再请你补充。")
           : pick("Clarify missing rules in chat before generating.", "先梳理需求。缺少关键规则时，会在对话中请你补充。")
-        : pick("Codex generates directly, without this pack.", "Codex 直接生成，不使用 Context Pack。")}</p>
+        : pick("Generate directly from your message and references. Saved context is not used.", "按本次需求和引用资料直接生成候选，不使用已保存的 Context Pack。")}</p>
       <div className={styles.modes}>
         {modes.map(item => <button key={item.id} type="button" aria-pressed={item.id === mode} disabled={disabled}
           onClick={() => onMode(item.id)}><item.icon size={15} />{item.title}</button>)}
       </div>
+      {mode === "requirement" && !review && <div className={styles.row}>
+        <button type="button" disabled={disabled} onClick={onUpload}>{pick("Attach requirements or screenshots", "上传需求或截图")}</button>
+      </div>}
       {mode !== "requirement" && <div className={styles.row}>
         {mode === "assets" ? <><span>{pick(selected + " selected cases", "已选 " + selected + " 条用例")}</span>
           <button type="button" disabled={disabled} onClick={onSearch}><Search size={15} />{pick("Find cases", "查询已有资产")}</button></>
@@ -69,6 +76,10 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
     </>}
     {review && here ? <article className={styles.pack}>
       <h3>{review.scope}</h3>
+      {!!here.unread_images?.length && <p className={styles.question} role="status">{pick(
+        "Screenshots not read: " + here.unread_images.join(", ") + ". Retry by rebuilding or describe the missing details in chat.",
+        "未能读取「" + here.unread_images.join("」「") + "」。可重新构建，或在对话中补充图中信息。"
+      )}</p>}
       {review.question && <div className={styles.question}><MessageCircleQuestion size={17} />
         <div><strong>{pick("Open question", "待补充")}</strong><p>{review.question}</p></div></div>}
       {[
@@ -81,7 +92,8 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
         <ul>{section.rows.map((item, index) => <li key={index}>{item}</li>)}</ul>
       </section> : null)}
       <details>
-        <summary>{pick("Sources and clarifications", "需求与依据")}</summary>
+        <summary>{pick("Sources and clarifications", "需求与依据")}{!!sources.length &&
+          " · " + [...new Set(here.sources.map(source => source.label))].join("、")}</summary>
         <p>{here.goal}</p>
         {here.answers.map((row, i) => <p key={i}>{row.question}<br /><strong>{row.answer}</strong></p>)}
         {[...sources, ...examples].map((row, i) => <p key={i}>{row}</p>)}
@@ -91,7 +103,7 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
         <summary>{pick("Previous test points", "已有测试点")} · {review.test_points.length}</summary>
         <ul>{review.test_points.map((item, i) => <li key={i}>{item}</li>)}</ul>
       </details>}
-    </article> : here?.status === "stale" ? <p className={styles.question} role="status">
+    </article> : enabled && here?.status === "stale" ? <p className={styles.question} role="status">
       {pick("References changed. Rebuild before generating.", "参考资料或选择范围已变化，请重新构建。")}
     </p> : null}
     {codex && <div className={styles.actions}>

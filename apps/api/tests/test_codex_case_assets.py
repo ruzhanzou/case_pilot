@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from casepilot_api.codex_case_assets import CodexCaseAssets, search_terms
+from casepilot_api.codex_context_envelope import model_projection
 
 
 def service():
@@ -24,14 +25,15 @@ def test_results_paginate_without_full_case_content():
     assets = service()
     cid, revision = uuid4(), uuid4()
     assets.db.execute.return_value = [
-        (cid, revision, "电视误触发", "Voice AI", "P1", "功能", ["播放"]),
-        (uuid4(), uuid4(), "电视", "Voice AI", "P1", "功能", []),
+        (cid, "OFF-1", revision, "电视误触发", "Voice AI", "P1", "功能", ["播放"]),
+        (uuid4(), "OFF-2", uuid4(), "电视", "Voice AI", "P1", "功能", []),
     ]
     with patch("casepilot_api.codex_case_assets.authorize") as authorize:
         result = assets.search("电视", ["误触发", "literal_%"], limit=1)
     authorize.assert_called_once_with(assets.db, assets.account, assets.conversation)
     assert result["has_more"]
     assert result["next_offset"] == 1
+    assert result["cases"][0]["case_key"] == "OFF-1"
     assert result["cases"][0]["source_ref"]["revision_id"] == str(revision)
     assert "steps" not in result["cases"][0]
     query = assets.db.execute.call_args.args[0].compile(dialect=postgresql.dialect())
@@ -44,14 +46,33 @@ def test_results_paginate_without_full_case_content():
 def test_detail_denies_unavailable_or_stale_without_fallback():
     assets = service()
     cid, revision = uuid4(), uuid4()
-    assets.db.scalars.return_value.one_or_none.return_value = None
+    assets.db.execute.return_value.one_or_none.return_value = None
     with patch("casepilot_api.codex_case_assets.authorize"):
         result = assets.detail(cid, revision)
     assert result == {"case": None, "status": "not_available_or_revision_changed"}
-    query = assets.db.scalars.call_args.args[0].compile(dialect=postgresql.dialect())
+    query = assets.db.execute.call_args.args[0].compile(dialect=postgresql.dialect())
     assert cid in query.params.values()
     assert revision in query.params.values()
     assert assets.conversation.space_id in query.params.values()
+
+
+def test_oversized_detail_keeps_case_key_and_revision_without_audit_or_full_steps():
+    assets = service()
+    cid = uuid4()
+    revision = SimpleNamespace(
+        id=uuid4(), title="重放", description="", module="Voice AI", priority="P1",
+        case_type="功能", tags=[], preconditions=[], steps=[{"action": "播" * 13000}],
+        source_refs=[{"excerpt": "audit"}],
+    )
+    assets.db.execute.return_value.one_or_none.return_value = ("OFF-3", revision)
+    with patch("casepilot_api.codex_case_assets.authorize"):
+        result = model_projection("get_case_asset", assets.detail(cid, revision.id))
+    assert result["status"] == "detail_truncated"
+    assert result["case"] == {
+        "case_key": "OFF-3", "kind": "asset", "ref": f"asset:{cid}", "version": str(revision.id),
+        "snapshot_truncated": True,
+        "snapshot": {"title": "重放", "module": "Voice AI", "priority": "P1"},
+    }
 
 
 def test_permission_is_checked_even_for_no_searchable_terms():
@@ -123,9 +144,11 @@ async def test_codex_search_tools_via_workbench_http(monkeypatch):
         sid = user["spaces"][0]["id"]
         collection = await post(f"/spaces/{sid}/collections", {"name": "当前集合"})
         another = await post(f"/spaces/{sid}/collections", {"name": "其他集合"})
-        for selected, label in ((collection, "外置音箱重放"), (another, "其他集合外置音箱重放")):
+        for selected, key, label in (
+            (collection, "OFF-1", "外置音箱重放"), (another, "OFF-2", "其他集合外置音箱重放"),
+        ):
             await post(f"/collections/{selected['id']}/test-cases", {
-                "title": label, "steps": [{"action": "操作", "expected": "预期"}],
+                "case_key": key, "title": label, "steps": [{"action": "操作", "expected": "预期"}],
             })
         convo = await post("/conversations", {"collection_id": collection["id"]})
         turn = await post(f"/conversations/{convo['id']}/messages", {
@@ -134,6 +157,7 @@ async def test_codex_search_tools_via_workbench_http(monkeypatch):
         assert [x["tool"] for x in turn["assistant_message"]["metadata"]["workbench_agent"]
                 ["receipts"]] == ["search_case_assets", "get_case_asset"]
         assert calls[0]["title"] == "外置音箱重放"
+        assert calls[0]["case_key"] == calls[1]["case"]["case_key"] == "OFF-1"
         step, = calls[1]["case"]["snapshot"]["steps"]
         assert (step["action"], step["expected"]) == ("操作", "预期")
         assert calls[2]["error_code"] == "not_available_or_revision_changed"

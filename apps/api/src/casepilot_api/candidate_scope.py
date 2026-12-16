@@ -4,6 +4,11 @@ from sqlalchemy import or_, select
 
 from casepilot_api.models import GenerationJob, WorkspaceCandidate
 
+# Older batches can share positions. The UI and the agent must agree on "the third case".
+CANDIDATE_ORDER = (
+    WorkspaceCandidate.position, WorkspaceCandidate.created_at, WorkspaceCandidate.id,
+)
+
 
 def active_candidate_scope(collection_id):
     """Unbound legacy batches and imported drafts stay owned by the conversation."""
@@ -21,3 +26,16 @@ def active_candidate_scope(collection_id):
         .exists()
     )
     return ~foreign_job
+
+
+def current_candidates(conversation):
+    """Choose the latest revision before filtering, so discarded drafts stay hidden."""
+    latest = select(WorkspaceCandidate.id).where(
+        WorkspaceCandidate.conversation_id == conversation.id,
+        active_candidate_scope(conversation.collection_id),
+    ).distinct(WorkspaceCandidate.ref).order_by(
+        WorkspaceCandidate.ref, WorkspaceCandidate.version.desc(),
+    )
+    return select(WorkspaceCandidate).where(
+        WorkspaceCandidate.id.in_(latest), WorkspaceCandidate.status == "candidate",
+    )

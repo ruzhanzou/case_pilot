@@ -10,10 +10,10 @@ export type ExcelCaseColumn = {
 };
 
 const ORIGINAL_COLUMNS = [
-  { key: "title", headers: ["Test_Case_Name", "Title"], required: true },
+  { key: "title", headers: ["Test_Case_Name", "Title", "用例标题", "用例名称"], required: true },
   { key: "description", headers: ["Case Description", "Test Case Description", "Description", "用例描述"], required: false },
-  { key: "test_procedure", headers: ["Test Procedure"], required: true },
-  { key: "validation", headers: ["Test Validation", "Validation", "Vaildtion", "Test Vaildtion"], required: true },
+  { key: "test_procedure", headers: ["Test Procedure", "操作步骤", "测试步骤"], required: true },
+  { key: "validation", headers: ["Test Validation", "Validation", "Vaildtion", "Test Vaildtion", "预期结果"], required: true },
   { key: "automation_info", headers: ["automation_info"], required: false },
 ] as const;
 
@@ -124,7 +124,7 @@ export async function parseTestCaseExcel(
   const originalColumns = [...ORIGINAL_COLUMNS, ...extraColumns].map(column => ({
     ...column, indexes: indexesFor(...column.headers),
   }));
-  const setupIndexes = indexesFor("Test Setup");
+  const setupIndexes = indexesFor("Test Setup", "前置条件");
   const levelIndexes = indexesFor("Level");
   const priorityIndexes = indexesFor("Priority", "优先级");
   const tagIndexes = indexesFor("Tag", "Tags", "标签");

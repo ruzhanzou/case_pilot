@@ -8,12 +8,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from uuid import uuid4
 
 from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from casepilot_api.codex_batch_generation import generate_batch
 from casepilot_api.codex_context_envelope import compact_schema, model_projection
 from casepilot_api.workbench_agent import AgentProviderError, AgentResult, FinalAnswer
 from casepilot_api.workbench_progress import progress_fields
@@ -75,6 +77,8 @@ def run_codex_workbench(
     on_tool_result=None,
     make_server=CodexAppServer,
     context_builder=None,
+    direct_batch=None,
+    batch_effort="",
 ) -> AgentResult:
     namespace = uuid4().hex
     registry = {tool.name: tool for tool in tools}
@@ -100,6 +104,7 @@ def run_codex_workbench(
         "tool_results_utf8_bytes": 0,
     }
     reported_usage = {}
+    batch_stats = []
 
     def event(kind, **payload):
         row = {"type": kind, "sequence": len(events) + 1, **payload}
@@ -132,10 +137,12 @@ def run_codex_workbench(
         if not isinstance(call_id, str) or not call_id or not isinstance(args, dict):
             return {"error_code": "invalid_tool_arguments"}
         try:
-            encoded = json.dumps(args, sort_keys=True, allow_nan=False)
+            encoded = json.dumps(
+                args, sort_keys=True, allow_nan=False, ensure_ascii=False, separators=(",", ":"),
+            ).encode()
         except (ValueError, TypeError):
             return {"error_code": "invalid_tool_arguments"}
-        if len(encoded.encode()) > 64000:
+        if len(encoded) > 64000:
             return {"error_code": "invalid_tool_arguments"}
         signature = (name, encoded)
         if call_id in seen:
@@ -198,8 +205,16 @@ def run_codex_workbench(
             on_tool_result(row)
         return response
 
+    last_poll = 0.0
+
     def observe(method, params):
-        check_cancelled()
+        nonlocal last_poll
+        # Stream deltas can arrive for each token. The tool and commit boundaries
+        # still check unconditionally, regardless of the last stream poll.
+        now = monotonic()
+        if now - last_poll >= 0.25:
+            check_cancelled()
+            last_poll = now
         if method != "thread/tokenUsage/updated":
             return
         usage = params.get("tokenUsage")
@@ -214,6 +229,8 @@ def run_codex_workbench(
         # Local byte counts are not additive provider tokens. No prompt content is recorded.
         return {
             "codex_input_sizes": dict(sizes),
+            **({"codex_batch_groups": batch_stats} if batch_stats else {}),
+            **({"codex_batch_effort": batch_effort} if batch_effort else {}),
             **({"codex_reported_usage": dict(reported_usage)} if reported_usage else {}),
         }
 
@@ -222,30 +239,64 @@ def run_codex_workbench(
         check_cancelled()
         with TemporaryDirectory(prefix="casepilot-codex-") as directory:
             env = {key: value for key, value in os.environ.items() if key in _SAFE_ENV}
-            with make_server(
-                (command, *_SERVER_ARGS), cwd=Path(directory), env=env, timeout=timeout,
-            ) as server:
-                thread_id = server.start_thread(
-                    developer_instructions=instructions,
-                    model=model or None,
-                    ephemeral=True,
-                    disable_environment=True,
-                    dynamic_tools=[] if context_builder else dynamic_tools,
+            if direct_batch:
+                final = generate_batch(
+                    parts=direct_batch, text=messages[-1]["content"],
+                    schema=registry["stage_case_drafts"].input_schema,
+                    instructions=instructions, make_server=make_server,
+                    command=(command, *_SERVER_ARGS), model=model,
+                    directory=directory, env=env, timeout=timeout, invoke=invoke,
+                    event=event, check_cancelled=check_cancelled, usage=reported_usage,
+                    stats=batch_stats, effort=batch_effort,
                 )
-                if context_builder:
-                    final = context_builder.run(
-                        server, thread_id, invoke, event, observe, check_cancelled, tool_limit,
+            else:
+                with make_server(
+                    (command, *_SERVER_ARGS), cwd=Path(directory), env=env, timeout=timeout,
+                ) as server:
+                    thread_id = server.start_thread(
+                        developer_instructions=instructions,
+                        model=model or None,
+                        ephemeral=True,
+                        disable_environment=True,
+                        dynamic_tools=[] if context_builder else dynamic_tools,
                     )
-                else:
-                    event("model_started", turn=1)
-                    turn = server.run_turn(
-                        thread_id,
-                        input_text,
-                        on_tool=invoke,
-                        on_event=observe,
-                        output_schema=_FINAL_SCHEMA,
-                    )
-                    final = FinalAnswer.model_validate_json(turn.text)
+                    if context_builder:
+                        final = context_builder.run(
+                            server, thread_id, invoke, event, observe, check_cancelled, tool_limit,
+                        )
+                    else:
+                        event("model_started", turn=1)
+                        deadline = monotonic() + timeout
+                        turn = server.run_turn(
+                            thread_id,
+                            input_text,
+                            on_tool=invoke,
+                            on_event=observe,
+                            output_schema=_FINAL_SCHEMA,
+                        )
+                        try:
+                            final = FinalAnswer.model_validate_json(turn.text)
+                        except ValidationError:
+                            check_cancelled()
+                            if fatal:
+                                raise AgentProviderError(fatal) from None
+                            remaining = deadline - monotonic()
+                            if remaining <= 0:
+                                raise
+                            # Repair only the final envelope. Never replay a tool or grant
+                            # extra time, even if the prior turn already staged a proposal.
+                            server.timeout = min(remaining, 30.0)
+                            event("model_started", turn=2)
+                            turn = server.run_turn(
+                                thread_id,
+                                "Reformat your previous answer as one JSON object matching the "
+                                "final schema. No markdown or tools. Preserve the observed facts, "
+                                "language and receipts. Do not repeat any operation.",
+                                on_tool=lambda _: {"error_code": "tool_not_allowed"},
+                                on_event=observe,
+                                output_schema=_FINAL_SCHEMA,
+                            )
+                            final = FinalAnswer.model_validate_json(turn.text)
         check_cancelled()
         if fatal:
             raise AgentProviderError(fatal)

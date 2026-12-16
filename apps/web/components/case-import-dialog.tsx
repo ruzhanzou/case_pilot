@@ -45,7 +45,7 @@ export function CaseImportDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ExcelCaseImportPreview | null>(attachment?.preview ?? null);
-  const [defaults, setDefaults] = useState(attachment?.defaults ?? {});
+  const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [target, setTarget] = useState(collections.length ? "" : "new");
   const [newName, setNewName] = useState("");
   const targetId = collection?.id ?? target;
@@ -154,11 +154,11 @@ export function CaseImportDialog({
           {(!preview || !!preview.errors.length) && <div className="case-import__columns">
             <strong>{pick("Required columns", "列要求")}</strong>
             <div>
-              <span className="is-required">Title / Test_Case_Name {pick("required", "必填")}</span>
+              <span className="is-required">Title / Test_Case_Name / 用例标题 / 用例名称 {pick("required", "必填")}</span>
               <span>Description / Case Description / 用例描述 {pick("optional", "选填")}</span>
-              <span>Test Setup</span>
-              <span className="is-required">Test Procedure {pick("required", "必填")}</span>
-              <span className="is-required">Validation / Vaildtion / Test Validation {pick("required", "必填")}</span>
+              <span>Test Setup / 前置条件</span>
+              <span className="is-required">Test Procedure / 操作步骤 / 测试步骤 {pick("required", "必填")}</span>
+              <span className="is-required">Validation / Vaildtion / Test Validation / 预期结果 {pick("required", "必填")}</span>
               <span>automation_info</span>
               {extensions.caseImportFields.map(({ key, headers }) => <span key={key}>{headers[0]}</span>)}
               <span>Priority / Level / 优先级</span>

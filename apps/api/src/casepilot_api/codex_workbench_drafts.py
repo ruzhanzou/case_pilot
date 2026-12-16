@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -20,11 +21,19 @@ from casepilot_agent.codex_voice_generation import (
 from casepilot_agent.skills import voice_design_guidance
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import func
 
+from casepilot_api.candidate_scope import current_candidates
 from casepilot_api.codex_evidence import CodexEvidence, assert_codex_evidence_spans
 from casepilot_api.codex_image_evidence import CodexImages, assert_image_evidence
 from casepilot_api.codex_workbench_runtime import _SAFE_ENV, _SERVER_ARGS, CodexTool
-from casepilot_api.codex_workflow import CoverageSession, duplicate_titles, record_step, workflow
+from casepilot_api.codex_workflow import (
+    CoverageSession,
+    batch_duplicate_error,
+    duplicate_titles,
+    record_step,
+    workflow,
+)
 from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.models import (
     ConversationMessage,
@@ -32,8 +41,34 @@ from casepilot_api.models import (
     GenerationStatus,
     WorkspaceCandidate,
 )
-from casepilot_api.schemas import TestCaseCreate
+from casepilot_api.schemas import SOURCE_REF_EXCERPT_MAX_LENGTH, TestCaseCreate
 from casepilot_api.workbench_selection import selection_state
+
+
+def _strip_citation_markers(text: str, refs: dict) -> str:
+    # Keep business identifiers intact. Only strip citations issued for this turn.
+    cleaned = re.sub(
+        r"（(E-[0-9a-f]{32})）|\((E-[0-9a-f]{32})\)",
+        lambda match: "" if (match[1] or match[2]) in refs else match[0],
+        text,
+    )
+    return cleaned.strip() if cleaned != text and cleaned.strip(" 。.\t\r\n") else text
+
+
+def _draft_schema_errors(error: ValidationError) -> list[dict]:
+    # Extra field names and input values may be private or untrusted. Only send
+    # known schema paths, indices, and validation codes back to the drafting tool.
+    fields = {
+        "cases", "review_notes", "title", "module", "case_type", "priority", "tags",
+        "preconditions", "steps", "action", "expected", "evidence_ids",
+    }
+    return [
+        {
+            "path": [k if isinstance(k, int) or k in fields else "?" for k in issue["loc"]],
+            "type": issue["type"],
+        }
+        for issue in error.errors(include_input=False, include_context=False, include_url=False)[:4]
+    ]
 
 
 class CodexCaseDrafts:
@@ -60,7 +95,9 @@ class CodexCaseDrafts:
         self.images = CodexImages(bridge, settings, self.evidence)
         self.batch_id = uuid4()
         # Search and edit shortcuts do not expose generation tools or need the optional bundle.
-        self.action = getattr(getattr(bridge, "payload", None), "workbench_action", None)
+        payload = getattr(bridge, "payload", None)
+        self.action = getattr(payload, "workbench_action", None)
+        self.requested_count = getattr(payload, "requested_case_count", None)
         needs_design = self.action not in {"search", "rewrite", "regenerate", "coverage"}
         self.phased = getattr(settings, "codex_voice_phases_enabled", False)
         self.skills = (
@@ -77,9 +114,15 @@ class CodexCaseDrafts:
     def design_instructions(self):
         # A Context Pack confirmation can be just "生成". Use the bound goal and answers
         # to select methods, never interpolate untrusted content into developer instructions.
+        count_instruction = (
+            f"\nThe user set the batch size to exactly {self.requested_count} NEW cases. "
+            "This overrides counts in previous turns, references and messages. "
+            "If unsupported, ask for the missing facts instead of staging a partial batch.\n"
+            if self.requested_count is not None else ""
+        )
         if self.phased:
-            return self.guidance()
-        instructions = self.request.instructions
+            return count_instruction + self.guidance()
+        instructions = count_instruction + self.request.instructions
         hints = voice_design_guidance(self.bridge.payload.content)
         if not hints and self.pack:
             hints = voice_design_guidance(
@@ -163,6 +206,23 @@ class CodexCaseDrafts:
         )
 
     def tool(self):
+        schema = self._generation_schema(self.request.output_schema)
+        if self.requested_count is not None:
+            schema["properties"]["cases"].update(
+                minItems=self.requested_count, maxItems=self.requested_count,
+            )
+        item = schema["$defs"]["_Case"]
+        item["properties"]["test_point"] = {
+            "type": "string", "minLength": 1, "maxLength": 400,
+            "description": "用一句话描述本用例的测试点，写明触发条件和有依据的可观察结果。",
+        }
+        item["required"].append("test_point")
+        if self.action in (None, "reference_excel"):
+            item["properties"]["excel_reference_id"] = {
+                "type": "string", "pattern": "^E-[a-f0-9]{32}$",
+                "description": "仅参考 Excel 写法时，每条在此填已读表格的 evidence_id，"
+                               "步骤预期另引需求依据。",
+            }
         return CodexTool(
             "stage_case_drafts",
             "Stage a review-only batch of new test cases for the current collection, not final "
@@ -170,7 +230,7 @@ class CodexCaseDrafts:
             "submit empty placeholders or use this tool to edit/delete existing cases. "
             "Model self-check is not independent review. Call once after checking the assets "
             "the user requested to reuse or de-duplicate.",
-            self._generation_schema(self.request.output_schema),
+            schema,
             self.stage,
             effect="prepare",
         )
@@ -204,6 +264,8 @@ class CodexCaseDrafts:
             self.requirement = "\n".join([self.pack["goal"], *answers, self.requirement])
             if len(self.requirement) > 24000:
                 raise HTTPException(422, "generation_requirement_invalid")
+        if self.requested_count is not None:
+            self.requirement += f"\n本次只新增 {self.requested_count} 条独立用例。"
         self.report = None
         from_excel = action == "reference_excel" or (
             reference and not action and self.excel_refs()
@@ -380,6 +442,31 @@ class CodexCaseDrafts:
         collection_id, _ = self._scope()
         if collection_id is None:
             return {"error_code": "conversation_collection_required"}
+        # Keep the workbench objective separate from the shared draft schema.
+        # Older tool calls may lack it. Never fabricate a link to a planning ID.
+        rows = args.get("cases")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return {"error_code": "generation_output_invalid"}
+        points, examples = [], []
+        excel_refs = self.excel_refs()
+        args["cases"] = []
+        for row in rows:
+            case = dict(row)
+            if "excel_reference_id" in case:
+                key = case.pop("excel_reference_id")
+                if (self.mode != "reference_excel" or not isinstance(key, str)
+                        or key not in excel_refs):
+                    return {"error_code": "invalid_excel_reference_id"}
+                examples.append(key)
+            else:
+                examples.append(None)
+            point = case.pop("test_point", "")
+            if "test_point" in row and (
+                not isinstance(point, str) or not point.strip() or len(point) > 400
+            ):
+                return {"error_code": "generation_output_invalid"}
+            points.append(point.strip())
+            args["cases"].append(case)
         try:
             request = build_generation_request(
                 self.requirement, max_cases=self.request.max_cases,
@@ -387,26 +474,45 @@ class CodexCaseDrafts:
             )
             result = validate_generation_output(args, request)
         except VoiceGenerationError as error:
+            if (error.code == "generation_output_invalid"
+                    and isinstance(error.__cause__, ValidationError)):
+                return {
+                    "error_code": error.code,
+                    "issues": _draft_schema_errors(error.__cause__),
+                    "message": "Correct the indicated fields. Use 1–4 steps per case and "
+                               "priority P0, P1 or P2. No drafts saved.",
+                }
             return {"error_code": error.code}
-        return self._stage_result(result)
+        return self._stage_result(result, points, examples)
 
-    def _stage_result(self, result):
+    def _stage_result(self, result, points=None, examples=None):
+        if self.requested_count is not None and len(result.cases) != self.requested_count:
+            return {
+                "error_code": "requested_case_count_mismatch",
+                "requested_case_count": self.requested_count,
+                "received_case_count": len(result.cases),
+                "message": "No drafts saved. Correct the count or explain the missing evidence.",
+            }
         if not result.cases:
             return {"error_code": "no_reviewable_case_drafts", "review_notes": result.review_notes}
         try:
-            snapshots = self._validate_persistable_cases(result)
+            snapshots = self._validate_persistable_cases(result, examples)
         except ValidationError:
             return {"error_code": "generation_candidate_schema_invalid"}
         self.bridge.current_payload()
         if self.mode == "fill_gaps" and len(self.gaps) != len(snapshots):
             return {"error_code": "one_gap_id_per_case_required"}
         if self.mode == "reference_excel" and any(
-            not (self.excel_refs() & {key for step in steps for key in step})
-            for steps in result.step_evidence_ids
+            not snapshot.get("excel_reference_id")
+            and not (self.excel_refs() & {key for step in steps for key in step})
+            for snapshot, steps in zip(snapshots, result.step_evidence_ids, strict=True)
         ):
             return {"error_code": "cite_excel_reference_per_case"}
-        if self.coverage.read or self.mode in {"fill_gaps", "reference", "reference_excel"}:
-            duplicates = duplicate_titles(self.bridge, snapshots)
+        if duplicate := batch_duplicate_error(snapshots):
+            return duplicate
+        check_drafts = self.mode in {"fill_gaps", "reference", "reference_excel"}
+        if self.coverage.read or check_drafts:
+            duplicates = duplicate_titles(self.bridge, snapshots, check_drafts=check_drafts)
             if duplicates:
                 return {"error_code": "existing_coverage_duplicate", "matches": duplicates}
         if self.mode == "fill_gaps":
@@ -416,6 +522,10 @@ class CodexCaseDrafts:
                 snapshot["coverage_point"] = next(
                     p["point"] for p in self.report["points"] if p["id"] == gap
                 )
+        elif points is not None:
+            for snapshot, point in zip(snapshots, points, strict=True):
+                if point:
+                    snapshot["test_point"] = point
         if self.mode == "reference":
             selected = selection_state(self.bridge.conversation)["items"]
             for snapshot in snapshots:
@@ -432,21 +542,35 @@ class CodexCaseDrafts:
             "requires_human_review": True,
         }
 
-    def _validate_persistable_cases(self, result):
+    def _validate_persistable_cases(self, result, examples=None):
         snapshots = []
         for draft, evidence_by_step in zip(result.cases, result.step_evidence_ids, strict=True):
             snapshot = draft.model_dump(mode="json")
+            snapshot["preconditions"] = [
+                _strip_citation_markers(text, self.evidence.refs)
+                for text in snapshot["preconditions"]
+            ]
             # REQ-1 is a prompt-local citation label, not a knowledge source UUID.
             # Preserve it per step and use a real CasePilot message as the locator.
             for ref in snapshot["source_refs"]:
                 if ref["source_id"] == "REQ-1":
                     ref["source_id"] = None
+                    if self.requested_count and not self.pack and not self.report:
+                        # Show the actual requirement, without the injected batch-size hint.
+                        ref["excerpt"] = self.bridge.payload.content[:SOURCE_REF_EXCERPT_MAX_LENGTH]
                     message_id = (self.report["message_id"] if self.report
                                   else self.bridge.durable_run.root_message_id)
                     if self.pack:
                         message_id = self.pack["origin"]
                         ref["label"] = f"Context Pack v{self.bridge.payload.context_pack_version}"
                     ref["locator"] = f"conversation_message:{message_id}"
+            # A template can guide structure without substantiating a business rule.
+            example = examples[len(snapshots)] if examples else None
+            if example:
+                source = self.evidence.refs[example].model_dump(mode="json")
+                if source not in snapshot["source_refs"]:
+                    snapshot["source_refs"].append(source)
+                snapshot["excel_reference_id"] = example
             TestCaseCreate.model_validate(snapshot)
             snapshots.append({
                 **snapshot,
@@ -468,6 +592,9 @@ class CodexCaseDrafts:
         if self.report:
             self.coverage.validate(self.report)
         spans = self.evidence.cited_spans(self.result)
+        for snapshot in self.snapshots:
+            if key := snapshot.get("excel_reference_id"):
+                spans[key] = self.evidence.spans[key]
         assert_reference_binding(db, account, conversation, self.binding)
         assert_codex_evidence_spans(db, conversation.space_id, spans, lock=True)
         image_evidence = self.images.cited(self.result)
@@ -479,6 +606,7 @@ class CodexCaseDrafts:
             input_payload={
                 "conversation_id": str(conversation.id),
                 "reference_binding": self.binding,
+                "requested_case_count": self.requested_count,
                 **({"context_pack": self.pack,
                     "context_pack_version": self.bridge.payload.context_pack_version}
                    if self.pack else {}),
@@ -497,10 +625,16 @@ class CodexCaseDrafts:
         db.add(job)
         db.flush()
         candidates = []
+        # The workbench turn holds the conversation lock. Append the batch without
+        # renumbering existing drafts or changing their batch-local references.
+        last = db.scalar(current_candidates(conversation).with_only_columns(
+            func.max(WorkspaceCandidate.position),
+        ))
+        start = 0 if last is None else last + 1
         for pos, snapshot in enumerate(self.snapshots):
             candidate = WorkspaceCandidate(
                 conversation_id=conversation.id, generation_job_id=job.id,
-                ref=f"codex-{job.id.hex}-{pos + 1}", version=1, position=pos,
+                ref=f"codex-{job.id.hex}-{pos + 1}", version=1, position=start + pos,
                 created_by=account.id, status="candidate", included=True,
                 snapshot=deepcopy(snapshot),
             )
@@ -514,12 +648,20 @@ class CodexCaseDrafts:
             "type": "generation", "status": "awaiting_review", "mode": self.mode,
             **({"context_pack_version": self.bridge.payload.context_pack_version}
                if self.pack else {}),
+            **({"requested_case_count": self.requested_count} if self.requested_count else {}),
             "candidate_ids": [str(candidate.id) for candidate in candidates],
             "candidate_count": len(candidates), "batch_id": str(job.id),
             "requires_human_review": True, "independent_reviewed": self.phase_report is not None,
-            "review_notes": [note[:500] for note in self.result.review_notes[:4]],
+            "review_notes": [
+                _strip_citation_markers(note, self.evidence.refs)[:500]
+                for note in self.result.review_notes[:4]
+            ],
             **({"phase_review": {
                 "mode": self.phase_report["mode"], "findings": self.phase_report["findings"][:4],
+                "test_points": {
+                    key: {"objective": point["objective"]}
+                    for key, point in self.phase_report["test_points"].items()
+                },
                 "usage": self.phase_report["usage"],
             }} if self.phase_report is not None else {}),
         }
