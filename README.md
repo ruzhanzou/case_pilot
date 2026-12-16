@@ -88,12 +88,32 @@ compose.yaml              本地 Docker Compose
 
 在内部仓库使用 Codex 时，[仓库指引](./AGENTS.md) 和 [企业开发约定](./enterprise/AGENTS.md) 提供目录规则与验收要求。外部主线使用 `master`，未安装扩展时沿用现有界面和接口。同步方式见 [企业扩展与上游同步指南](./docs/enterprise-extensions.md)。
 
+## Windows 本机启动（不用 Docker）
+
+按[本机启动说明](./scripts/windows/README.md)准备 Python 3.13 或 3.14、x64 Node.js 24、pnpm 11、PostgreSQL 和 Redis。确认数据库连接后，在仓库根目录的 PowerShell 中运行以下命令之一。
+
+```powershell
+# 仅本机访问
+.\scripts\windows\Start-CasePilotQGenie.ps1
+
+# 可信局域网访问，将示例 IP 换成 ipconfig 显示的本机内网 IPv4
+.\scripts\windows\Start-CasePilotQGenie.ps1 -LanAddress 192.168.1.100
+```
+
+脚本自动安装项目依赖、执行数据库迁移、构建 Web 并启动应用。等待终端打印访问地址，默认打开 <http://127.0.0.1:3000>，局域网模式统一使用打印的 IP 地址。启动成功后会更新 `.env.local` 中的地址配置，默认不改防火墙。
+
+停止时可在启动窗口按 Ctrl+C，或在另一个 PowerShell 窗口从同一仓库根目录运行以下命令。PostgreSQL 和 Redis 会继续运行。
+
+```powershell
+.\scripts\windows\Stop-CasePilotQGenie.ps1
+```
+
 ## 使用 Docker 启动
 
 ### Windows 10/11（推荐）
 
-Windows 上推荐使用 Docker Desktop，不建议直接在原生 PowerShell/CMD 中分别安装
-PostgreSQL、Redis、Python 和 Celery。
+Windows 上可使用 Docker Desktop 一起运行数据库、Redis 和应用。已备好本机环境时，
+也可以使用上面的 [PowerShell 脚本](./scripts/windows/Start-CasePilotQGenie.ps1)。
 
 要求：
 
