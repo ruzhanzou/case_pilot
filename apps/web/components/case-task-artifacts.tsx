@@ -19,6 +19,7 @@ import { useI18n } from "@/lib/i18n";
 
 type Props = {
   readOnly?: boolean;
+  aiReview?: { unsaved: boolean };
   generationProgress?: GenerationStage | null;
   task: WorkspaceTask;
   conversation: ConversationDto;
@@ -35,7 +36,7 @@ type Props = {
   onReviewChanges?: () => void;
 };
 
-export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, cases, onLocate, onToggleCandidate, onCommit, onBrief, onPoint, onGenerate, onRefine, onReviewChanges, generationProgress, pendingCandidateRefs = [] }: Props) {
+export function CaseTaskArtifacts({ readOnly = false, aiReview, task, conversation, busy, cases, onLocate, onToggleCandidate, onCommit, onBrief, onPoint, onGenerate, onRefine, onReviewChanges, generationProgress, pendingCandidateRefs = [] }: Props) {
   const { pick } = useI18n();
   const [candidateSearch, setCandidateSearch] = useState("");
   const [filters, setFilters] = useState(emptyCaseFilters);
@@ -55,6 +56,7 @@ export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, 
   const currentBrief = conversation.test_briefs.at(-1);
   const canConfirmBrief = !readOnly && brief && brief.id === currentBrief?.id && conversation.context.phase === "brief_review" && !brief.content.open_questions.some((item) => item.blocking);
   const canEdit = !readOnly && candidates.some((item) => item.status === "candidate") && !["cancelled", "not_applied"].includes(task.status);
+  const batchIds = new Set(candidates.map(item => item.id));
   const selected = candidates.filter(item => item.status === "candidate" && item.included);
   const needsReview = selected.some(item => pendingCandidateRefs.includes(item.ref));
   const canCommit = canEdit && !needsReview && selected.length > 0;
@@ -85,7 +87,11 @@ export function CaseTaskArtifacts({ readOnly = false, task, conversation, busy, 
       <small>{pick("Completed cases appear below after basic checks. Review them before accepting; unresolved items will be listed.", "通过基础校验的用例会展示在下方；生成结束后请人工审核再采纳，未完成项会单独列出。")}</small>
     </section>}
     {candidates.length > 0 && <section id={review.listId} className="task-result-cases" data-testid="workspace-case-sources" aria-label={pick("Candidate results", "候选结果")}>
-      <CandidateReviewNotice conversation={conversation} candidates={candidates} />
+      <CandidateReviewNotice conversation={conversation} candidates={candidates}
+        aiReview={canEdit && aiReview ? {
+          ...aiReview, conversationId: conversation.id, scope: "batch",
+          candidates: conversation.candidates.filter(item => batchIds.has(item.id)),
+        } : undefined} />
       <header>
         <div className="task-candidate-overview"><h4><span className="task-candidate-count">{candidates.filter(item => !["archived", "discarded"].includes(item.status)).length}</span> {pick("candidate cases", "条候选用例")}</h4><span className="task-candidate-stats">{pick(`${candidates.filter(item => item.status === "candidate").length} awaiting review · ${candidates.filter(item => item.status === "incorporated").length} added`, `待审阅 ${candidates.filter(item => item.status === "candidate").length} · 已纳入 ${candidates.filter(item => item.status === "incorporated").length}`)}</span></div>
         {canEdit && <div className="task-candidate-actions">

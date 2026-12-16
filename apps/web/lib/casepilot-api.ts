@@ -504,11 +504,28 @@ export type PlanningCaseLinkDto = {
 export type CandidateGenerationReviewDto = {
   authority: "server_generation_job";
   generation_job_id: string;
+  ai_review_available?: boolean;
   status: "pending_manual" | "not_assessed";
   independent_quality_verified: false;
   structural_passed: boolean | null;
   grounding_status: "unverified" | "model_reviewed" | "unknown";
   issues: { code: string; message: string; object_id: string | null; severity: string }[];
+};
+
+type CandidateReviewTarget = Pick<WorkspaceCandidateDto, "id" | "version" | "ref">;
+
+export type CandidateAIReviewDto = {
+  id: string;
+  created_at: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  total_count: number;
+  reviewed_count: number;
+  error_code: string | null;
+  candidates: CandidateReviewTarget[];
+  results: (CandidateReviewTarget & {
+    grounding_status: "model_reviewed" | "unverified" | "not_needed";
+    issues: { code: string; message: string; severity: string }[];
+  })[];
 };
 
 export type ConversationDto = {
@@ -901,6 +918,8 @@ const publicErrors: Record<string, string> = {
   source_task_not_ready: "来源任务尚未完成，请等待结果后继续。",
   revision_conflict: "该用例刚被其他成员修订，请刷新并基于最新版本重试。",
   candidate_changed: "该候选刚被其他成员更新，已停止覆盖，请刷新后重试。",
+  candidate_version_conflict: "候选版本或范围已变化，请刷新工作区后重新审阅。",
+  candidate_review_running: "已有其他候选正在审阅，请稍后重试。",
   invalid_workspace_candidate: "候选内容不完整，请检查名称、步骤和预期结果。",
   candidate_changes_need_review: "所选候选存在待审阅的 AI 修改，请先采纳或丢弃建议，再纳入正式集合。",
   change_item_needs_completion: "这条建议未完成本轮修改，不能采纳。请重试完善，或丢弃建议并保留原内容。",
@@ -1395,6 +1414,20 @@ export function updateWorkspaceCandidate(
       included: input.included,
     }),
   });
+}
+
+export function startCandidateReview(
+  conversationId: string,
+  candidates: CandidateReviewTarget[],
+): Promise<CandidateAIReviewDto> {
+  return apiRequest(`/api/v1/conversations/${conversationId}/candidate-reviews`, {
+    method: "POST",
+    body: JSON.stringify({ candidates: candidates.map(({ id, version }) => ({ id, version })) }),
+  });
+}
+
+export function latestCandidateReview(conversationId: string, signal: AbortSignal): Promise<CandidateAIReviewDto | null> {
+  return apiRequest(`/api/v1/conversations/${conversationId}/candidate-reviews/latest`, { signal, cache: "no-store" });
 }
 
 export function commitWorkspaceCandidates(

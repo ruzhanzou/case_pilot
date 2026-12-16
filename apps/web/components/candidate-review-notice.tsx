@@ -1,21 +1,26 @@
 "use client";
 
 import type { ConversationDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
-import { candidateReviewGroups } from "@/lib/candidate-generation-review";
+import { aiReviewCandidates, candidateReviewGroups } from "@/lib/candidate-generation-review";
+import { CandidateAIReview, type CandidateAIReviewProps } from "@/components/candidate-ai-review";
 import { useI18n } from "@/lib/i18n";
 
-/** Visible at every candidate-adoption entry, without introducing another workflow. */
-export function CandidateReviewNotice({ conversation, candidates }: {
+/** Adoption notes keep their own scope, independent of the optional AI review. */
+export function CandidateReviewNotice({ conversation, candidates, aiReview }: {
   conversation: Pick<ConversationDto, "generation_reviews" | "messages">;
   candidates: WorkspaceCandidateDto[];
+  aiReview?: CandidateAIReviewProps;
 }) {
   const { pick } = useI18n();
   const groups = candidateReviewGroups(conversation, candidates);
-  if (!groups.length) return null;
+  const targets = aiReview ? aiReviewCandidates(conversation, aiReview.candidates) : [];
+  if (!groups.length && !targets.length) return null;
   const noteCount = groups.reduce((count, group) => count + group.notes.length, 0);
   return <aside role="note" className="task-generation-notes" data-testid="candidate-review-notice">
-    <details open={groups.some(group => group.notes.some(note => note.severity === "error"))}>
-    <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {candidates.length} {pick("candidates", "条候选")}
+    {groups.length > 0 && <details open={groups.some(group => group.notes.some(note => note.severity === "error"))}>
+    <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {targets.length > 0 && aiReview?.scope === "all"
+      ? pick(`${candidates.length} selected`, `已勾选 ${candidates.length} 条`)
+      : pick(`${candidates.length} candidates`, `${candidates.length} 条候选`)}
       {noteCount > 0 && pick(` · Review notes (${noteCount})`, ` · ${noteCount} 条待核对说明`)}</summary>
     <p>{pick("Accepting saves cases; it does not certify business expectations or coverage. Review the content and sources before accepting.", "采纳仅保存用例，不代表业务预期或覆盖已认证。请先审阅内容与原始依据。")}</p>
     {groups.map(group => <div key={group.key}>
@@ -28,6 +33,7 @@ export function CandidateReviewNotice({ conversation, candidates }: {
         <ul>{group.notes.map((note, index) => <li key={`${note.code}:${index}`}>{note.severity === "error" && <strong>{pick("Recorded error", "记录的错误")} · </strong>}{note.objectId && <span>{pick("Linked item", "关联项")} {note.objectId} · </span>}{note.message}</li>)}</ul>
       </details>}
     </div>)}
-    </details>
+    </details>}
+    {aiReview && targets.length > 0 && <CandidateAIReview key={aiReview.conversationId} {...aiReview} candidates={targets} />}
   </aside>;
 }

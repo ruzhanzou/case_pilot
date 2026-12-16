@@ -1,27 +1,156 @@
-"""Expose generated candidates' review limits, never confer quality certification."""
+"""Run optional reviews on frozen drafts without touching the conversation workflow."""
 
-from sqlalchemy import select
+from datetime import UTC
 
-from casepilot_api.models import GenerationJob, GenerationJobStage
-from casepilot_api.schemas import CandidateGenerationReview, CandidateReviewIssue
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import defer
+
+from casepilot_api.candidate_scope import CANDIDATE_ORDER, current_candidates
+from casepilot_api.generation import public_error_code
+from casepilot_api.models import GenerationJob, GenerationJobStage, WorkspaceCandidate
+from casepilot_api.schemas import (
+    CandidateGenerationReview,
+    CandidateReviewIssue,
+    CandidateReviewView,
+)
+from casepilot_api.task_outbox import enqueue_task
+
+
+def _source_jobs(conversation, job_ids):
+    return select(GenerationJob).where(
+        GenerationJob.id.in_(job_ids),
+        GenerationJob.account_id == conversation.account_id,
+        GenerationJob.space_id == conversation.space_id,
+        GenerationJob.operation == "generate",
+        GenerationJob.input_payload["conversation_id"].astext == str(conversation.id),
+    )
+
+
+def _review_available(conversation, job):
+    if not job or not conversation.collection_id or job.collection_id != conversation.collection_id:
+        return False
+    data = job.input_payload
+    return (
+        job.status == "completed"
+        and data.get("output_contract") == "case_batch_v2"
+        and data.get("persist_cases") is False
+        and data.get("runtime") != "codex_app_server"
+        and not data.get("integration_generation_id")
+        and bool(data.get("confirmed_plan"))
+    )
+
+
+def _latest_review(conversation):
+    return (
+        select(GenerationJob)
+        .where(
+            GenerationJob.operation == "review_candidates",
+            GenerationJob.account_id == conversation.account_id,
+            GenerationJob.space_id == conversation.space_id,
+            GenerationJob.collection_id == conversation.collection_id,
+            GenerationJob.input_payload["review_conversation_id"].astext == str(conversation.id),
+        )
+        .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc())
+        .limit(1)
+    )
+
+
+def latest_review_view(db, conversation):
+    # Strip the often large step and evidence snapshots in PostgreSQL on every poll.
+    rows = func.jsonb_array_elements(GenerationJob.input_payload["candidates"]).table_valued(
+        "value"
+    )
+    identities = select(func.jsonb_agg(rows.c.value.op("-")("snapshot"))).scalar_subquery()
+    row = db.execute(
+        _latest_review(conversation).with_only_columns(
+            GenerationJob.id,
+            GenerationJob.created_at,
+            GenerationJob.status,
+            GenerationJob.error_code,
+            GenerationJob.output_payload,
+            identities.label("candidates"),
+        )
+    ).one_or_none()
+    return _review_view(row, row.candidates) if row else None
+
+
+def _review_view(job, candidates):
+    results = job.output_payload.get("results", [])
+    return CandidateReviewView(
+        id=job.id,
+        created_at=job.created_at.astimezone(UTC),
+        status=job.status,
+        total_count=len(candidates),
+        reviewed_count=len(results),
+        error_code=public_error_code(job.error_code),
+        candidates=candidates,
+        results=results,
+    )
+
+
+def queue_review(db, conversation, targets):
+    """Caller locks the conversation to serialize double clicks and collection switches."""
+    versions = {item.id: item.version for item in targets}
+    candidates = list(
+        db.scalars(
+            current_candidates(conversation)
+            .where(WorkspaceCandidate.id.in_(versions))
+            .order_by(*CANDIDATE_ORDER)
+            .with_for_update()
+        )
+    )
+    if len(versions) != len(targets) or versions != {c.id: c.version for c in candidates}:
+        raise HTTPException(409, "candidate_version_conflict")
+    source_ids = {c.generation_job_id for c in candidates}
+    sources = db.scalars(
+        _source_jobs(conversation, source_ids).options(defer(GenerationJob.output_payload))
+    )
+    if source_ids != {s.id for s in sources if _review_available(conversation, s)}:
+        raise HTTPException(409, "candidate_version_conflict")
+    snapshots = [
+        {
+            "id": str(c.id),
+            "version": c.version,
+            "ref": c.ref,
+            "generation_job_id": str(c.generation_job_id),
+            "snapshot": c.snapshot,
+        }
+        for c in candidates
+    ]
+    previous = db.scalar(_latest_review(conversation))
+    results = []
+    if previous:
+        unchanged = previous.input_payload["candidates"] == snapshots
+        if previous.status in {"queued", "running"}:
+            if unchanged:
+                return _review_view(previous, snapshots)
+            raise HTTPException(409, "candidate_review_running")
+        if unchanged and previous.status in {"failed", "cancelled"}:
+            results = previous.output_payload.get("results", [])
+    # No active_job_id, chat message or conversation operation. Generation, edits
+    # and adoption continue to use their existing independent write guards.
+    job = GenerationJob(
+        account_id=conversation.account_id,
+        space_id=conversation.space_id,
+        collection_id=conversation.collection_id,
+        operation="review_candidates",
+        status="queued",
+        stage="queued",
+        input_payload={"review_conversation_id": str(conversation.id), "candidates": snapshots},
+        output_payload={"results": results},
+    )
+    db.add(job)
+    db.flush()
+    enqueue_task(db, "casepilot.agent.review_candidates", [str(job.id)], task_id=job.id)
+    return _review_view(job, snapshots)
 
 
 def generation_reviews(db, conversation, candidates):
     job_ids = {item.generation_job_id for item in candidates if item.generation_job_id}
     if not job_ids:
         return {}
-    jobs = {
-        job.id: job
-        for job in db.scalars(
-            select(GenerationJob).where(
-                GenerationJob.id.in_(job_ids),
-                GenerationJob.account_id == conversation.account_id,
-                GenerationJob.space_id == conversation.space_id,
-                GenerationJob.operation == "generate",
-                GenerationJob.input_payload["conversation_id"].astext == str(conversation.id),
-            )
-        )
-    }
+    jobs = {job.id: job for job in db.scalars(_source_jobs(conversation, job_ids))}
     history = {}
     for job_id, _attempt, checks in db.execute(
         select(
@@ -102,6 +231,7 @@ def generation_reviews(db, conversation, candidates):
         grounding = quality.get("grounding_status")
         result[str(job_id)] = CandidateGenerationReview(
             generation_job_id=job_id,
+            ai_review_available=_review_available(conversation, job),
             status="pending_manual" if quality and not malformed else "not_assessed",
             structural_passed=(
                 quality.get("structural_passed")

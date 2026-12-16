@@ -298,6 +298,7 @@ def recover_unclaimed_deliveries() -> dict[str, int]:
                             task_outbox.c.task_name.in_(
                                 [
                                     "casepilot.agent.generate",
+                                    "casepilot.agent.review_candidates",
                                     "casepilot.agent.draft_brief",
                                     "casepilot.agent.rewrite",
                                     "casepilot.agent.rewrite_batch",
@@ -1025,6 +1026,7 @@ def recover_interrupted_jobs() -> dict[str, int]:
                     generation_jobs.c.operation.in_(
                         [
                             "generate",
+                            "review_candidates",
                             "draft_brief",
                             "rewrite",
                             "conversation_modify",
@@ -2091,6 +2093,160 @@ def draft_test_brief(job_id: str) -> dict[str, Any]:
         raise
 
 
+def _generation_request(payload: dict[str, Any]) -> GenerationRequest:
+    """Restore the original source provenance for generation and later review."""
+    return GenerationRequest(
+        test_object=str((payload.get("confirmed_test_brief") or {}).get("test_object") or ""),
+        prompt=str(payload["prompt"]),
+        prompt_origin=payload.get(
+            "prompt_origin", "unknown" if "confirmed_test_brief" in payload else "provided"
+        ),
+        explicit_user_sources=list(payload.get("explicit_user_sources", [])),
+        markdown_content=str(payload.get("markdown_content", "")),
+        markdown_origin=generation_markdown_origin(payload),
+        file_names=list(payload.get("file_names", [])),
+        conversation_memory=list(payload.get("conversation_memory", [])),
+        model_id=str(payload.get("model_id", "auto")),
+        confirmed_plan=dict(payload.get("confirmed_plan") or {}),
+        defer_candidate_review=(
+            payload.get("output_contract") == "case_batch_v2"
+            and bool(payload.get("conversation_id"))
+            and bool(payload.get("confirmed_plan"))
+            and payload.get("persist_cases") is False
+            and not payload.get("integration_generation_id")
+            and payload.get("runtime") != "codex_app_server"
+        ),
+        output_contract=str(payload.get("output_contract", "legacy")),
+    )
+
+
+def _review_source(store, job, source_id):
+    with store.connection() as connection:
+        source = store.get_job(connection, UUID(source_id))
+    payload = source["input_payload"]
+    if (
+        source["operation"] != "generate"
+        or source["status"] != "completed"
+        or any(job[key] != source[key] for key in ("account_id", "space_id", "collection_id"))
+        or payload.get("conversation_id") != job["input_payload"]["review_conversation_id"]
+    ):
+        raise ValueError("invalid_review_source")
+    request = _generation_request(payload)
+    if not request.defer_candidate_review:
+        raise ValueError("invalid_review_source")
+    conditions = payload.get("answers", {}).get("case_allocation_conditions")
+    if conditions:
+        request.conversation_memory.append({"role": "user", "content": conditions})
+    provider = create_provider(settings.provider)
+    bind_job_images(provider, store, source)
+    return request, provider
+
+
+@celery_app.task(name="casepilot.agent.review_candidates")
+@guarded_job
+def review_candidates(job_id: str) -> dict[str, Any]:
+    """Review frozen drafts without taking ownership of the conversation or writing cases."""
+    from casepilot_agent.compact_generation import (
+        BATCH_CONCURRENCY,
+        BATCH_SIZE,
+        review_candidate_batch,
+        validate_stage_result,
+    )
+
+    parsed_id = UUID(job_id)
+    store = JobStore(settings.database_url, settings.redis_url)
+    with store.connection() as connection:
+        job = store.claim_job(connection, parsed_id, stage="reviewing")
+        if job is None:
+            return {"job_id": job_id, "status": "duplicate_ignored"}
+        if job["operation"] != "review_candidates":
+            raise ValueError("invalid_review_job")
+    candidates = job["input_payload"]["candidates"]
+    results = {r["id"]: r for r in job["output_payload"].get("results", [])}
+    sources: dict[str, list[dict]] = {}
+    for candidate in candidates:
+        if candidate["id"] not in results:
+            sources.setdefault(candidate["generation_job_id"], []).append(candidate)
+
+    # analyze_batches propagates the execution guard to worker threads. Serialize
+    # access to that connection, never the model calls.
+    progress_lock = RLock()
+
+    def check_cancelled():
+        with progress_lock:
+            ensure_not_cancelled(store, parsed_id)
+
+    def save(_index, batch, findings):
+        for item, finding in zip(batch, findings, strict=True):
+            results[item["id"]] = {
+                **finding,
+                **{key: item[key] for key in ("id", "ref", "version")},
+            }
+        ordered = [results[item["id"]] for item in candidates if item["id"] in results]
+        with progress_lock, store.connection() as connection:
+            lock_active_job(store, connection, parsed_id)
+            store.update_job(connection, parsed_id, output_payload={"results": ordered})
+
+    def review_source(source_id, rows):
+        check_cancelled()
+        request, provider = _review_source(store, job, source_id)
+        provider.request_guard = check_cancelled
+
+        def execute_stage(stage, instruction, stage_input, result_type, model_id):
+            check_cancelled()
+            started = monotonic()
+            try:
+                result, usage = provider.complete(
+                    stage=stage,
+                    instruction=instruction,
+                    payload=stage_input,
+                    result_type=result_type,
+                    model_id=model_id,
+                )
+                validate_stage_result(result, stage_input)
+            except GenerationCancelled:
+                raise
+            except Exception as error:
+                with progress_lock, store.connection() as connection:
+                    lock_active_job(store, connection, parsed_id)
+                    store.record_stage(
+                        connection, job_id=parsed_id, stage=stage, input_payload=stage_input,
+                        output_payload={"error_type": type(error).__name__}, status="failed",
+                        model=model_id, latency_ms=round((monotonic() - started) * 1000),
+                    )
+                raise
+            with progress_lock, store.connection() as connection:
+                lock_active_job(store, connection, parsed_id)
+                store.record_stage(
+                    connection, job_id=parsed_id, stage=stage, input_payload=stage_input,
+                    output_payload=result.model_dump(mode="json"), status="completed",
+                    model=usage.model, latency_ms=usage.latency_ms, token_usage=usage.token_usage,
+                )
+            return result
+
+        analyze_batches(
+            [rows[i : i + BATCH_SIZE] for i in range(0, len(rows), BATCH_SIZE)],
+            lambda _, batch: review_candidate_batch(
+                request, provider, execute_stage, [item["snapshot"] for item in batch]
+            ),
+            load=lambda *_: None,
+            save=save,
+            on_progress=lambda *_: None,
+            check_cancelled=check_cancelled,
+            concurrency=BATCH_CONCURRENCY,
+        )
+
+    try:
+        for source_id, rows in sources.items():
+            review_source(source_id, rows)
+        with store.connection() as connection:
+            lock_active_job(store, connection, parsed_id)
+            store.update_job(connection, parsed_id, status="completed", stage="completed")
+        return {"job_id": job_id, "status": "completed", "reviewed_count": len(results)}
+    except GenerationCancelled:
+        return {"job_id": job_id, "status": "cancelled"}
+
+
 @celery_app.task(name="casepilot.agent.generate")
 @guarded_job
 def generate_test_cases(job_id: str) -> dict[str, Any]:
@@ -2113,20 +2269,7 @@ def generate_test_cases(job_id: str) -> dict[str, Any]:
         partial_output = dict(job.get("output_payload") or {})
         partial_output.setdefault("started_at", datetime.now(UTC).isoformat())
         payload = job["input_payload"]
-        request = GenerationRequest(
-            test_object=str((payload.get("confirmed_test_brief") or {}).get("test_object") or ""),
-            prompt=str(payload["prompt"]),
-            prompt_origin=payload.get("prompt_origin", (
-                "unknown" if "confirmed_test_brief" in payload else "provided")),
-            explicit_user_sources=list(payload.get("explicit_user_sources", [])),
-            markdown_content=str(payload.get("markdown_content", "")),
-            markdown_origin=generation_markdown_origin(payload),
-            file_names=list(payload.get("file_names", [])),
-            conversation_memory=list(payload.get("conversation_memory", [])),
-            model_id=str(payload.get("model_id", "auto")),
-            confirmed_plan=dict(payload.get("confirmed_plan") or {}),
-            output_contract=str(payload.get("output_contract", "legacy")),
-        )
+        request = _generation_request(payload)
         ensure_not_cancelled(store, parsed_job_id)
         context = (
             {

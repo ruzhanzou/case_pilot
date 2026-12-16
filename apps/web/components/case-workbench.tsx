@@ -3598,7 +3598,8 @@ export function CaseWorkbench({
         ) : workspace ? (
           <section className="principle-case-area">
             {(viewMode === "map" || viewMode === "list") &&
-              <CandidateReviewNotice conversation={workspace} candidates={includedCandidates} />}
+              <CandidateReviewNotice conversation={workspace} candidates={includedCandidates}
+                aiReview={phase === "candidate_review" ? { conversationId: workspace.id, candidates, scope: "all", unsaved: candidateHasUnsavedChanges || candidateSaving } : undefined} />}
             <div className="principle-viewbar">
               <div>
                 <button
@@ -3833,6 +3834,7 @@ export function CaseWorkbench({
             {resultVersion && workspace && showCandidatePane && <CaseTaskArtifacts
               key={`${resultVersion.id}:${resultVersion.operation?.id}`}
               readOnly={historicalVersion || resultVersion.operation?.result.scope_stale === true}
+              aiReview={viewMode === "plan" ? { unsaved: candidateHasUnsavedChanges || candidateSaving } : undefined}
               generationProgress={!historicalVersion && resultVersion.operation?.related_job_id === currentJobId ? progress : null}
               task={resultVersion} conversation={workspace} cases={cases} busy={conversationRunning} pendingCandidateRefs={pendingCandidateRefs} onReviewChanges={openPendingCandidateReview}
               onLocate={(id) => { setSelectedCaseId(id); setEditingCandidateId(id); setCandidateDraft(candidates.find((item) => item.id === id) ?? null); setViewMode("list"); setInspectorHidden(false); focusInspector(); }}

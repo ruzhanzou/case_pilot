@@ -324,6 +324,8 @@ class GenerationRequest(BaseModel):
     batch_size: int | None = Field(default=None, ge=1, le=10)
     batch_concurrency: int | None = Field(default=None, ge=1, le=4)
     output_contract: str = "legacy"
+    # Internal execution policy. A resumable workbench draft can be reviewed on demand.
+    defer_candidate_review: bool = Field(default=False, exclude=True)
     confirmed_plan: dict[str, Any] = Field(default_factory=dict)
     prompt: str = Field(min_length=1, max_length=8000)
     prompt_origin: Literal["provided", "unknown"] = "provided"

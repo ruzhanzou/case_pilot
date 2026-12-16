@@ -9,6 +9,20 @@ export type CandidateReviewGroup = {
   notes: ReviewNote[];
 };
 
+function generationReview(conversation: Pick<ConversationDto, "generation_reviews">, jobId: string | null) {
+  const review = jobId ? conversation.generation_reviews?.[jobId] : undefined;
+  return review?.authority === "server_generation_job"
+    && review.generation_job_id === jobId
+    && review.independent_quality_verified === false
+    && ["pending_manual", "not_assessed"].includes(review.status)
+    && Array.isArray(review.issues) ? review : undefined;
+}
+
+export function aiReviewCandidates(conversation: Pick<ConversationDto, "generation_reviews">, candidates: WorkspaceCandidateDto[]) {
+  return candidates.filter(candidate => candidate.status === "candidate"
+    && generationReview(conversation, candidate.generation_job_id)?.ai_review_available === true);
+}
+
 /** Generation diagnostics do not certify the current candidate or its coverage. */
 export function candidateReviewGroups(
   conversation: Pick<ConversationDto, "generation_reviews" | "messages">,
@@ -22,14 +36,9 @@ export function candidateReviewGroups(
       groups.get(key)!.count += 1;
       continue;
     }
-    const review = jobId ? conversation.generation_reviews?.[jobId] : undefined;
-    const trusted = review?.authority === "server_generation_job"
-      && review.generation_job_id === jobId
-      && review.independent_quality_verified === false
-      && ["pending_manual", "not_assessed"].includes(review.status)
-      && Array.isArray(review.issues);
+    const review = generationReview(conversation, jobId);
     const notes: ReviewNote[] = [];
-    if (trusted) {
+    if (review) {
       for (const issue of review.issues) {
         if (typeof issue?.message === "string") notes.push({ code: issue.code, message: issue.message, severity: issue.severity, ...(issue.object_id ? { objectId: issue.object_id } : {}) });
       }
@@ -60,7 +69,7 @@ export function candidateReviewGroups(
       const prior = merged.get(identity);
       if (!prior || (rank.get(note.severity ?? "unknown") ?? 1) > (rank.get(prior.severity ?? "unknown") ?? 1)) merged.set(identity, note);
     }
-    groups.set(key, { key, count: 1, status: trusted ? review.status : "not_assessed", notes: [...merged.values()] });
+    groups.set(key, { key, count: 1, status: review?.status ?? "not_assessed", notes: [...merged.values()] });
   }
   return [...groups.values()];
 }

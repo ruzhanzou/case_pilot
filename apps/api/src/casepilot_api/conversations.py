@@ -94,6 +94,8 @@ from casepilot_api.rewrite_dialogue import (
 from casepilot_api.rewrite_state import reduce_draft, routing_draft_context, settle_draft
 from casepilot_api.schemas import (
     SOURCE_REF_EXCERPT_MAX_LENGTH,
+    CandidateReviewRequest,
+    CandidateReviewView,
     CaseChangeSetApplyView,
     CaseChangeSetView,
     ChangeSetApplyRequest,
@@ -5352,6 +5354,40 @@ def confirm_test_brief(
         action={"type": "generation", "job_id": str(job.id)},
         operation_plan=(_operation_plan_view([active_operation]) if active_operation else None),
     )
+
+
+@router.post("/conversations/{conversation_id}/candidate-reviews", status_code=202)
+def start_candidate_review(
+    conversation_id: UUID,
+    payload: CandidateReviewRequest,
+    account: CurrentAccount,
+    db: DbSession,
+) -> CandidateReviewView:
+    from casepilot_api.candidate_review import queue_review
+
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conversation, with_for_update=True)
+    if conversation.collection_id is None:
+        raise HTTPException(409, "conversation_collection_required")
+    ensure_collection(db, account, conversation.collection_id)
+    view = queue_review(db, conversation, payload.candidates)
+    db.commit()
+    return view
+
+
+@router.get("/conversations/{conversation_id}/candidate-reviews/latest")
+def get_latest_candidate_review(
+    conversation_id: UUID,
+    account: CurrentAccount,
+    db: DbSession,
+) -> CandidateReviewView | None:
+    from casepilot_api.candidate_review import latest_review_view
+
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    if conversation.collection_id is None:
+        return None
+    ensure_collection(db, account, conversation.collection_id)
+    return latest_review_view(db, conversation)
 
 
 def _candidate_source_refs(snapshot: dict) -> Any:

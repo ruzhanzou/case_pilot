@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CandidateReviewNotice } from "../components/candidate-review-notice";
 import { I18nProvider } from "../lib/i18n";
-import { candidateReviewGroups } from "../lib/candidate-generation-review";
+import { aiReviewCandidates, candidateReviewGroups } from "../lib/candidate-generation-review";
 import type { ConversationDto, WorkspaceCandidateDto } from "../lib/casepilot-api";
 
 const candidates = [
@@ -18,6 +18,18 @@ const conversation = {
     issues: [{ code: "planning_source_unverified", message: "Unverified <script>source</script>", severity: "warning", object_id: "point" }],
   } },
 } as unknown as ConversationDto;
+
+test("optional AI review requires a supported generation and a current candidate, independently of adoption", () => {
+  const review = { ...conversation.generation_reviews!.job, ai_review_available: true };
+  const current = { ...candidates[0], status: "candidate", included: false };
+  const available = { generation_reviews: { job: review } };
+  assert.deepEqual(aiReviewCandidates(available, [
+    ...["generating", "incorporated", "archived", "discarded"].map(status => ({ ...current, status })),
+    { ...current, generation_job_id: null }, { ...current, generation_job_id: "codex" }, current,
+  ]), [current]);
+  assert.deepEqual(aiReviewCandidates(conversation, [current]), []);
+  assert.deepEqual(aiReviewCandidates({ generation_reviews: { job: { ...review, generation_job_id: "different" } } }, [current]), []);
+});
 
 test("server generation notes remain unverified even if a candidate claims certification", () => {
   const groups = candidateReviewGroups(conversation, candidates);

@@ -960,11 +960,45 @@ class CandidateReviewIssue(BaseModel):
 class CandidateGenerationReview(BaseModel):
     authority: Literal["server_generation_job"] = "server_generation_job"
     generation_job_id: UUID
+    ai_review_available: bool = False
     status: Literal["pending_manual", "not_assessed"] = "not_assessed"
     independent_quality_verified: Literal[False] = False
     structural_passed: bool | None = None
     grounding_status: Literal["unverified", "model_reviewed", "unknown"] = "unknown"
     issues: list[CandidateReviewIssue] = Field(default_factory=list)
+
+
+class CandidateReviewTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    version: int = Field(ge=1, strict=True)
+
+
+class CandidateReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidates: list[CandidateReviewTarget] = Field(min_length=1, max_length=500)
+
+
+class ReviewedCandidate(BaseModel):
+    id: UUID
+    version: int
+    ref: str
+
+
+class CandidateReviewResult(ReviewedCandidate):
+    grounding_status: Literal["model_reviewed", "unverified", "not_needed"]
+    issues: list[CandidateReviewIssue]
+
+
+class CandidateReviewView(BaseModel):
+    id: UUID
+    created_at: datetime
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    total_count: int
+    reviewed_count: int
+    error_code: str | None
+    candidates: list[ReviewedCandidate]
+    results: list[CandidateReviewResult]
 
 
 class ConversationView(BaseModel):
