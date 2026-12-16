@@ -1,13 +1,25 @@
 "use client";
+import { CircleAlert } from "lucide-react";
 import { AgentTimeline } from "./agent-timeline";
-import { parseAgentActivity, verifiedAgentEffect } from "@/lib/workbench-agent-activity";
+import { type AgentActivity, parseAgentActivity, verifiedAgentEffect } from "@/lib/workbench-agent-activity";
 import { agentToolLabels } from "@/lib/workbench-agent-tool-labels";
 import { useI18n } from "@/lib/i18n";
+
+// A stopped turn with no tool work needs a single status, not an empty evidence panel.
+function stoppedBeforeTools(activity: AgentActivity) {
+  return ["failed", "cancelled"].includes(activity.domain_status ?? activity.status)
+    && activity.business_outcome?.activity === "not_executed" && !activity.durable_run
+    && !activity.receipts.length && !activity.events.some(event => event.type.startsWith("tool_"))
+    && activity.answer_sections?.actions.length === 0 && !activity.answer_sections.read_results.length;
+}
 
 export function WorkbenchAgentActivity({ value }: { value: unknown }) {
   const { pick } = useI18n();
   const activity = parseAgentActivity(value);
   if (!activity) return null;
+  if (stoppedBeforeTools(activity)) return <div className="workbench-agent-activity" role="status">
+    <CircleAlert size={14} aria-hidden="true" />{pick("Task stopped · No business operation executed", "任务已停止 · 未执行业务操作")}
+  </div>;
   const effect = verifiedAgentEffect(activity);
   const domainStatus = activity.durable_run?.status ?? activity.domain_status ?? activity.status;
   const interrupted = ["failed", "cancelled", "invalidated", "budget_exhausted"].includes(domainStatus);
@@ -39,7 +51,7 @@ export function WorkbenchAgentActivity({ value }: { value: unknown }) {
 export function WorkbenchAnswerBoundary({ value }: { value: unknown }) {
   const { pick } = useI18n();
   const activity = parseAgentActivity(value);
-  if (!activity) return null;
+  if (!activity || stoppedBeforeTools(activity)) return null;
   const sections = activity.answer_sections;
   const names = agentToolLabels(pick);
   const states: Record<string, string> = {

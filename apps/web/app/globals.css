@@ -14230,6 +14230,7 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
  .principle-composer { margin: 0 10px 10px; max-height: 55dvh; overflow-y: auto; }
 }
 .workbench-agent-activity { width: 100%; color: #6d7e72; font-size: 11px; }
+.workbench-agent-activity[role="status"] { display: flex; align-items: center; gap: 5px; color: #98500a; font-size: 12px; }
 .workbench-agent-activity summary { cursor: pointer; padding: 6px 0; }
 .workbench-agent-activity small, .workbench-agent-activity p { font-size: 11px; line-height: 1.6; }
 .workbench-agent-activity ol { list-style: none; margin: 10px 0; padding-left: 10px; border-left: 1px solid #dce6de; }
@@ -14246,7 +14247,7 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .live-agent-progress strong, .live-agent-progress small, .live-agent-progress p { font-size: 11px; line-height: 1.6; }
 .live-agent-progress details { margin: 7px 0; }
 .live-agent-progress summary { cursor: pointer; }
-.live-agent-progress ol { max-height: 160px; overflow-y: auto; margin: 7px 0; padding-left: 18px; }
+.live-agent-progress details ol { max-height: 160px; overflow-y: auto; margin: 7px 0; padding-left: 18px; }
 .live-agent-progress li { font-size: 11px; }
 .live-agent-progress li small { margin-left: 8px; color: #77897d; }
 .live-agent-progress > button { background: #fff; border: 1px solid #cbd9cf; color: #496453; border-radius: 6px; padding: 5px 8px; min-height: 30px; height: auto; font-size: 11px; margin: 7px 0 0; }
@@ -14564,7 +14565,7 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 
 /* Conversation attachments and inline workflow */
 .principle-composer:focus-within { border-color: #93bafb; box-shadow: 0 0 0 3px #eff6ff; }
-.principle-composer > div:last-child > button.chat-send[type="submit"],
+.principle-composer > div:last-child > button.chat-send,
 .new-conversation__composer .chat-send {
   flex: 0 0 36px; height: 36px; min-width: 36px; width: 36px; padding: 0; border: 0;
   display: inline-grid; place-items: center; border-radius: 50%; background: #2563eb; color: white;
@@ -14610,9 +14611,28 @@ dialog.chat-preview::backdrop { background: #0f172ab3; }
 dialog.chat-preview > section > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; font-size: 14px; overflow-wrap: anywhere; border-bottom: 1px solid #e2e8f0; }
 dialog.chat-preview > section > header button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: none; border-radius: 50%; background: #f1f5f9; color: #334155; cursor: pointer; }
 .chat-full-image:not([hidden]) { display: block; width: 100%; height: min(74dvh, 850px); object-fit: contain; background: #f1f5f9; }
-.chat-workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; flex: none; margin: 0 14px 6px; max-height: min(36dvh, 360px); overflow: auto; overscroll-behavior: contain; }
-.chat-workflow:empty { display: none; }
-.chat-workflow .codex-flow { border: 1px solid #dbe5f4; border-radius: 10px; padding: 6px 10px; gap: 8px; font-size: 12px; grid-template-columns: minmax(0, 1fr); }
+/* The workflow shares the transcript's scroll area, including on narrow screens. */
+.chat-workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.chat-workflow:empty, .chat-workflow[hidden] { display: none; }
+.chat-workflow:focus-visible { outline: 2px solid #93b7fa; border-radius: 10px; }
+.principle-composer > div:last-child:has(.workflow-launcher) {
+  grid-template-columns: 38px 38px minmax(0, 1fr) auto;
+}
+.principle-composer .workflow-launcher:hover:enabled { background: #eff6ff; color: #1d4ed8; }
+.chat-workflow .codex-flow {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  border: 0;
+  border-left: 2px solid #c8d9f7;
+  padding: 2px 0 2px 10px;
+  background: transparent;
+  font-size: 12px;
+}
+.chat-workflow .codex-flow:has(.flow-toggle[aria-expanded="false"]) {
+  padding-left: 0;
+  border-color: transparent;
+}
+.chat-workflow .codex-flow nav { background: #f4f6fa; border-radius: 7px; padding: 2px; gap: 2px; }
 .codex-flow .flow-toggle { display: flex; align-items: center; gap: 7px; background: none; border: 0; color: #294576; padding: 2px; font-weight: 600; }
 .codex-flow .flow-pack { color: #2452ab; background: #e8f0ff; font-size: 11px; border: none; padding: 3px 6px; }
 .workbench-review-notes summary, .workbench-result-trace summary { cursor: pointer; font-size: 12px; color: #64748b; }
@@ -14620,9 +14640,8 @@ dialog.chat-preview > section > header button { display: grid; place-items: cent
 .workbench-review-notes { overflow-wrap: anywhere; font-size: 13px; }
 .flow-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .flow-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
-.chat-workflow .codex-flow nav { gap: 2px; }
 .chat-workflow .codex-flow nav button { flex: 1 0 auto; padding: 4px 6px; white-space: nowrap; }
-.chat-workflow .flow-controls button { padding: 6px 8px; }
+.chat-workflow .flow-controls button { padding: 5px 7px; }
 .flow-draft-count, .flow-draft-count label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .flow-draft-count select { font: inherit; color: inherit; background: white; border: 1px solid #d2ddec; border-radius: 6px; padding: 4px 6px; }
 .flow-draft-count button { color: #2452ab; background: transparent; border: 0; padding: 4px; margin-left: auto; }
@@ -14633,9 +14652,17 @@ dialog.chat-preview > section > header button { display: grid; place-items: cent
 .agent-timeline { display: grid; gap: 4px; min-width: 0; width: 100%; margin: 5px 0; font-size: 12px; color: #475569; }
 .agent-plan { display: grid; gap: 6px; padding: 9px 10px; border-radius: 9px; background: #eff6ff; color: #1e40af; }
 .agent-plan strong, .agent-call { display: flex; align-items: center; gap: 7px; }
-.agent-plan ol { display: flex; flex-wrap: wrap; list-style: none; gap: 6px; padding: 0; margin: 0; }
-.agent-plan li + li::before { content: "→"; margin-right: 6px; color: #6488cd; }
-.agent-call { padding: 5px 7px; border-radius: 7px; }
+.agent-plan ol { display: grid; gap: 3px; list-style: decimal; margin: 0; padding-left: 24px; }
+.agent-plan li::marker { color: #6488cd; font-variant-numeric: tabular-nums; }
+.agent-call { position: relative; padding: 5px 7px; border-radius: 7px; }
+.agent-call:has(+ .agent-call)::after {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: calc(50% + 9px);
+  height: calc(100% - 14px);
+  border-left: 1px solid #c8d9f7;
+}
 .agent-call span { overflow-wrap: anywhere; }
 .agent-call svg { flex-shrink: 0; }
 .agent-call small { margin-left: auto; font-size: 11px; white-space: nowrap; }
@@ -14659,7 +14686,6 @@ dialog.chat-preview > section > header button { display: grid; place-items: cent
 .live-agent-progress > * { grid-column: 1 / -1; }
 .live-agent-progress > div:first-child { grid-column: 1; }
 .live-agent-progress > button { grid-column: 2; grid-row: 1; display: inline-flex; align-items: center; gap: 4px; border-color: #dbe5f4; color: #526785; margin: 0; }
-.live-agent-progress .agent-plan ol { padding: 0; margin: 0; }
 .live-agent-progress details { margin: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .live-agent-progress .agent-call[data-state="done"] svg:last-child { animation: call-returned .45s ease-out; }

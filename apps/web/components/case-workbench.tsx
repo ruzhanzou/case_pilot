@@ -132,6 +132,7 @@ import {
   ArrowUp,
   Sparkles,
   Square,
+  Workflow,
   X,
 } from "lucide-react";
 import {
@@ -566,6 +567,7 @@ export function CaseWorkbench({
   const rawExecutionProposal = workspace?.context.codex_execution_proposal;
   const proposal = parseExecutionProposal(rawExecutionProposal);
   const [expandedFlowId, setExpandedFlowId] = useState("");
+  const workflowRef = useRef<HTMLDivElement>(null);
   const codexEnabled = models.some(model => model.provider === "Codex App Server");
   const flow = workspace && workspaceFlow(workspace);
   const manualPlaylist = proposal?.kind === "playlist" && proposal.status === "pending" &&
@@ -1289,20 +1291,25 @@ export function CaseWorkbench({
   }, [onDirtyChange]);
 
   useEffect(() => {
-    if (!latestMessageId && pendingMessage === null && !playlistDraftScope && !expandedFlowId && !agentRun.view?.events.length) return;
+    // Opening a workflow or sending a message brings it into view. The resize
+    // observer follows subsequent events unless the reader scrolls up.
+    if (pendingMessage !== null || playlistDraftScope || expandedFlowId) {
+      void scrollToBottom({ animation: "smooth" });
+    }
+  }, [pendingMessage, playlistDraftScope, expandedFlowId, scrollToBottom]);
+
+  useEffect(() => {
+    if (!latestMessageId) return;
     if (currentJobId) {
       if (streamScrollTimerRef.current) return;
       streamScrollTimerRef.current = setTimeout(() => {
         streamScrollTimerRef.current = null;
-        void scrollToBottom({ animation: "instant", ignoreEscapes: true });
+        void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
       }, 96);
       return;
     }
-    void scrollToBottom({
-      animation: "smooth",
-      ignoreEscapes: true,
-    });
-  }, [currentJobId, latestMessageId, pendingMessage, scrollToBottom, playlistDraftScope, codexEnabled, expandedFlowId, agentRun.view?.events.length]);
+    void scrollToBottom({ animation: "smooth", preserveScrollPosition: true });
+  }, [currentJobId, latestMessageId, scrollToBottom]);
 
   useEffect(
     () => () => {
@@ -1757,7 +1764,9 @@ export function CaseWorkbench({
     }
     await refreshWorkspace();
     if (observer.isCurrent?.() === false) return;
-    if (turn.action.type === "context_pack") {
+    if (turn.assistant_message?.status === "failed" || turn.action.status === "failed") {
+      setExpandedFlowId("");
+    } else if (turn.action.type === "context_pack") {
       openContext();
       if (turn.action.status === "waiting") focusComposer();
     } else if (turn.action.type === "generation") {
@@ -1890,6 +1899,7 @@ export function CaseWorkbench({
     let resolvedCaseId = selectedCaseId;
     let resolvedSelections = selectedTargets;
     setBusy(true);
+    setExpandedFlowId("");
     setPendingMessage(content);
     setRunningSeconds(0);
     setCurrentJobId("");
@@ -2557,6 +2567,16 @@ export function CaseWorkbench({
     return <div className="principle-empty">{pick("Select a test case collection first", "请先选择一个用例集合")}</div>;
   }
 
+  const hasWorkflow = workspace?.collection_id === selectedCollection.id && (codexEnabled || Boolean(flow?.events));
+  const showWorkflow = () => {
+    if (!workspace) return;
+    setExpandedFlowId(workspace.id);
+    requestAnimationFrame(() => {
+      workflowRef.current?.focus({ preventScroll: true });
+      workflowRef.current?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
   return (
     <section
       className="principle-workbench"
@@ -2950,6 +2970,62 @@ export function CaseWorkbench({
                     </div>
                   </div></article>
                 )}
+            {workspace && workspace.collection_id === selectedCollection.id && <div
+              className="chat-workflow" ref={workflowRef} tabIndex={-1} id="conversation-workflow" hidden={pendingMessage !== null}>
+              {hasWorkflow &&
+                <CodexWorkflow key={workspace.id + (flow?.events?.at(-1)?.at ?? "")}
+                  contextControl={codexEnabled && <>
+                    {inContextMode && currentPack && <button type="button" className="flow-pack" onClick={openContext}>
+                      {contextWaiting ? pick("Needs input", "待补充") : contextReady ? "Pack v" + currentPack.version : pick("Rebuild", "需重建")}
+                    </button>}
+                    <ContextSwitch enabled={contextEnabled}
+                      disabled={contextBusy || savingContext} onToggle={() => void toggleContext()} />
+                  </>}
+                  expanded={expandedFlowId === workspace.id}
+                  onToggle={() => setExpandedFlowId(current => current === workspace.id ? "" : workspace.id)}
+                  workspace={workspace} instructions={prompt} hasExcel={!!excelCount} selected={selectedIds.size}
+                  requestedCaseCount={requestedCaseCount}
+                  onCaseCount={codexEnabled ? count => setDraftCount(count ? { scope: contextScope, count } : undefined) : undefined}
+                  readyMode={readyMode}
+                  drafts={draftTargets}
+                  quickAction={!codexEnabled || effectivePendingOperationId ? undefined
+                    : draftTargets && draftTargets === selectedIds.size ? "rewrite"
+                    : !contextEnabled && !selectedIds.size && !excelCount && pendingFiles.some(file => !isVideoAttachment(file)) ? "generate"
+                    : undefined}
+                  included={selectedCandidatesNeedReview ? 0 : includedCandidates.length}
+                  disabled={workflowDisabled}
+                  selectionVersion={acknowledgedSelection?.version ?? 0}
+                  pending={proposal?.status === "pending"} onAction={(action, content) => void runWorkflowAction(action, content)}
+                  onList={openWorkflowList} onSelect={pins => void selectPins(pins)}
+                  onCommit={() => void commitCandidates()}
+                  onPlaylist={() => void selectPins((flow?.adopted ?? []).map(item => ({
+                    ref: "asset:" + item.case_id, version: item.revision_id,
+                  })), true)}
+                  onTask={(id, description) => void workflowAction(async () => {
+                    await prepareFollowupTask(workspace.id, id, description);
+                    setPlaylistDraftScope("");
+                    await refreshWorkspace();
+                  })} />}
+              {proposal?.kind === "execute_task" && proposal.status === "pending" &&
+                (rawExecutionProposal as {source?: string}).source === "workbench" &&
+                <ExecutionProposalConfirmation value={rawExecutionProposal} key={proposal.id}
+                  conversationId={workspace.id} busy={conversationRunning} onResolved={refreshWorkspace} />}
+              {(playlistDraftScope === playlistScope || manualPlaylist) && <WorkbenchPlaylistComposer
+                  key={playlistScope} conversationId={workspace.id} collectionId={selectedCollection.id}
+                  selectionVersion={acknowledgedSelection?.version ?? 0} rows={playlistCases}
+                  visibleProposal={rawExecutionProposal} busy={conversationRunning}
+                  beforeStage={async () => {
+                    await ensureTargetSelectionSaved();
+                    return !scopeRecovery.current && latestPlaylistScope.current === playlistScope;
+                  }} onRefresh={async () => {
+                    // A proposal restored after reload has no local draft. Keep its
+                    // receipt visible when refreshing removes the pending state.
+                    if (manualPlaylist && latestPlaylistScope.current === playlistScope) {
+                      setPlaylistDraftScope(playlistScope);
+                    }
+                    return refreshWorkspace();
+                  }} />}
+            </div>}
             {pendingMessage !== null && (
               <article className="principle-message is-user" data-testid="pending-conversation-message">
                 <span>{pick("You", "你")}</span>
@@ -2965,6 +3041,10 @@ export function CaseWorkbench({
                 {runningSeconds >= 20 && <p>{pick("Still analyzing. Selected cases will appear when ready.", "仍在分析中，完成后会展示选中的用例。")}</p>}
               </article>
             )}
+            {conversationRunning && !agentRun.view && pendingMessage === null && <div className="case-conversation-running" role="status">
+              <LoaderCircle size={16} className="auth-spinner" />
+              <span>{runningLabel}{progress?.active_batches?.length ? pick(` · Processing ${progress.active_batches.length} batches`, ` · 同时处理 ${progress.active_batches.length} 批`) : progress?.batch_start_index && progress?.batch_count ? pick(` · Current batch: cases ${progress.batch_start_index}–${progress.batch_start_index + progress.batch_count - 1}`, ` · 当前批次：第 ${progress.batch_start_index}–${progress.batch_start_index + progress.batch_count - 1} 条`) : ""}{progress ? ` · ${progress.progress}%` : ""} · {pick(`Elapsed ${runningSeconds}s`, `已等待 ${runningSeconds} 秒`)}</span>
+            </div>}
             <LiveAgentProgress run={agentRun.view} onCancel={() => void agentRun.cancel()} durableRun={durableFromConversation(workspace)} />
             {workspace && <DurableAgentProgress conversationId={workspace.id} value={durableFromConversation(workspace)} onRefresh={async id => { if (workspace.id === id) await refreshWorkspace(); }} />}
           </div>
@@ -2981,61 +3061,6 @@ export function CaseWorkbench({
           </div>
         )}
 
-        {workspace && selectedCollection && workspace.collection_id === selectedCollection.id && <div className="chat-workflow">
-          {(codexEnabled || flow?.events) &&
-            <CodexWorkflow key={workspace.id + (flow?.events?.at(-1)?.at ?? "")}
-              contextControl={codexEnabled && <>
-                {inContextMode && currentPack && <button type="button" className="flow-pack" onClick={openContext}>
-                  {contextWaiting ? pick("Needs input", "待补充") : contextReady ? "Pack v" + currentPack.version : pick("Rebuild", "需重建")}
-                </button>}
-                <ContextSwitch enabled={contextEnabled}
-                  disabled={contextBusy || savingContext} onToggle={() => void toggleContext()} />
-              </>}
-              expanded={expandedFlowId === workspace.id}
-              onToggle={() => setExpandedFlowId(current => current === workspace.id ? "" : workspace.id)}
-              workspace={workspace} instructions={prompt} hasExcel={!!excelCount} selected={selectedIds.size}
-              requestedCaseCount={requestedCaseCount}
-              onCaseCount={codexEnabled ? count => setDraftCount(count ? { scope: contextScope, count } : undefined) : undefined}
-              readyMode={readyMode}
-              drafts={draftTargets}
-              quickAction={!codexEnabled || effectivePendingOperationId ? undefined
-                : draftTargets && draftTargets === selectedIds.size ? "rewrite"
-                : !contextEnabled && !selectedIds.size && !excelCount && pendingFiles.some(file => !isVideoAttachment(file)) ? "generate"
-                : undefined}
-              included={selectedCandidatesNeedReview ? 0 : includedCandidates.length}
-              disabled={workflowDisabled}
-              selectionVersion={acknowledgedSelection?.version ?? 0}
-              pending={proposal?.status === "pending"} onAction={(action, content) => void runWorkflowAction(action, content)}
-              onList={openWorkflowList} onSelect={pins => void selectPins(pins)}
-              onCommit={() => void commitCandidates()}
-              onPlaylist={() => void selectPins((flow?.adopted ?? []).map(item => ({
-                ref: "asset:" + item.case_id, version: item.revision_id,
-              })), true)}
-              onTask={(id, description) => void workflowAction(async () => {
-                await prepareFollowupTask(workspace.id, id, description);
-                setPlaylistDraftScope("");
-                await refreshWorkspace();
-              })} />}
-          {proposal?.kind === "execute_task" && proposal.status === "pending" &&
-            (rawExecutionProposal as {source?: string}).source === "workbench" &&
-            <ExecutionProposalConfirmation value={rawExecutionProposal} key={proposal.id}
-              conversationId={workspace.id} busy={conversationRunning} onResolved={refreshWorkspace} />}
-          {(playlistDraftScope === playlistScope || manualPlaylist) && <WorkbenchPlaylistComposer
-              key={playlistScope} conversationId={workspace.id} collectionId={selectedCollection.id}
-              selectionVersion={acknowledgedSelection?.version ?? 0} rows={playlistCases}
-              visibleProposal={rawExecutionProposal} busy={conversationRunning}
-              beforeStage={async () => {
-                await ensureTargetSelectionSaved();
-                return !scopeRecovery.current && latestPlaylistScope.current === playlistScope;
-              }} onRefresh={async () => {
-                // A proposal restored after reload has no local draft. Keep its
-                // receipt visible when refreshing removes the pending state.
-                if (manualPlaylist && latestPlaylistScope.current === playlistScope) {
-                  setPlaylistDraftScope(playlistScope);
-                }
-                return refreshWorkspace();
-              }} />}
-        </div>}
         <form className="principle-composer" onSubmit={submitMessage}>
 
           {showOperationPlan && operationPlan && (
@@ -3132,10 +3157,6 @@ export function CaseWorkbench({
             metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void removeAttachment(id)}
             onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
           {resumeTaskId && <div className="case-conversation-running"><span>{pick("Replying to task clarification", "正在补充当前任务信息")}</span><button type="button" disabled={conversationRunning} onClick={() => setResumeTaskId("")}>{pick("Cancel reply", "取消补充")}</button></div>}
-          {conversationRunning && !agentRun.view && pendingMessage === null && <div className="case-conversation-running" role="status">
-            <LoaderCircle size={16} className="auth-spinner" />
-            <span>{runningLabel}{progress?.active_batches?.length ? pick(` · Processing ${progress.active_batches.length} batches`, ` · 同时处理 ${progress.active_batches.length} 批`) : progress?.batch_start_index && progress?.batch_count ? pick(` · Current batch: cases ${progress.batch_start_index}–${progress.batch_start_index + progress.batch_count - 1}`, ` · 当前批次：第 ${progress.batch_start_index}–${progress.batch_start_index + progress.batch_count - 1} 条`) : ""}{progress && pendingMessage === null ? ` · ${progress.progress}%` : ""} · {pick(`Elapsed ${runningSeconds}s`, `已等待 ${runningSeconds} 秒`)}</span>
-          </div>}
           {refineSourceId && <p role="status">{pick("Refining the selected result; earlier edits will be preserved.", "正在继续调整所选结果；未要求改变的已有修改将保留。")} <button type="button" onClick={() => setRefineSourceId("")}>{pick("Cancel", "取消续改")}</button></p>}
           {imageBlocked && <p role="alert">{filesOnly && codexEnabled ? pick(
         "Images will be sent for preview only. Select a vision model to analyze them.",
@@ -3184,7 +3205,7 @@ export function CaseWorkbench({
               : pick("Enter builds context for review first", "回车先梳理需求，核对后再生成用例")
             : requestedCaseCount
               ? pick(`Use a workflow generation button for ${requestedCaseCount} new drafts. Enter sends a message without this count.`,
-                `点工作流的生成按钮新增 ${requestedCaseCount} 条。回车发消息不带此数量。`)
+                `工作流生成 ${requestedCaseCount} 条 · 回车发送不带数量`)
             : pick("Documents, Excel, images and videos · Shift+Enter for a new line", "文档、Excel、图片、视频 · Shift+回车换行")}</p>
           <div>
             <input
@@ -3209,6 +3230,15 @@ export function CaseWorkbench({
                 <Paperclip size={18} />
               )}
             </button>
+            {hasWorkflow && <button
+              type="button"
+              className="is-icon workflow-launcher"
+              aria-controls="conversation-workflow"
+              aria-label={pick("Open workflow", "打开工作流")}
+              title={pick("Open workflow", "打开工作流")}
+              disabled={pendingMessage !== null}
+              onClick={showWorkflow}
+            ><Workflow size={17} /></button>}
             {!contextEnabled && <KnowledgeSearchToggle
               available={knowledgeAvailable} checked={useSpaceKnowledge} disabled={conversationRunning}
               onToggle={() => setEnabledKnowledgeScope(useSpaceKnowledge ? undefined : knowledgeScope)}

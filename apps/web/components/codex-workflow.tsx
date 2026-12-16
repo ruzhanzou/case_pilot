@@ -99,7 +99,7 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
             <option key={i} value={i + 1}>{pick(String(i + 1), `${i + 1} 条`)}</option>)}
         </select>
       </label> : <span>{pick(`Next workflow run · ${requestedCaseCount} new drafts`, `下次工作流生成 · 新增 ${requestedCaseCount} 条候选`)}</span>}
-      {showCountPicker && <small>{pick("One batch only. Review before saving.", "仅本次生成候选，入库另选")}</small>}
+      {showCountPicker && <small>{pick("Drafts only", "仅生成候选")}</small>}
       {requestedCaseCount !== undefined && <button type="button" disabled={disabled} onClick={() => onCaseCount()}
         aria-label={pick("Clear new draft count", "清空本次新增数量")}>{pick("Clear", "清空")}</button>}
     </div>}
@@ -119,7 +119,7 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
         {hasExcel && group.id === "draft" && <button disabled={disabled}
           onClick={() => run("reference_excel", pick("Draft new cases from Excel examples", "参考 Excel 中的用例生成新候选，保留原始示例"))}>
           {pick("From Excel", "Excel 参考生成")}</button>}
-        {(group.id === "draft" || group.id === "review") && <button disabled={disabled || !selected}
+        {selected > 0 && (group.id === "draft" || group.id === "review") && <button disabled={disabled}
           onClick={() => run("reference", pick("Generate new drafts from selected examples", "参考选中用例生成新的候选，保留原用例"))}>
           {pick("Use as reference", "参考生成")} · {selected}</button>}
         {group.id === "review" && !confirming && workspace.candidates.length > 0 && <>
