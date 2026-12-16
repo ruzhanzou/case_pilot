@@ -2,6 +2,8 @@
 
 CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA 执行平台。
 
+[运行依赖](#运行依赖) · [Docker 启动](#使用-docker-启动) · [Windows 本机启动](./scripts/windows/README.md) · [Linux、macOS 或 WSL 2](#不使用-docker-启动linuxmacos-或-wsl-2) · [本地验证](#本地验证)
+
 [企业开发从这里开始](./enterprise/README.md) · [当前开发基线与验收优先级](./docs/upstream-development.md) · [企业扩展与上游同步](./docs/enterprise-extensions.md)
 
 常规生成路径为 `新对话 → 确认目标集合 → 按需澄清与规划 → 生成候选 → 人工采纳 → 正式用例 → QA 执行`。知识检索按需使用。以下原型与规格保留 V1.0 发布时的设计。
@@ -60,12 +62,39 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 
 | 组件 | 技术 | 责任 |
 | --- | --- | --- |
-| Web | React 19、TypeScript、Vinext/Vite | 登录、用例管理和 QA 执行界面 |
-| API | FastAPI、SQLAlchemy、Pydantic | 会话、空间、用例和执行 REST API |
-| Agent | Python、Celery | 独立执行需求分析、功能点/测试点提取、用例生成与质量检查 |
-| 数据库 | PostgreSQL 18 + pgvector/pg_trgm | 用例修订、知识检索、阶段产物和审计数据 |
-| 缓存/队列 | Redis 8 | API 健康依赖、Agent Broker、任务结果和后续事件 |
-| 迁移 | Alembic | 数据库结构版本管理 |
+| `web` | React 19、TypeScript、Vinext/Vite | 登录、用例管理和 QA 执行界面 |
+| `api` | FastAPI、Uvicorn、SQLAlchemy、Pydantic | 会话、空间、用例和执行 REST API |
+| `agent` | Celery worker | 执行用例生成、附件解析、知识索引等后台任务 |
+| `workbench` | Celery worker，监听 `workbench` 队列 | 在前一步完成后继续执行工作台任务，处理规划评审 |
+| `cleanup` | Celery beat | 定时派发任务，调度中断恢复、过期文件清理和回调 |
+| `postgres` | PostgreSQL、pgvector、pg_trgm | 用例修订、知识检索、阶段产物和审计数据 |
+| `redis` | Redis | 默认用库 `0` 做健康检查和事件通知，库 `1` 做 Celery 消息队列，库 `2` 作为结果后端 |
+| `migrate` | Alembic | 启动时将数据库迁移到最新版本，成功后退出 |
+
+## 运行依赖
+
+**用 Docker 运行**时，宿主机只需能运行 Linux 容器的 Docker 和 Compose 2.24.0 或更高版本。
+[Compose](./compose.yaml) 提供上表全部服务，默认占用本机端口 `3000`（Web）、`8000`（API）、`5432`（PostgreSQL）和 `6379`（Redis）。
+
+**直接在本机运行**时，按下表准备环境。版本依据为项目依赖声明、[CI](./.github/workflows/ci.yml) 和容器镜像。
+
+| 依赖 | 版本与要求 |
+| --- | --- |
+| Python | `>=3.13,<3.15`，推荐与 CI 和镜像一致的 3.13。用同一个虚拟环境安装 [API](./apps/api/pyproject.toml) 和 [Agent](./apps/agent/pyproject.toml) |
+| Node.js、pnpm | [Web](./apps/web/package.json) 要求 Node.js `>=22.13.0`，CI 用 22.13.0，[Web 镜像](./apps/web/Dockerfile) 用 24。[根目录配置](./package.json)指定 pnpm `11.9.0` |
+| PostgreSQL | Compose 和 CI 用 18。数据库服务器需安装支持 `halfvec(2048)` 和 HNSW 的 pgvector，以及 `pg_trgm`。Mock 模式下的数据库迁移也需要这两个扩展 |
+| Redis | Compose 和 CI 用 8。一个 Redis 实例即可，默认使用三个逻辑库 |
+| 文件存储 | API 与两个 worker 需读写同一个 `CASEPILOT_KNOWLEDGE_STORAGE_PATH`，用于附件和知识库文件。Compose 已挂载共享卷 `casepilot_knowledge` |
+
+pip 会按两个项目的 `pyproject.toml` 安装依赖。API 和 Agent 共用 `celery[redis]>=5.6,<6`、`psycopg[binary]>=3.2,<4`、`openai==2.44.0` 和 `openai-agents>=0.8,<0.9`。Agent 还会安装 PyMuPDF、python-docx、openpyxl、xlrd 和 MarkItDown 等文档解析库。
+
+首次安装或构建需要访问 Python 和 npm 包源。Web 还会按 [pnpm 锁文件](./pnpm-lock.yaml) 从 `cdn.sheetjs.com` 下载 SheetJS `xlsx` 0.20.3。使用 Docker 时还需能拉取基础镜像。
+
+### 按需准备的依赖
+
+- **知识库图片和扫描版 PDF** 的文字提取依赖 Tesseract。在运行 Agent 的机器上执行 `tesseract --list-langs`，确认包含 `chi_sim` 和 `eng`。[Agent 镜像](./apps/agent/Dockerfile) 已安装 OCR 依赖。对话直接发送截图无需 OCR。
+- **默认 Mock** 无需密钥。使用 [OpenAI 兼容服务](#配置火山方舟模型)时配置服务端地址、模型和密钥。启用 [Codex App Server](#启用-codex-app-server-工作区) 时还需安装 Codex CLI，外部知识库 MCP 按需配置。
+- **浏览器端到端测试** 需要 Chrome 或指定的 Chromium，以及 Playwright 录屏用的 FFmpeg，详见[本地验证](#本地验证)。
 
 ## 目录
 
@@ -110,6 +139,8 @@ compose.yaml              本地 Docker Compose
 
 ## 使用 Docker 启动
 
+首次部署请从 [`.env.example`](./.env.example) 创建 `.env`。已有配置时，确认数据库和 Redis 地址使用容器服务名 `postgres` 和 `redis`。尤其要检查 `CELERY_BROKER_URL` 和 `CELERY_RESULT_BACKEND`，避免 API 把任务发到另一套队列。
+
 ### Windows 10/11（推荐）
 
 Windows 上可使用 Docker Desktop 一起运行数据库、Redis 和应用。已备好本机环境时，
@@ -152,8 +183,19 @@ docker compose config --quiet
 docker compose up --build -d
 ```
 
-首次构建需要下载 PostgreSQL、Redis、Python 和 Node.js 镜像，耗时取决于网络。
-启动后查看所有服务：
+### macOS / Linux
+
+启动 Docker Desktop 或 Docker Engine 后，在仓库根目录执行以下命令。已有 `.env` 时保留原配置。
+
+```bash
+test -f .env || cp .env.example .env
+docker compose config --quiet
+docker compose up --build -d
+```
+
+### 检查服务
+
+各平台均可用以下命令查看全部服务，包括执行完成后退出的迁移容器。
 
 ```powershell
 docker compose ps -a
@@ -161,42 +203,23 @@ docker compose ps -a
 
 正常状态应满足：
 
-- `postgres`、`redis` 为 `healthy`
-- `api`、`agent`、`cleanup`、`web` 为运行状态
+- `postgres`、`redis`、`api`、`web` 为 `healthy`
+- `agent`、`workbench`、`cleanup` 为运行状态
 - `migrate` 完成迁移后为 `Exited (0)`
 
-验证服务：
-
-```powershell
-curl.exe http://localhost:8000/health/ready
-```
-
-然后打开：
+启动后可访问以下地址。
 
 - Web：<http://localhost:3000>
 - API 健康检查：<http://localhost:8000/health/ready>
 - OpenAPI：<http://localhost:8000/docs>
 
+健康检查只验证 PostgreSQL 和 Redis 连通性。要确认异步任务能完成，请按[验收路径](#验收路径)上传文档并生成候选用例。
+
 > 当前 `compose.yaml` 面向同一台电脑上的本地验收。Web API 地址和登录跨域来源
 > 默认都是 `localhost`，不能直接作为局域网或公网部署方案。PostgreSQL 和 Redis
-> 端口也会发布到 Windows 主机，不要在防火墙中向局域网或公网开放 `5432` 和
+> 端口也会发布到宿主机，不要在防火墙中向局域网或公网开放 `5432` 和
 > `6379`。需要让其他电脑访问时，应另外配置公开访问地址、CORS、反向代理、TLS
 > 和正式密码。
-
-### macOS / Linux
-
-要求：
-
-- Docker Desktop 或兼容的 Docker Engine
-- Docker Compose `2.24.0` 或更高版本
-
-复制环境变量并启动：
-
-```bash
-cp .env.example .env
-docker compose config --quiet
-docker compose up --build -d
-```
 
 ### macOS + Colima 部署排障记录
 
@@ -255,10 +278,11 @@ API 地址通过构建参数 `NEXT_PUBLIC_CASEPILOT_API_URL` 写入浏览器资�
 
 日常验收使用 Compose 的已编译前端。开发模式依赖实时编译和热更新，不应用作
 多人持续使用的服务；一个编译或连接错误可能向所有开发页面推送错误遮罩。
-需要编辑界面时，可以单独启动宿主机开发服务器：
+需要编辑界面时，可在宿主机准备 Node.js 和 pnpm，并在 `.env` 中将
+`CASEPILOT_WEB_ORIGIN` 设为 `http://localhost:3000,http://localhost:13000`，再启动开发服务器。
 
 ```bash
-docker compose up -d postgres redis migrate api agent cleanup
+docker compose up -d postgres redis migrate api agent workbench cleanup
 pnpm install --frozen-lockfile
 NEXT_PUBLIC_CASEPILOT_API_URL=http://localhost:8000 \
   pnpm --dir apps/web dev --hostname 127.0.0.1 --port 13000
@@ -308,13 +332,7 @@ docker compose up -d --no-deps --force-recreate api
 curl http://localhost:8000/health/ready
 ```
 
-#### 6. 如何判断 Compose 状态是否正常
-
-- `postgres`、`redis`：应为 `healthy`。
-- `api`、`agent`、`cleanup`、`web`：应为运行状态。
-- `migrate`：成功迁移后显示 `Exited (0)` 是正常完成，不是崩溃。
-- `web` 显示 `Exited (137)`：通常是进程被终止或内存不足，需要检查日志和前端
-  依赖缓存。
+若 `web` 显示 `Exited (137)`，检查容器日志和 Docker 可用内存。正常状态见[检查服务](#检查服务)。
 
 ### 是否需要保存 Docker 镜像
 
@@ -342,14 +360,14 @@ curl http://localhost:8000/health/ready
 
 ```bash
 docker compose ps -a
-docker compose logs -f web api agent
+docker compose logs -f web api agent workbench cleanup
 ```
 
 Windows PowerShell 和 Bash 使用相同的 Docker Compose 命令。需要排查首次迁移或
 依赖启动问题时执行：
 
 ```powershell
-docker compose logs --tail=200 migrate postgres redis api agent web
+docker compose logs --tail=200 migrate postgres redis api agent workbench cleanup web
 ```
 
 Windows 端口冲突可在 PowerShell 中检查：
@@ -368,8 +386,7 @@ Get-NetTCPConnection -LocalPort 3000,8000,5432,6379 -ErrorAction SilentlyContinu
 docker compose down
 ```
 
-保留数据库数据时不要添加 `-v`。只有确定要清空本地 PostgreSQL 和 Redis
-数据时，才执行：
+保留数据时不要添加 `-v`。以下命令会删除本项目的命名卷，包括 PostgreSQL、Redis、知识库和附件数据。
 
 ```bash
 docker compose down -v
@@ -377,54 +394,96 @@ docker compose down -v
 
 ## 不使用 Docker 启动（Linux、macOS 或 WSL 2）
 
-以下命令使用 Bash 语法，不能直接在原生 Windows PowerShell/CMD 中执行。
-Celery 不官方支持原生 Windows，因此 Windows 用户应优先使用上面的 Docker
-Desktop 方案，或在 WSL 2 的 Linux 终端中运行本节命令。
+按[运行依赖](#运行依赖)准备环境，启动 PostgreSQL 和 Redis。以下命令使用 Bash，各终端都从仓库根目录运行。
 
-要求：
+### 1. 准备数据库
 
-- PostgreSQL 18（或兼容版本）
-- Redis 8（或兼容版本）
-- Python 3.13
-- Node.js 22+
-- pnpm 11
-
-创建本地数据库：
+首次使用时，用有权创建角色和数据库的管理员账号登录 `psql`。已有用户和数据库可跳过这两条语句。
 
 ```sql
 CREATE USER casepilot WITH PASSWORD 'casepilot-local';
 CREATE DATABASE casepilot OWNER casepilot;
 ```
 
-安装并启动 API：
+切换到目标库，由有权限的管理员启用扩展。安装 Python 的 `pgvector` 包后，数据库服务器仍需提供对应扩展。
+
+```sql
+\connect casepilot
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+```
+
+### 2. 安装依赖
+
+API 会导入 Agent 的共享模块，两个 Python 项目需一起安装。`[dev]` 额外安装 pytest、Ruff 等测试和检查工具，只运行服务时可去掉两处 `[dev]`。
+已有虚拟环境时，先用 `.venv/bin/python --version` 核对版本。下面以新建 Python 3.13 环境为例。
+
+如果 Node.js 附带 Corepack，可先执行 `corepack enable`，在仓库根目录用 `pnpm --version` 确认版本为 `11.9.0`。
+Web 启动和构建都需要 `devDependencies` 中的 Vinext 和 Vite，请保留完整的 pnpm 安装。
 
 ```bash
 python3.13 -m venv .venv
-.venv/bin/pip install -e 'apps/api[dev]' -e 'apps/agent[dev]'
-
-export DATABASE_URL=postgresql+psycopg://casepilot:casepilot-local@127.0.0.1:5432/casepilot
-export REDIS_URL=redis://127.0.0.1:6379/0
-export CASEPILOT_WEB_ORIGIN=http://localhost:3000
-
-.venv/bin/alembic -c apps/api/alembic.ini upgrade head
-PYTHONPATH=apps/api/src .venv/bin/uvicorn casepilot_api.main:app \
-  --host 127.0.0.1 --port 8000
+.venv/bin/python -m pip install -e 'apps/api[dev]' -e 'apps/agent[dev]'
+pnpm install --frozen-lockfile
+mkdir -p tmp/knowledge
 ```
 
-在另一个终端启动独立 Agent。默认使用 Mock Provider，不需要 API Key：
+### 3. 配置本机连接并迁移
+
+在仓库根目录新建或编辑 `.env`，让迁移、API、两个 worker 和 beat 使用相同的本机地址和可写目录。
+[示例配置](./.env.example) 中的 `postgres`、`redis` 是 Compose 服务名，本机运行时按下例修改。
+后端进程优先读取已导出的环境变量，其次是 `.env.local`、`.env`。如有同名配置，请一并核对。
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://casepilot:casepilot-local@127.0.0.1:5432/casepilot
+REDIS_URL=redis://127.0.0.1:6379/0
+CELERY_BROKER_URL=redis://127.0.0.1:6379/1
+CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/2
+CASEPILOT_KNOWLEDGE_STORAGE_PATH=./tmp/knowledge
+CASEPILOT_WEB_ORIGIN=http://localhost:3000
+```
+
+确认目标数据库后执行迁移。切回 Docker 时，请将连接地址和存储路径恢复为示例中的容器配置。
 
 ```bash
-PYTHONPATH=apps/agent/src \
-CELERY_BROKER_URL=redis://127.0.0.1:6379/1 \
-CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/2 \
-  .venv/bin/celery -A casepilot_agent.tasks:celery_app worker --loglevel=INFO
+.venv/bin/alembic -c apps/api/alembic.ini upgrade head
 ```
+
+### 4. 启动服务
+
+在四个终端中分别运行下列命令，保持各进程运行。`pnpm dev:agent` 已带 `--beat`，同一套队列只启动一个调度器。`pnpm dev` 只启动 Web。
+
+```bash
+# 终端 1 · API
+pnpm dev:api
+
+# 终端 2 · Agent worker 和 beat
+pnpm dev:agent
+
+# 终端 3 · 工作台 worker
+.venv/bin/celery -A casepilot_api.workbench_run_executor:app worker \
+  --queues=workbench --hostname=workbench@%h --concurrency=2 --loglevel=INFO
+
+# 终端 4 · Web
+pnpm dev:web
+```
+
+访问 <http://localhost:8000/health/ready>，确认 `status`、`postgres` 和 `redis` 均为 `ok`。
+打开 <http://localhost:3000>，用[验收账号](#验收账号)登录。默认 Mock 可直接完成[验收路径](#验收路径)。
+
+如果页面能打开但任务一直排队，在仓库根目录执行以下命令。正常时 `celery@` 和 `workbench@` 两个节点均返回 `pong`。另在终端 2 检查 beat 是否启动、是否有定期派发任务的日志。
+
+```bash
+.venv/bin/celery -A casepilot_api.workbench_run_executor:app inspect ping -t 4
+```
+
+## 可选模型配置
 
 ### 启用 Codex App Server 工作区
 
 在运行 API 的同一环境中安装并配置 Codex CLI，确认服务账号能使用 `codex app-server`。
 建议为服务配置独立的 `CODEX_HOME`。按上文完成数据库迁移，在启动 API 前设置以下变量。
-如果使用单独的 workbench worker，也要让该进程能访问相同的 CLI 和配置。
+让 `workbench` worker 使用相同的 CLI、环境变量和配置。
 
 ```bash
 export CASEPILOT_WORKBENCH_AGENT_ENABLED=true
@@ -539,24 +598,9 @@ pnpm exec playwright test e2e/context-pack.spec.ts --output=../../output/context
 
 ### 配置火山方舟模型
 
-应用同时读取 `.env` 和 `.env.local`；对于本节列出的模型与 Embedding 变量，
-`.env.local` 优先级更高且已被 Git 忽略。先复制示例配置。
-
-Windows PowerShell：
-
-```powershell
-if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
-notepad .env.local
-```
-
-Linux、macOS 或 WSL 2：
-
-```bash
-cp .env.example .env.local
-```
-
-在 `.env.local` 中设置以下内容，并将密钥占位符替换为自己的方舟
-Coding Plan API Key：
+在仓库根目录新建或编辑已被 Git 忽略的 `.env.local`。只添加或更新下面的模型配置，
+保留原有的数据库、队列和文件路径。这里的模型变量会覆盖 `.env` 中的同名值。
+将密钥占位符替换为自己的方舟 Coding Plan API Key。
 
 ```dotenv
 CASEPILOT_AI_MODE=real
@@ -605,12 +649,10 @@ CASEPILOT_AGENT_TRACING_ENABLED=false
 | `CASEPILOT_AGENT_PROVIDER_LABEL` | 工作台中显示的 Provider 名称 |
 | `CASEPILOT_AGENT_TRACING_ENABLED` | 是否开启 Agents SDK tracing；非 OpenAI Provider 默认关闭 |
 | `CASEPILOT_EMBEDDING_MODEL` | 知识库索引和语义检索使用的向量模型 |
-| `CASEPILOT_EMBEDDING_DIMENSIONS` | 数据库向量维度；`doubao-embedding-vision` 必须配置为 `2048` |
+| `CASEPILOT_EMBEDDING_DIMENSIONS` | 当前数据库和 Agent 固定使用 `2048` 维，向量模型需支持该维度 |
 
-修改配置后重启 API 与 Agent。工作台会通过
+修改配置后重启 API、Agent、工作台 worker 和 beat。工作台会通过
 `GET /api/v1/generation-models` 动态加载模型，无需重新构建 Web。
-使用 Docker Compose 时，API、Agent 和清理服务会自动读取 `.env.local`，
-启动阶段也会自动执行 2048 维数据库迁移。
 
 `openai_compatible` 仍使用上述 CasePilot 豆包/方舟 Base URL、密钥和模型名，
 但 Chat 编排由 OpenAI Agents SDK 的 `OpenAIChatCompletionsModel` 执行；会话历史
@@ -620,21 +662,13 @@ Docker Compose 用户修改环境变量后，应重新创建相关容器；只�
 `docker compose restart` 不会应用新的环境变量：
 
 ```powershell
-docker compose up -d --force-recreate api agent cleanup
-docker compose logs --tail=100 api agent cleanup
+docker compose up -d --force-recreate api agent workbench cleanup
+docker compose logs --tail=100 api agent workbench cleanup
 ```
 
 若向量接口不可用且降级开关为 `true`，资料仍会标记为可检索，但界面会显示
 “仅全文检索”。密钥只应配置在 API/Agent 服务端环境中，不要放入 Web 环境
 或提交到仓库。
-
-再启动 Web：
-
-```bash
-cd apps/web
-pnpm install
-pnpm dev
-```
 
 ## API 概览
 
@@ -716,23 +750,38 @@ AI 生成：
 Docker Desktop 部署可先执行 `docker compose ps -a`，再按“验收路径”完成业务
 验证。
 
-后端：
+后端测试需要两个 Python 项目的 `[dev]` 依赖。请使用独立的测试数据库、Redis 和文件目录，在仓库根目录执行。
+下方将 pytest 的临时目录设在仓库内，避免 macOS 的系统临时路径触发[采样测试的文件路径检查](./scripts/qa/workbench_planning_quality_probe.py)。
 
 ```bash
-.venv/bin/ruff check apps/api/src apps/api/tests
-.venv/bin/pytest apps/api/tests -q
-.venv/bin/pytest apps/agent/tests -q
+.venv/bin/python -m pip check
+.venv/bin/ruff check apps/api apps/agent
+.venv/bin/alembic -c apps/api/alembic.ini upgrade head
+.venv/bin/alembic -c apps/api/alembic.ini check
+mkdir -p tmp
+TMPDIR="$PWD/tmp" .venv/bin/python -m pytest -q apps/api/tests apps/agent/tests
 ```
 
-前端：
+前端检查与 CI 一致。`pnpm test:web` 包含生产构建和单元测试，单独验证构建可运行 `pnpm build:web`。
 
 ```bash
-cd apps/web
-pnpm lint
-pnpm typecheck
-pnpm build
-CASEPILOT_E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test
+pnpm lint:web
+pnpm typecheck:web
+pnpm test:web
 ```
+
+[Playwright](./apps/web/playwright.config.ts) 默认使用本机 Chrome，也可将 `CASEPILOT_E2E_CHROMIUM_PATH` 设为 Chromium 可执行文件的绝对路径。
+首次运行先安装录屏用的 FFmpeg。启动 API、两个 worker 和 beat，启用示例账号和 Mock。
+下面的命令会复用已启动的 Web，验证文档索引、候选生成和采纳。省略 `CASEPILOT_E2E_BASE_URL` 时，Playwright 可自行构建并启动 Web。
+
+```bash
+pnpm --dir apps/web exec playwright install ffmpeg
+CASEPILOT_E2E_BASE_URL=http://localhost:3000 \
+CASEPILOT_E2E_API_URL=http://localhost:8000 \
+  pnpm --dir apps/web exec playwright test e2e/agent-knowledge-flow.spec.ts
+```
+
+要运行全部浏览器测试，去掉命令末尾的 `e2e/agent-knowledge-flow.spec.ts`。需要真实模型或特定配置的场景按各自的开关运行。
 
 ## 数据与安全说明
 
