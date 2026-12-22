@@ -3,7 +3,7 @@
 import { ExcelExportButton } from "@/components/excel-export-button";
 import { extensions } from "@/extensions/installed";
 import { createCaseWorkbook, downloadExcel, resolveExportCases } from "@/lib/excel-export";
-import { listTestCases } from "@/lib/casepilot-api";
+import { accountLabel, listTestCases } from "@/lib/casepilot-api";
 import { CaseMindMap } from "@/components/case-mind-map";
 import {
   CollectionStatusBadge,
@@ -478,7 +478,7 @@ export function CaseLibrary({
                       </button>
                     </td>
                     <td>{testCase.module || pick("Uncategorized", "未分类")}</td>
-                    <td title={testCase.creator?.email}>
+                    <td title={testCase.creator ? accountLabel(testCase.creator.email) : undefined}>
                       {testCase.creator?.display_name ?? "—"}
                     </td>
                     <td>

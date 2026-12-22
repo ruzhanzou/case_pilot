@@ -219,7 +219,9 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseChanges, /确认删除已选用例/)
   assert.match(caseChanges, /删除这条正式用例/);
   assert.match(newConversation, /conversation\.hero/);
-  assert.match(newConversation, /conversation\.autoIntent/);
+  assert.match(newConversation, /<ConversationTools/);
+  assert.match(newConversation, /<ContextPrepare/);
+  assert.doesNotMatch(newConversation, /conversation\.autoIntent/);
   assert.match(newConversation, /conversation\.processing/);
   assert.match(newConversation, /awaiting_intent/);
   assert.match(managementApp, /confirmLandingConversationIntent/);

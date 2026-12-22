@@ -6,6 +6,7 @@ import { draftFromRecord, executionRecordUpdate, type ExecutionRecordDraft } fro
 import { ExecutionNotes } from "@/components/execution-notes";
 import { PlaylistPicker } from "@/components/playlist-picker";
 import {
+  accountLabel,
   closeExecutionRun,
   deleteExecutionRun,
   addSpaceMember,
@@ -930,7 +931,7 @@ export function ExecutionWorkspace({
                     />
                     <span>
                       <strong>{member.display_name}</strong>
-                      <small>{member.email}</small>
+                      <small>{accountLabel(member.email)}</small>
                     </span>
                   </label>
                 ))}
@@ -940,10 +941,12 @@ export function ExecutionWorkspace({
                   <strong>{pick("Space members", "空间成员管理")}</strong>
                   <div>
                     <input
-                      type="email"
+                      type="text"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       value={memberEmail}
                       onChange={(event) => setMemberEmail(event.target.value)}
-                      placeholder={pick("Enter a registered email", "输入已注册邮箱")}
+                      placeholder={pick("Registered username or email", "输入已注册的用户名或邮箱")}
                     />
                     <button
                       type="button"
@@ -957,7 +960,7 @@ export function ExecutionWorkspace({
                     .filter((member) => member.role !== "owner")
                     .map((member) => (
                       <p key={member.account_id}>
-                        <span>{member.display_name} · {member.email}</span>
+                        <span>{member.display_name} · {accountLabel(member.email)}</span>
                         <button
                           type="button"
                           onClick={() => void removeMember(member.account_id)}

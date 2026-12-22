@@ -1,0 +1,138 @@
+.controls { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 5px; }
+button.trigger, button.context, .controls button.preference {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 7px;
+  min-width: 0;
+  height: 36px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  color: #475569;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.controls button.preference {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 16px;
+  color: #1d4ed8;
+  background: #eff6ff;
+  font-size: 12px;
+}
+.controls button.preference:hover { background: #dbeafe; }
+.trigger b {
+  display: grid;
+  place-items: center;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 10px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 11px;
+  line-height: 17px;
+}
+.trigger[data-state="open"], .trigger:hover:enabled, .context:hover:enabled { background: #f1f5f9; }
+.trigger[data-enabled="true"], .context[aria-checked="true"] { color: #1d4ed8; background: #eff6ff; }
+.trigger[data-state="open"] svg:last-child { transform: rotate(180deg); }
+.context:disabled, .panel button:disabled { opacity: .6; cursor: default; }
+.panel {
+  z-index: 100;
+  width: min(322px, calc(100vw - 24px));
+  max-height: min(420px, var(--radix-popover-content-available-height));
+  overflow-y: auto;
+  padding: 7px;
+  color: #1e293b;
+  background: #fff;
+  border: 1px solid #e1e6ed;
+  border-radius: 16px;
+  box-shadow: 0 10px 36px #0f172a1c, 0 2px 6px #0f172a0a;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.panel header, .panel p, .panel button, .settings > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.panel header, .settings > label { justify-content: space-between; }
+.panel header { padding: 6px 9px; min-height: 36px; }
+.panel p { color: #64748b; margin: 0; padding: 10px 9px 13px; }
+.panel button {
+  cursor: pointer;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+}
+.panel header button { color: #526177; font-size: 12px; min-height: 28px; }
+.panel button.row { width: 100%; min-height: 44px; padding: 9px; border-radius: 10px; }
+.panel button.row:hover:enabled { background: #f5f7fa; }
+.row svg, .panel p svg { color: #64748b; flex: none; }
+.row > span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.row small { display: block; margin-top: 2px; color: #64748b; font-size: 12px; }
+.track {
+  flex: none;
+  padding: 3px;
+  width: 30px;
+  height: 18px;
+  box-sizing: border-box;
+  background: #a5b1c2;
+  border-radius: 10px;
+}
+.track::before {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: white;
+  content: "";
+  transition: transform .14s;
+}
+[aria-checked="true"] > .track { background: #2563eb; }
+[aria-checked="true"] > .track::before { transform: translateX(12px); }
+.settings { margin-top: 4px; padding: 11px 9px 6px; border-top: 1px solid #e6eaf0; }
+.hint { display: block; margin-top: 8px; font-size: 12px; color: #64748b; }
+.settings > button.row { min-height: 32px; padding: 0; }
+.settings details { margin-top: 9px; font-size: 12px; }
+.settings summary { cursor: pointer; color: #475569; }
+.settings select {
+  flex: 1;
+  min-width: 0;
+  max-width: 65%;
+  height: 32px;
+  padding: 0 5px;
+  border: 1px solid #dbe1ea;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #334155;
+  background: #fff;
+}
+.panel :is(button, select):focus-visible, .controls button:focus-visible, .context:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+:global(.principle-composer) .controls {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+:global(.principle-composer) button.trigger {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  button.context, button.trigger { gap: 5px; padding: 0 5px; font-size: 12px; }
+}

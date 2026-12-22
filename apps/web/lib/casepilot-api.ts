@@ -53,6 +53,10 @@ export type Account = {
   }[];
 };
 
+export function accountLabel(email: string): string {
+  return email.replace(/@casepilot\.local$/i, "");
+}
+
 export type ExecutionStatusApi =
   | "not_run"
   | "passed"
@@ -262,11 +266,19 @@ export type GenerationModelDto = {
   provider: string;
 };
 
+export type ConversationTool = {
+  name: string;
+  label?: string;
+  description: string;
+  scope: "space" | "collection" | "selection";
+};
+
 export type GenerationModelsDto = {
   default_model_id: AgentModelId;
   models: GenerationModelDto[];
   knowledge_search_available?: boolean;
   workbench_agent_enabled?: boolean;
+  available_tools?: ConversationTool[];
 };
 
 export type SourceRefDto = {
@@ -768,6 +780,7 @@ export type ConversationTurnDto = {
     type?:
       | "module_created"
       | "context_pack"
+      | "context_pack_exists"
       | "generation"
       | "coverage"
       | "execution_proposal"
@@ -1595,6 +1608,8 @@ export function sendConversationMessage(
     knowledgeSourceIds?: string[];
     documentIds?: string[];
     useSpaceKnowledge?: boolean;
+    enabledToolNames?: string[];
+    contextBuildEnabled?: boolean;
     inheritAttachments?: boolean;
     intentOverride?: ConversationIntent;
     targetScope?: "inferred" | "selected";
@@ -1602,6 +1617,7 @@ export function sendConversationMessage(
     sourceOperationId?: string;
     selectionVersion?: number;
     generationStrategy?: GenerationStrategy;
+    preferExistingAssets?: boolean;
     sourceCollectionIds?: string[];
   },
   observer?: ConversationRequestObserver,
@@ -1615,6 +1631,7 @@ export function sendConversationMessage(
       context_restart: input.contextOptions?.contextRestart,
       coverage_report_id: input.coverageReportId,
       generation_strategy: input.generationStrategy,
+      prefer_existing_assets: input.preferExistingAssets || undefined,
       source_collection_ids: input.sourceCollectionIds ?? [],
       source_operation_id: input.sourceOperationId,
       selection_version: input.selectionVersion,
@@ -1625,6 +1642,8 @@ export function sendConversationMessage(
       knowledge_source_ids: input.knowledgeSourceIds ?? [],
       document_ids: input.documentIds ?? [],
       use_space_knowledge: input.useSpaceKnowledge ?? false,
+      enabled_tool_names: input.enabledToolNames,
+      context_build_enabled: input.contextBuildEnabled,
       inherit_attachments: input.inheritAttachments ?? true,
       intent_override: input.intentOverride,
       target_scope: input.targetScope ?? "inferred",
@@ -2214,6 +2233,7 @@ async function authRequest(
     },
   });
   if (!response.ok) {
+    if (response.status === 422) throw new Error("invalid_auth_input");
     const payload = (await response.json().catch(() => null)) as
       | { detail?: string }
       | null;

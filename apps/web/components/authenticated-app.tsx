@@ -22,6 +22,7 @@ import {
 import { useEffect, useState } from "react";
 
 type AuthMode = "login" | "register";
+const defaultUsername = process.env.NEXT_PUBLIC_CASEPILOT_DEFAULT_USERNAME?.trim() ?? "";
 
 export function AuthenticatedApp({ route }: { route: CasePilotRoute }) {
   return (
@@ -72,7 +73,7 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
         setAccount(await loginDemoAccount());
         return;
       }
-      const email = String(formData.get("email") ?? "");
+      const email = String(formData.get("email") ?? "").trim();
       const password = String(formData.get("password") ?? "");
       setAccount(mode === "login"
         ? await loginAccount({ email, password })
@@ -86,6 +87,10 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
       if (!formData) {
         setDemoEnabled(false);
         setError(t("auth.error.demo"));
+        return;
+      }
+      if (code === "invalid_auth_input") {
+        setError(t("auth.error.format"));
         return;
       }
       setError(
@@ -170,12 +175,15 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
                 </label>
               )}
               <label>
-                {t("auth.email")}
+                {t("auth.identifier")}
                 <input
                   name="email"
-                  type="email"
+                  type="text"
+                  defaultValue={mode === "login" ? defaultUsername : ""}
                   maxLength={320}
-                  autoComplete="email"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   required
                 />
               </label>

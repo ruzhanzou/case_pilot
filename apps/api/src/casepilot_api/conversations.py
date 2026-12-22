@@ -6735,9 +6735,14 @@ def send_message(
     if payload.client_request_id is None:
         return _send_message_with_model_error_handling(conversation_id, payload, account, db)
     conversation = _ensure_conversation(db, account.id, conversation_id)
+    # Preserve submission receipts created before optional composer controls existed.
+    excluded = {"client_request_id"}
+    for field in ("enabled_tool_names", "context_build_enabled"):
+        if getattr(payload, field) is None:
+            excluded.add(field)
     fingerprint = sha256(
         json.dumps(
-            payload.model_dump(mode="json", exclude={"client_request_id"}),
+            payload.model_dump(mode="json", exclude=excluded),
             sort_keys=True,
             ensure_ascii=False,
         ).encode()
@@ -6833,6 +6838,58 @@ def prepare_workbench_action(db, account, conversation, payload, root_message_id
     )
 
 
+def _request_context_collection(db, conversation, payload):
+    """Ask for an explicit destination before spending a turn or preparing any context."""
+    from casepilot_api.collection_references import capture_reference_binding
+    from casepilot_api.workbench_selection import stamp_operation_binding
+
+    if conversation.collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
+    if (
+        payload.generation_strategy not in {None, "generate"}
+        or payload.workbench_action or payload.context_pack_version is not None
+        or payload.context_restart or payload.context_mode != "requirement"
+        or payload.source_collection_ids or payload.reuse_destination
+        or payload.targets or payload.target_case_ids or payload.target_candidate_snapshots
+    ):
+        raise HTTPException(422, "workbench_action_mismatch")
+    user = ConversationMessage(
+        conversation_id=conversation.id, role="user", content=payload.content.strip(),
+        intent="CASE_GENERATE", intent_confidence=1.0, status="completed",
+        message_metadata={"request": payload.model_dump(mode="json")},
+    )
+    db.add(user)
+    db.flush()
+    operation = ConversationOperation(
+        conversation_id=conversation.id, message_id=user.id, sequence=0,
+        intent=user.intent, confidence=1.0, status="awaiting_collection",
+        payload={"action": "build_context", "instruction": user.content,
+                 "reference_binding": capture_reference_binding(db, conversation, payload)},
+    )
+    stamp_operation_binding(conversation, operation)
+    db.add(operation)
+    db.flush()
+    assistant, action, _ = _collection_gate(
+        db, conversation, payload, operation.intent, operation.confidence, operation.id,
+        resolved_collection=(_collection_catalog(db, conversation, user.content), None),
+    )
+    assistant.content = "请确认要使用的用例集合。确认后将先梳理需求，暂不生成用例。"
+    _operation_runtime_status(operation, assistant, action)
+    if not conversation.context.get("title_initialized"):
+        conversation.title = summarize_conversation_title(user.content)
+    conversation.context = {
+        **conversation.context, "title_initialized": True, "model_id": payload.model_id,
+    }
+    conversation.updated_at = datetime.now(UTC)
+    db.commit()
+    return ConversationTurnView(
+        conversation_id=conversation.id, user_message=_message_view(user),
+        assistant_message=_message_view(assistant), intent=operation.intent,
+        intent_confidence=operation.confidence, action=action,
+        operation_plan=_operation_plan_view([operation]),
+    )
+
+
 def _send_message(
     conversation_id,
     payload,
@@ -6878,6 +6935,8 @@ def _send_message(
         settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
         and not _workbench_dispatch and not payload.intent_override
     )
+    if payload.context_build_enabled and not codex_freeform:
+        raise HTTPException(422, "context_requires_codex")
     # A clear inventory lookup takes precedence over the mock provider's
     # inference that searching for cases also requests generation from them.
     queries = (
@@ -6952,6 +7011,8 @@ def _send_message(
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     if queries and not payload.document_ids and not payload.knowledge_source_ids:
         return _catalog_turn(db, account, conversation, payload, queries)
+    if payload.context_build_enabled:
+        return _request_context_collection(db, conversation, payload)
     conversation.context = {
         **dict(conversation.context),
         "model_id": payload.model_id,
@@ -7396,6 +7457,51 @@ def confirm_message_intent(
     )
 
 
+def _prepare_confirmed_context(db, account, conversation, operation, user):
+    """Build the first pack under the confirmed scope. Replacing a pack needs a new choice."""
+    from casepilot_api.models import CollectionContextPack
+    from casepilot_api.workbench_tools import run_workbench_turn
+
+    request = ConversationMessageCreate.model_validate(_operation_prepared_request(operation, user))
+    if not settings.is_conversation_model_allowed(request.model_id):
+        raise HTTPException(422, "generation_model_not_configured")
+    conversation.context = {
+        **conversation.context, "context_build_enabled": True, "active_view": "context",
+    }
+    conversation.updated_at = datetime.now(UTC)
+    db.flush()
+    existing = db.get(CollectionContextPack, (conversation.collection_id, account.id))
+    if existing is not None:
+        assistant = _new_assistant_message(
+            conversation.id, intent=operation.intent, confidence=1.0, status="completed",
+            target_case_ids=[],
+            content="此集合已有生成依据，已为你保留。请在 Context 页核对后选择沿用或重新梳理。",
+        )
+        db.add(assistant)
+        db.flush()
+        action = {"type": "context_pack_exists", "version": existing.version}
+    else:
+        # The gate already resolved the original message's attachments. Later
+        # uploads must not silently widen the material sent to the builder.
+        payload = request.model_copy(update={
+            "workbench_action": "build_context", "context_pack_version": 0,
+            "client_request_id": operation.id, "inherit_attachments": False,
+        })
+        result = run_workbench_turn(
+            db, account, conversation, payload, settings,
+            attachment_request=payload, confirmed_context_message=user,
+        )
+        assistant = db.get(ConversationMessage, result.assistant_message.id)
+        action = result.action
+    _operation_runtime_status(operation, assistant, action)
+    return ConversationTurnView(
+        conversation_id=conversation.id, user_message=_message_view(user),
+        assistant_message=_message_view(assistant), intent=operation.intent,
+        intent_confidence=operation.confidence, action=action,
+        operation_plan=_operation_plan_view([operation]),
+    )
+
+
 @router.post(
     "/conversation-operations/{operation_id}/confirm-collection",
     response_model=ConversationTurnView,
@@ -7466,6 +7572,15 @@ def confirm_conversation_operation_collection(
         )
     original_message = db.get(ConversationMessage, operation.message_id)
     request = _operation_prepared_request(operation, original_message)
+    prepare_context = operation.payload.get("action") == "build_context"
+    if prepare_context:
+        if not (settings.workbench_agent_enabled
+                and settings.workbench_agent_runtime == "codex_app_server"):
+            raise HTTPException(422, "context_requires_codex")
+        _require_idle_conversation(db, conversation)
+        _assert_workbench_selection(db, conversation, operation, account=account)
+        if conversation.collection_id or not request.get("context_build_enabled"):
+            raise HTTPException(409, "workbench_destination_changed")
     typed_destination = request.get("reuse_destination") is not None
     if typed_destination:
         from casepilot_api.reuse_destination import validate_choice
@@ -7476,7 +7591,8 @@ def confirm_conversation_operation_collection(
         and request.get("generation_strategy") in {"select", "select_and_generate"}
     ):
         raise HTTPException(422, "generation_new_collection_required")
-    approval_binding = _capture_workbench_approval(
+    # Context preparation starts its own run only after this confirmation.
+    approval_binding = None if prepare_context else _capture_workbench_approval(
         db, conversation, "operation_collection", operation.id, str(operation.id)
     )
     if payload.collection_id is not None:
@@ -7552,12 +7668,17 @@ def confirm_conversation_operation_collection(
 
     owns_transaction = not isinstance(db, SubmissionTransaction)
     transaction = SubmissionTransaction(db) if owns_transaction else db
-    turn = resume_conversation_operation(
-        operation.id,
-        ConversationOperationResumeRequest(),
-        account,
-        transaction,
-    )
+    if prepare_context:
+        turn = _prepare_confirmed_context(
+            transaction, account, conversation, operation, original_message,
+        )
+    else:
+        turn = resume_conversation_operation(
+            operation.id,
+            ConversationOperationResumeRequest(),
+            account,
+            transaction,
+        )
     intermediate = not turn.action.get("job_id") and turn.action.get("type") in {
         "clarification",
         "collection_confirmation",

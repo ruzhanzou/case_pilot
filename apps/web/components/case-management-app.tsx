@@ -12,6 +12,7 @@ import { ConversationHistoryDrawer } from "@/components/conversation-history-dra
 import { ExecutionWorkspace } from "@/components/execution-workspace";
 import { PlaylistManager } from "@/components/playlist-manager";
 import { KnowledgeBase } from "@/components/knowledge-base";
+import { useToolPreferences } from "@/components/conversation-tools";
 import { NewConversation } from "@/components/new-conversation";
 import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { extensions } from "@/extensions/installed";
@@ -107,7 +108,7 @@ function shouldOpenWorkspace(
 ) {
   const agent = turn?.assistant_message?.metadata.workbench_agent as { receipts?: { tool?: string }[] } | undefined;
   return Boolean(
-    conversation.collection_id && (turn?.action.type === "generation" || assetIntents.includes(intent)
+    conversation.collection_id && (turn?.action.type === "generation" || turn?.action.type === "context_pack" || assetIntents.includes(intent)
       || agent?.receipts?.some(receipt => ["select_collection", "search_case_assets", "query_assets",
         "select_assets", "analyze_coverage", "prepare_playlist", "prepare_execute_task"].includes(receipt.tool ?? ""))),
   );
@@ -142,6 +143,7 @@ export function CaseManagementApp({
     account.spaces.find((item) => item.id === selectedSpaceId) ??
     account.spaces[0];
   const activeSpaceId = space?.id;
+  const toolPreferences = useToolPreferences(account.id, activeSpaceId);
   const [page, setPage] = useState<ManagementPage>(routePage);
   const [playlistId, setPlaylistId] = useState(routePlaylistId);
   const [runId, setRunId] = useState(routeRunId);
@@ -402,7 +404,10 @@ export function CaseManagementApp({
     content: string;
     modelId: AgentModelId;
     useSpaceKnowledge: boolean;
-    generationStrategy: "select" | "generate" | "select_and_generate";
+    enabledToolNames: string[];
+    contextBuildEnabled?: boolean;
+    generationStrategy?: "select" | "generate" | "select_and_generate";
+    preferExistingAssets?: boolean;
     sourceCollectionIds: string[];
   }) => {
     if (!space || (landingConversation && landingScopeRef.current?.conversationId === landingConversation.id)) return;
@@ -419,6 +424,7 @@ export function CaseManagementApp({
           title: pick("New conversation", "新对话"),
         });
         if (!requestIsCurrent()) return;
+        toolPreferences.bindDraft(conversation.id);
         setLandingConversation(conversation);
       }
 
@@ -426,9 +432,12 @@ export function CaseManagementApp({
         content: input.content,
         modelId: input.modelId,
         generationStrategy: input.generationStrategy,
+        preferExistingAssets: input.preferExistingAssets,
         sourceCollectionIds: input.sourceCollectionIds,
         scope: "current",
         useSpaceKnowledge: input.useSpaceKnowledge,
+        enabledToolNames: input.enabledToolNames,
+        contextBuildEnabled: input.contextBuildEnabled,
       }, input.observer);
       if (!requestIsCurrent()) return;
       messageAccepted = true;
@@ -517,6 +526,7 @@ export function CaseManagementApp({
           spaceId: space.id,
           title: pick("New conversation", "新对话"),
         });
+        toolPreferences.bindDraft(conversation.id);
       }
       setLandingConversation(conversation);
       const uploaded = await uploadConversationAttachments(conversation.id, files, onProgress);
@@ -1447,6 +1457,7 @@ export function CaseManagementApp({
           </div>
         ) : page === "workbench" && workbenchMode === "create" ? (
           <NewConversation
+            toolPreferences={toolPreferences}
             spaceId={space?.id}
             pendingMessage={pendingLandingMessage}
             spaceName={space?.name ?? t("common.localSpace")}
@@ -1485,6 +1496,7 @@ export function CaseManagementApp({
           />
         ) : page === "workbench" ? (
           <CaseWorkbench
+            toolPreferences={toolPreferences}
             renderActions={renderWorkbenchActions}
             key={`${selectedCollectionId}:${landingConversation?.collection_id === selectedCollectionId ? landingConversation.id : "workspace"}`}
             spaceId={space?.id ?? ""}

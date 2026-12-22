@@ -8,7 +8,10 @@ import { CollectionFields, useCollectionFields } from "@/components/collection-f
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
-import { KnowledgeSearchToggle } from "@/components/knowledge-search-toggle";
+import {
+  composerTools, ContextPrepare, ConversationTools, toolCapabilities,
+  type ToolCapabilities, type ToolPreferences,
+} from "@/components/conversation-tools";
 import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { SpaceCatalog } from "@/components/space-catalog";
@@ -39,13 +42,11 @@ import { operationStatusLabel } from "@/lib/operation-status";
 import {
   ArrowUp,
   BookOpen,
-  ChevronDown,
   Bot,
   History,
   Library,
   LoaderCircle,
   Plus,
-  Sparkles,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -57,6 +58,7 @@ import {
 import { Streamdown } from "streamdown";
 
 type NewConversationProps = {
+  toolPreferences: ToolPreferences;
   spaceId?: string;
   spaceName: string;
   saving: boolean;
@@ -70,7 +72,10 @@ type NewConversationProps = {
     content: string;
     modelId: AgentModelId;
     useSpaceKnowledge: boolean;
-    generationStrategy: GenerationStrategy;
+    enabledToolNames: string[];
+    contextBuildEnabled?: boolean;
+    generationStrategy?: GenerationStrategy;
+    preferExistingAssets?: boolean;
     sourceCollectionIds: string[];
   }) => Promise<void>;
   onCollectionProposalResolved: () => Promise<void>;
@@ -124,6 +129,7 @@ const coreIntents: ConversationIntent[] = [
 ];
 
 export function NewConversation({
+  toolPreferences,
   spaceId,
   spaceName,
   saving,
@@ -146,30 +152,36 @@ export function NewConversation({
   onConfirmOperation,
 }: NewConversationProps) {
   const { t, pick, locale } = useI18n();
-  // Uploading the first file creates an empty conversation before the first send.
-  const knowledgeScope = `${spaceId ?? ""}:${conversation?.messages.length ? conversation.id : ""}`;
-  const [enabledKnowledgeScope, setEnabledKnowledgeScope] = useState<string>();
-  const [capabilities, setCapabilities] = useState<{
-    spaceId: typeof spaceId; knowledge: boolean; agent?: boolean;
-  }>();
+  const [capabilities, setCapabilities] = useState<ToolCapabilities>();
   const currentCapabilities = capabilities?.spaceId === spaceId ? capabilities : undefined;
-  const knowledgeAvailable = currentCapabilities?.knowledge;
   const agentRun = useWorkbenchAgentRun(conversation?.id, onAgentRefresh, currentCapabilities?.agent);
-  const useSpaceKnowledge = knowledgeAvailable === true && enabledKnowledgeScope === knowledgeScope;
+  const [prepareScope, setPrepareScope] = useState<string>();
+  const draftScope = `${spaceId ?? ""}:${conversation?.messages.length ? conversation.id : ""}`;
   const [prompt, setPrompt] = useState("");
-  const [generationStrategy, setGenerationStrategy] = useState<GenerationStrategy>("generate");
-  // The server requires an explicit instruction in the user message to search prior cases.
-  // Show the exact sentence we send, separate from the user's editable requirement.
-  const strategyInstruction = generationStrategy === "select"
+  const [oneTimeStrategy, setOneTimeStrategy] = useState<GenerationStrategy>("generate");
+  const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
+  const reuse = currentCapabilities?.agent ? toolPreferences.reuse : undefined;
+  const preferExisting = reuse?.enabled === true;
+  const generationStrategy = preferExisting ? "select" : oneTimeStrategy;
+  const changeStrategy = (next: GenerationStrategy) => {
+    reuse?.change(next === "select");
+    setOneTimeStrategy(reuse && next === "select" ? "generate" : next);
+    setSourceCollectionIds([]);
+  };
+  // Explicit one-time operations keep their visible instruction. The persistent
+  // preference travels separately so it never rewrites the user's message.
+  const strategyInstruction = preferExisting ? "" : generationStrategy === "select"
     ? pick("Select existing test cases for a new collection.", "只选用现有用例组成新集合。")
     : generationStrategy === "select_and_generate"
       ? pick("Reuse existing test cases and fill coverage gaps.", "复用已有用例，补齐缺少的场景。")
       : "";
-  const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
   const [previewId, setPreviewId] = useState("");
   const [sendingFiles, setSendingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
   const [codex, setCodex] = useState(false);
+  const canPrepare = codex && currentCapabilities?.agent === true;
+  const allowPrepare = preferExisting || generationStrategy === "generate";
+  const prepareContext = canPrepare && allowPrepare && prepareScope === draftScope;
   const [modelId, setModelId] = useState<AgentModelId>("auto");
   const [models, setModels] = useState([
     { id: "auto" as AgentModelId, label: t("model.auto"), supports_images: false },
@@ -193,6 +205,10 @@ export function NewConversation({
   const collectionOperation = conversation?.operation_plan?.operations.find(
     (operation) => operation.status === "awaiting_collection",
   );
+  const preparingCollection = collectionOperation?.payload?.action === "build_context";
+  const tools = composerTools(currentCapabilities, toolPreferences.forConversation(conversation?.id), {
+    contextOnly: prepareContext || preparingCollection,
+  });
   const collectionFields = useCollectionFields(collectionOperation?.id);
   const collectionPrompt = [...(conversation?.messages ?? [])]
     .reverse()
@@ -228,9 +244,7 @@ export function NewConversation({
     void listGenerationModels(spaceId)
       .then((result) => {
         if (!current) return;
-        setCapabilities({
-          spaceId, knowledge: result.knowledge_search_available ?? true, agent: result.workbench_agent_enabled,
-        });
+        setCapabilities(toolCapabilities(spaceId, result));
         setModels(
           result.models.map((model) => ({
             id: model.id,
@@ -242,7 +256,7 @@ export function NewConversation({
         setModelId(result.models.find(item => item.id === conversation?.context.model_id)?.id ?? result.default_model_id);
       })
       .catch(() => {
-        if (current) setCapabilities({ spaceId, knowledge: false });
+        if (current) setCapabilities(toolCapabilities(spaceId));
       });
     return () => { current = false; };
   }, [spaceId, conversation?.context.model_id]);
@@ -301,7 +315,7 @@ export function NewConversation({
   const waitingForFiles = pendingFiles.some(file => file.status !== "ready");
   const imageBlocked = hasImages && !models.find(model => model.id === modelId)?.supports_images;
 
-  const sendDisabled = saving || uploading || sendingFiles || waitingForFiles ||
+  const sendDisabled = saving || preparingCollection || uploading || sendingFiles || waitingForFiles ||
     (filesOnly ? imageBlocked && !codex : !prompt.trim() || imageBlocked);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -321,8 +335,16 @@ export function NewConversation({
     }
     const content = strategyInstruction ? `${strategyInstruction}\n${prompt.trim()}` : prompt.trim();
     setPrompt("");
-    void onSend({ observer: agentRun.createObserver(), content, modelId, useSpaceKnowledge, generationStrategy, sourceCollectionIds: generationStrategy === "generate" ? [] : sourceCollectionIds }).then(() => {
-      setGenerationStrategy("generate");
+    void onSend({
+      observer: agentRun.createObserver(), content, modelId,
+      useSpaceKnowledge: tools.useSpaceKnowledge, enabledToolNames: tools.enabledToolNames,
+      contextBuildEnabled: canPrepare ? prepareContext : undefined,
+      generationStrategy: preferExisting ? undefined : generationStrategy,
+      preferExistingAssets: preferExisting && !prepareContext,
+      sourceCollectionIds: prepareContext || generationStrategy === "generate" ? [] : sourceCollectionIds,
+    }).then(() => {
+      setPrepareScope(undefined);
+      setOneTimeStrategy("generate");
       setSourceCollectionIds([]);
     }).catch(() => {
       setPrompt(prompt);
@@ -355,6 +377,16 @@ export function NewConversation({
     }
   };
 
+  const sourceList = generationStrategy !== "generate" && (
+    <div className="new-conversation__source-list">
+      {collections.map(collection => <label key={collection.id}>
+        <input type="checkbox" checked={sourceCollectionIds.includes(collection.id)}
+          onChange={event => setSourceCollectionIds(current => event.target.checked
+            ? [...current, collection.id] : current.filter(id => id !== collection.id))} />
+        <span>{collection.name}<small>{pick(`${collection.case_count} cases`, `${collection.case_count} 条用例`)}</small></span>
+      </label>)}
+    </div>
+  );
   const composer = (
     <form className="new-conversation__composer" onSubmit={submit}>
       {!pendingMessage && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={setPreviewId} disabled={saving || sendingFiles}
@@ -369,6 +401,7 @@ export function NewConversation({
         "当前模型不支持图片，请切换支持图片的模型或移除图片附件后发送。",
       )}</p>}
       <textarea
+        disabled={preparingCollection}
         onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); uploadFiles(files); } }}
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
@@ -385,6 +418,9 @@ export function NewConversation({
         autoFocus={!hasConversation}
       />
       <footer>
+        <span className="sr-only" role="status">
+          {uploading ? pick("Preparing attachment…", "正在准备附件…") : saving ? t("conversation.processing") : ""}
+        </span>
         <input
           ref={fileRef}
           hidden
@@ -401,41 +437,42 @@ export function NewConversation({
         <button
           type="button"
           className="new-conversation__add"
-          disabled={saving}
+          disabled={saving || preparingCollection}
           onClick={() => fileRef.current?.click()}
           aria-label={t("conversation.addKnowledge")}
           title={t("conversation.uploadHint")}
         >
           <Plus size={20} />
         </button>
-        <KnowledgeSearchToggle
-          available={knowledgeAvailable} checked={useSpaceKnowledge} disabled={saving}
-          onToggle={() => setEnabledKnowledgeScope(useSpaceKnowledge ? undefined : knowledgeScope)}
-        />
-        <span className="new-conversation__access" aria-live="polite">
-          {saving ? (
-            <LoaderCircle className="auth-spinner" size={15} />
-          ) : (
-            <Sparkles size={15} />
-          )}
-          {uploading ? pick("Preparing attachment…", "正在准备附件…") : saving ? t("conversation.processing") : t("conversation.autoIntent")}
-        </span>
-        <label className="new-conversation__strategy-picker">
-        <select aria-label={pick("Generation strategy", "用例生成策略")} value={generationStrategy} disabled={saving}
-          onChange={event => setGenerationStrategy(event.target.value as GenerationStrategy)}>
-          <option value="generate">{pick("Draft from requirements", "从需求新建")}</option>
-          <option value="select">{pick("Select existing assets", "选择现有资产组成新集合")}</option>
-          <option value="select_and_generate">{pick("Reuse, then generate missing coverage", "先复用，再补充生成")}</option>
-        </select>
-          <span aria-hidden="true">{generationStrategy === "generate" ? pick("New cases", "从需求新建") : generationStrategy === "select" ? pick("Select assets", "选用资产") : pick("Reuse + generate", "复用并生成")}<ChevronDown size={14} /></span>
-        </label>
+        <ConversationTools tools={tools} disabled={saving || sendingFiles || preparingCollection}
+          reuse={reuse && { enabled: preferExisting, change: enabled => changeStrategy(enabled ? "select" : "generate") }}>
+          <label>
+            {pick("Strategy", "生成方式")}
+            <select aria-label={pick("Generation strategy", "用例生成策略")} value={generationStrategy}
+              disabled={saving || prepareContext || !currentCapabilities}
+              onChange={event => changeStrategy(event.target.value as GenerationStrategy)}>
+              <option value="generate">{pick("Draft from requirements", "从需求新建")}</option>
+              <option value="select">{reuse ? pick("Prefer existing assets", "优先复用已有用例")
+                : pick("Select existing assets", "选择现有资产组成新集合")}</option>
+              <option value="select_and_generate">{pick("Reuse, then fill gaps", "先复用，再补充生成")}</option>
+            </select>
+          </label>
+          {preferExisting && !prepareContext && collections.length > 0 && <details>
+            <summary>{pick("Source collections for this message", "本轮优先参考的用例集")}
+              {sourceCollectionIds.length > 0 && ` (${sourceCollectionIds.length})`}</summary>
+            {sourceList}
+          </details>}
+        </ConversationTools>
+        {canPrepare && <ContextPrepare checked={prepareContext || preparingCollection}
+          disabled={saving || sendingFiles || preparingCollection || !allowPrepare}
+          onToggle={() => setPrepareScope(prepareContext ? undefined : draftScope)} />}
         <label className="new-conversation__model">
           <span className="sr-only">{t("conversation.model")}</span>
           <select
             aria-label={t("conversation.model")}
             value={modelId}
             onChange={(event) => setModelId(event.target.value)}
-            disabled={saving}
+            disabled={saving || preparingCollection}
           >
             {models.map((model) => (
               <option key={model.id} value={model.id}>
@@ -458,26 +495,16 @@ export function NewConversation({
           )}
         </button>
       </footer>
-      {generationStrategy !== "generate" && <fieldset className="new-conversation__sources" disabled={saving}>
+      {strategyInstruction && <fieldset className="new-conversation__sources" disabled={saving}>
         <legend>{pick("Source collections (multiple)", "来源用例集（可多选）")}</legend>
         <p>{strategyInstruction} {!sourceCollectionIds.length && pick("Leave empty to search by test object across this space.", "不选集合时，按测试对象检索当前空间的用例。")}</p>
-        <div className="new-conversation__source-list">
-        {collections.map(collection => <label key={collection.id}>
-          <input type="checkbox" checked={sourceCollectionIds.includes(collection.id)} onChange={event => setSourceCollectionIds(current => event.target.checked ? [...current, collection.id] : current.filter(id => id !== collection.id))} />
-          <span>{collection.name}<small>{pick(`${collection.case_count} cases`, `${collection.case_count} 条用例`)}</small></span>
-        </label>)}
-        </div>
+        {sourceList}
       </fieldset>}
       {!hasConversation && (
         <div className="new-conversation__context">
           <span>
             <BookOpen size={17} />
             {spaceName}
-          </span>
-          <span role="status" data-enabled={useSpaceKnowledge}>
-            {knowledgeAvailable === undefined ? t("conversation.knowledgeChecking")
-              : !knowledgeAvailable ? t("conversation.knowledgeUnavailable")
-              : useSpaceKnowledge ? t("conversation.knowledgeEnabled") : t("conversation.knowledgeOff")}
           </span>
           <button type="button" onClick={onOpenLibrary}>
             <Library size={16} />
@@ -549,7 +576,9 @@ export function NewConversation({
               }}
             >
               <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
-              <p>{allowCreateCollection
+              <p>{preparingCollection
+                ? pick("Confirm a collection to prepare the context. You can review it before generating cases.", "确认集合后将先整理需求，待你核对后再生成用例。")
+                : allowCreateCollection
                 ? pick("This conversation will use one collection. Review and accept drafts before they are saved as official cases.", "此对话仅操作一个集合。生成的候选用例经你采纳后才会入库。")
                 : t("conversation.collectionLocked")}</p>
               <div className="conversation-collection-picker__fields">
@@ -611,6 +640,10 @@ export function NewConversation({
                   ? openingWorkbench ? pick("Opening workspace…", "正在打开工作台…") : pick("Confirming collection…", "正在确认集合…")
                   : t("conversation.enterWorkbench")}
               </button>
+              {preparingCollection && <button type="button" className="cancel-context"
+                disabled={saving || confirmingCollection} onClick={() => void onCancelOperation(collectionOperation.id)}>
+                {t("conversation.cancel")}
+              </button>}
               {confirmingCollection && <p role="status">{pick("Please wait while we prepare your workspace.", "正在准备工作台，请稍候。")}</p>}
               {collectionError && <p role="alert">{collectionError}</p>}
               </form>
@@ -770,7 +803,9 @@ export function NewConversation({
           </div>
           {composer}
           <p className="new-conversation__routing-note">
-            {currentCapabilities?.agent
+            {prepareContext
+              ? pick("Choose a collection, then review requirements before generating cases.", "发送后先选择集合，核对整理出的需求后再生成用例。")
+              : currentCapabilities?.agent
               ? pick("Review drafts before saving them as official cases. Search works without a collection.", "生成的候选用例经你采纳后才会入库。查询无需选择集合。")
               : t("conversation.routing")}
           </p>
@@ -782,7 +817,8 @@ export function NewConversation({
                   type="button"
                   key={example.title}
                   onClick={() => {
-                    setGenerationStrategy("generate");
+                    if (index === 2) setPrepareScope(undefined);
+                    setOneTimeStrategy("generate");
                     setSourceCollectionIds([]);
                     setPrompt(t(exampleKeys[index][2]));
                   }}

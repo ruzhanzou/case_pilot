@@ -86,10 +86,7 @@ test("persona and knowledge answers stay in chat and render true stream deltas",
   const turn = await (await reply).json();
   const assistant = page.locator(".new-conversation__message--assistant").last();
   await expect(assistant).toContainText("CasePilot", { timeout: 120_000 });
-  await expect(page.locator(".new-conversation__access")).toContainText(
-    "自动识别意图",
-    { timeout: 120_000 },
-  );
+  await expect(page.getByRole("button", { name: "工具", exact: true })).toBeEnabled({ timeout: 120_000 });
   // The offline capability answer is a completed server reply. Assert actual
   // streaming on the knowledge job below, and here if a model also handles this turn.
   if (turn.assistant_message?.metadata?.instant_response) {
@@ -122,10 +119,7 @@ test("persona and knowledge answers stay in chat and render true stream deltas",
     await expect(assistant).toContainText(deltas.join(""));
   }
   await session.detach();
-  await expect(page.locator(".new-conversation__access")).toContainText(
-    "自动识别意图",
-    { timeout: 120_000 },
-  );
+  await expect(page.getByRole("button", { name: "工具", exact: true })).toBeEnabled({ timeout: 120_000 });
   await expect(page.locator(".conversation-collection-picker")).toHaveCount(0);
   await expect(page.locator(".principle-workbench")).toHaveCount(0);
   expect(browserErrors).toEqual([]);

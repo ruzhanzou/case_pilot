@@ -492,6 +492,20 @@ class WorkbenchTools:
                                                "reference_binding": self.reference_binding}
         return resolved
 
+    @property
+    def asset_preference(self) -> str:
+        """Keep this turn's preference out of user text, history and action routing."""
+        if (not self.payload.prefer_existing_assets or self.payload.workbench_action
+                or self.payload.context_build_enabled):
+            return ""
+        return (
+            "\nUser preference for test design: prefer finding and reusing suitable "
+            "existing cases to avoid duplicates. If preferred_collection_ids are present, "
+            "try them first via query_assets.collection_ids. The current request takes "
+            "priority, including fresh drafts, edits and filling gaps. Ignore this for "
+            "unrelated tasks. This preference never expands scope or authorizes changes.\n"
+        )
+
     def initial_observation(self, *, compact=False):
         """IDs only, per authorized turn; not a receipt or authority to write."""
         from casepilot_api.workbench_selection import (
@@ -549,11 +563,13 @@ class WorkbenchTools:
             "confirmed_collection": {key: confirmed[key] for key in ("id", "action", "status")}
                 if confirmed else None,
         }
+        if self.asset_preference and payload.source_collection_ids:
+            data["preferred_collection_ids"] = list(map(str, payload.source_collection_ids))
         if compact:
             kept = {k: data[k] for k in (
                 "collection_id", "selection_version", "selected_count", "target_origin",
-                "target_scope", "confirmed_collection",
-            ) if data[k] is not None}
+                "target_scope", "confirmed_collection", "preferred_collection_ids",
+            ) if data.get(k) is not None}
             kept["reference_count"] = references["source_count"]
             return {"role": "developer", "content": json.dumps(kept, separators=(",", ":"))}
         return {"role": "developer", "content": (
@@ -1317,7 +1333,8 @@ class WorkbenchTools:
 
 def run_workbench_turn(db, account, conversation, payload, settings, *,
                        durable_run=None, continuation_observation=None,
-                       reserve=None, cancel_check=None, attachment_request=None):
+                       reserve=None, cancel_check=None, attachment_request=None,
+                       confirmed_context_message=None):
     from casepilot_api import conversations as service
     from casepilot_api.models import ConversationMessage, ConversationOperation
     from casepilot_api.schemas import ConversationTurnView
@@ -1372,13 +1389,21 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                         item for item in context.get(excludes, []) if str(item) not in effective
                     ]
             conversation.context = context
-        root_message = ConversationMessage(
-            conversation_id=conversation.id, role="user", content=payload.content,
-            intent="KNOWLEDGE_QA", intent_confidence=1.0, status="completed",
-            target_case_ids=list(map(str, payload.target_case_ids)), citations=[],
-            message_metadata={"request": payload.model_dump(mode="json")},
-        )
-        db.add(root_message)
+        # A Context request from the landing page already has a user message.
+        # The collection confirmation is not a second instruction.
+        root_message = confirmed_context_message
+        if root_message is None:
+            root_message = ConversationMessage(
+                conversation_id=conversation.id, role="user", content=payload.content,
+                intent="KNOWLEDGE_QA", intent_confidence=1.0, status="completed",
+                target_case_ids=list(map(str, payload.target_case_ids)), citations=[],
+                message_metadata={"request": payload.model_dump(mode="json")},
+            )
+            db.add(root_message)
+        elif (payload.workbench_action != "build_context" or root_message.role != "user"
+              or root_message.conversation_id != conversation.id
+              or root_message.content.strip() != payload.content.strip()):
+            raise HTTPException(409, "workbench_original_authority_mismatch")
         db.flush()
         durable_run = create_run(db, account, conversation, root_message.id,
                                  request_id)
@@ -1465,7 +1490,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                     *([{"role": "developer", "content": continuation_observation}]
                       if continuation_observation else []),
                 ],
-                INSTRUCTIONS,
+                INSTRUCTIONS + bridge.asset_preference,
                 on_event=record,
                 is_cancelled=cancelled,
                 reserve_budget=reserve,

@@ -72,11 +72,18 @@ function codexBatchStatuses(conversation: ConversationDto, adoptedIds: Iterable<
   return statuses;
 }
 
+// A destination prompt for context preparation does not produce a case result.
+export function contextPreparationIds(conversation: ConversationDto | null) {
+  const operations = conversation?.operation_history ?? conversation?.operation_plan?.operations ?? [];
+  return new Set(operations.filter(op => op.payload?.action === "build_context").map(op => op.id));
+}
+
 export function workspaceTasks(conversation: ConversationDto | null, adoptedCandidateIds: Iterable<string> = []): WorkspaceTask[] {
   if (!conversation) return [];
   const batches = codexBatchStatuses(conversation, adoptedCandidateIds);
   const operations = conversation.operation_history ?? conversation.operation_plan?.operations ?? [];
-  const tasks: WorkspaceTask[] = operations.filter((op) => op.intent !== "SMALL_TALK").map((operation) => {
+  const contextIds = contextPreparationIds(conversation);
+  const tasks: WorkspaceTask[] = operations.filter((op) => op.intent !== "SMALL_TALK" && !contextIds.has(op.id)).map((operation) => {
     const groupId = operation.source_message_id ?? conversation.operation_plan?.source_message_id ?? undefined;
     const request = conversation.messages.find((item) => item.id === groupId);
     const workflow = conversation.workflow_runs.find((run) => run.job_id === operation.related_job_id);
@@ -95,6 +102,7 @@ export function workspaceTasks(conversation: ConversationDto | null, adoptedCand
   for (let message of conversation.messages) {
     if (message.role === "user") { request = message; continue; }
     if (!message.intent || message.intent === "SMALL_TALK") continue;
+    if (contextIds.has(String(message.metadata.operation_id))) continue;
     // A Codex adoption is a receipt for one or more batches, not a new generation task.
     if (message.metadata.action === "candidates_committed" && Array.isArray(message.metadata.adopted) &&
         !message.metadata.operation_id && !message.related_job_id) continue;

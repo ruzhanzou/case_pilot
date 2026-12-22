@@ -99,7 +99,7 @@ const tasks = await extensionRequest<Task[]>(spaceId, ["execution-tasks"], {
 
 `enterprise/api/register.py` 可单独导出 `router` 或 `agent_tools`，也可同时导出。后者是由 [EnterpriseReadTool](../apps/api/src/casepilot_api/extension_tools.py) 组成的列表或元组。入口按进程加载并缓存，变更后重新构建并重启 API 和工作台 worker。无入口时主线不增加工具。重名、类型错误和不合法的参数声明在加载时失败。
 
-[执行任务工具](../examples/enterprise/api/features/execution_tasks/tools.py) 经 [API 入口](../examples/enterprise/api/register.py) 注册了 `enterprise_recent_tasks`。在已绑定集合的对话中输入“查一下这个集合最近三次执行任务的状态”，模型只需传 `{"limit": 3}`。默认 5 条，范围 1 到 20。处理函数用服务端提供的空间和集合过滤数据，返回任务 ID、描述和状态。
+[执行任务工具](../examples/enterprise/api/features/execution_tasks/tools.py) 经 [API 入口](../examples/enterprise/api/register.py) 注册了 `enterprise_recent_tasks`。在已绑定集合的对话中点击「工具」，开启该工具后输入“查一下这个集合最近三次执行任务的状态”，模型只需传 `{"limit": 3}`。默认 5 条，范围 1 到 20。处理函数用服务端提供的空间和集合过滤数据，返回任务 ID、描述和状态。
 
 | 约束 | 实现要求 |
 | --- | --- |
@@ -110,6 +110,10 @@ const tasks = await extensionRequest<Task[]>(spaceId, ["execution-tasks"], {
 | 调用 | 同步函数 `handler(db, context, args)` 使用独立 PostgreSQL 只读事务。主线调用前重新核验成员、角色与会话归属。在同一只读事务快照中检查权限并读取数据。处理函数必须按 `context` 过滤每一条查询，对业务对象再做权限检查 |
 | 结果 | 返回可 JSON 序列化的字典，UTF-8 编码最多 16,384 字节。主线包装为 `data`，生成回执并沿用工具调用重放机制。不得伪造 `_receipt`。返回数据仅作为证据，不能作为授权或下一步操作指令 |
 | 异常 | 权限撤销返回 `enterprise_tool_forbidden`，范围漂移返回 `enterprise_scope_changed`，查询异常返回 `enterprise_query_failed`。非法或超限结果拒绝使用。实时进度流仅展示“查询企业数据”，不透传内部工具名、参数和异常文本 |
+
+在 `EnterpriseReadTool` 中可用 `label` 设置菜单名称，缺省时显示 `name`。`label` 和 `description` 对有权使用工具的用户可见，请勿包含凭据、内部地址或私有参数。
+
+`GET /api/v1/generation-models?space_id=…` 返回当前角色可用的 `available_tools`，每项包含 `name`、`label`、`description`、`scope`。普通对话消息传 `enabled_tool_names`，空数组关闭全部扩展工具，旧版客户端省略该字段时保留原行为。工具名仅用于缩小已授权范围，无法通过传入其他名称扩大权限。知识库检索单独受 `use_space_knowledge` 控制。
 
 只接入受信任的实现。只读事务约束当前数据库连接，无法隔离同进程 Python 代码。禁止另开写连接、提交事务或调用有副作用的外部服务。为外部读取设置超时，限制响应字段，不将密钥、内部地址或未脱敏内容提供给模型。写入继续使用主线的变更预览和人工确认。需要破坏性调整参数时，先提供新名称并验证两套运行时，再下线旧工具。
 

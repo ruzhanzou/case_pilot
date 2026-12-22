@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     RootModel,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -48,14 +49,35 @@ class CaseCollectionLifecycleStatus(StrEnum):
     MAINTENANCE = "maintenance"
 
 
+def _account_email(identifier: str) -> str:
+    # Local usernames share the existing unique email key, never an external domain.
+    if "@" in identifier:
+        return identifier
+    email = f"{identifier}@casepilot.local"
+    if len(email) > 320:
+        raise ValueError("Local username is too long")
+    return email
+
+
+AccountIdentifier = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        max_length=320,
+        pattern=r"^[^@\s\x00]+(@[^@\s\x00]+\.[^@\s\x00]+)?$",
+    ),
+    AfterValidator(_account_email),
+]
+
+
 class AccountRegistration(BaseModel):
-    email: str = Field(min_length=5, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    email: AccountIdentifier
     display_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=10, max_length=128)
 
 
 class AccountLogin(BaseModel):
-    email: str = Field(min_length=5, max_length=320)
+    email: AccountIdentifier
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -75,11 +97,7 @@ class SpaceMemberView(BaseModel):
 
 
 class SpaceMemberAdd(BaseModel):
-    email: str = Field(
-        min_length=5,
-        max_length=320,
-        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-    )
+    email: AccountIdentifier
 
 
 class AccountView(BaseModel):
@@ -502,6 +520,9 @@ class SendAttachments(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
+    # Omitted by legacy clients. An explicit empty list disables all optional tools.
+    enabled_tool_names: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None
+    context_build_enabled: bool | None = None
     requested_case_count: int | None = Field(default=None, strict=True, ge=1, le=20)
     coverage_report_id: UUID | None = None
     context_pack_version: int | None = Field(default=None, ge=0)
@@ -515,6 +536,7 @@ class ConversationMessageCreate(BaseModel):
     selection_version: int | None = Field(default=None, ge=0)
     client_request_id: UUID | None = None
     generation_strategy: Literal["select", "generate", "select_and_generate"] | None = None
+    prefer_existing_assets: bool = False
     source_collection_ids: list[UUID] = Field(default_factory=list, max_length=100)
     target_scope: str = Field(default="inferred", pattern=r"^(inferred|selected)$")
     content: str = Field(min_length=1, max_length=8000)

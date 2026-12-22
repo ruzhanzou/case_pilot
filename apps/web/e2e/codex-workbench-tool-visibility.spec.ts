@@ -27,10 +27,11 @@ test("Codex calls are visible while running and saved with the generated draft",
   });
   const conversation = await post<{ id: string }>("/conversations", { collection_id: collection.id });
   const checkUnconfigured = async (selector: string) => {
-    const search = page.locator(selector).getByRole("switch", { name: "搜索知识库" });
-    await expect(search).not.toBeChecked();
-    await expect(search).toBeDisabled();
-    await expect(search).toHaveAccessibleDescription("暂未配置");
+    await page.locator(selector).getByRole("button", { name: "工具", exact: true }).click();
+    const panel = page.getByRole("dialog", { name: "已接入工具" });
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole("switch", { name: "搜索知识库" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
   };
   if (process.env.CASEPILOT_CODEX_UNCONFIGURED_KNOWLEDGE_ACCEPTANCE === "1") {
     await page.goto("/workbench");

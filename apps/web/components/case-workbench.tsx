@@ -47,7 +47,9 @@ import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { createJobObserverGuard, createWorkspaceSnapshotClock, refreshCurrentWorkspace } from "@/lib/workbench-refresh";
 import { useWorkspaceScopeRecovery, WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
-import { KnowledgeSearchToggle } from "@/components/knowledge-search-toggle";
+import {
+  composerTools, ConversationTools, toolCapabilities, type ToolCapabilities, type ToolPreferences,
+} from "@/components/conversation-tools";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { CollectionProposalConfirmation } from "@/components/collection-proposal-confirmation";
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
@@ -59,7 +61,7 @@ import { ConversationTaskFlow } from "@/components/conversation-task-flow";
 import { WorkspacePlaylists } from "@/components/workspace-playlists";
 import { candidateReviewGroups } from "@/lib/candidate-generation-review";
 import { CaseTaskWorkspace, resultTab, type WorkspaceTab } from "@/components/case-task-workspace";
-import { candidatesForTask, draftRevisionIds, workspaceTasks, workspaceIsRunning, workspaceJobNeedsWatch, taskScopeChanged, nextWorkspaceOperation, type WorkspaceTask } from "@/lib/workspace-tasks";
+import { candidatesForTask, contextPreparationIds, draftRevisionIds, workspaceTasks, workspaceIsRunning, workspaceJobNeedsWatch, taskScopeChanged, nextWorkspaceOperation, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { operationStatusLabels } from "@/lib/operation-status";
 import { consumptionSummary } from "@/lib/planning-consumption";
 import { TestPlanningMap } from "@/components/test-planning-map";
@@ -170,6 +172,7 @@ type SelectionEdit = { id: string } & (
 );
 
 type CaseWorkbenchProps = {
+  toolPreferences: ToolPreferences;
   renderActions?: (scope: WorkbenchScope) => ReactNode;
   spaceId: string;
   spaceName: string;
@@ -357,6 +360,7 @@ function messageLabel(
 }
 
 export function CaseWorkbench({
+  toolPreferences,
   renderActions,
   spaceId,
   spaceName,
@@ -447,14 +451,8 @@ export function CaseWorkbench({
   >([]);
   const [queueRunning, setQueueRunning] = useState(false);
   const [busy, setBusy] = useState(false);
-  const knowledgeScope = `${spaceId ?? ""}:${conversationId ?? ""}`;
-  const [enabledKnowledgeScope, setEnabledKnowledgeScope] = useState<string>();
-  const [capabilities, setCapabilities] = useState<{
-    spaceId: typeof spaceId; knowledge: boolean; agent?: boolean;
-  }>();
+  const [capabilities, setCapabilities] = useState<ToolCapabilities>();
   const currentCapabilities = capabilities?.spaceId === spaceId ? capabilities : undefined;
-  const knowledgeAvailable = currentCapabilities?.knowledge;
-  const useSpaceKnowledge = knowledgeAvailable === true && enabledKnowledgeScope === knowledgeScope;
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   const [runningSeconds, setRunningSeconds] = useState(0);
   const [currentJobId, setCurrentJobId] = useState("");
@@ -709,6 +707,7 @@ export function CaseWorkbench({
   ].some(file => ["uploaded", "processing", "parsing", "indexing"].includes(file.status));
   const fileWorkspaceId = workspace?.id;
   const tasks = useMemo(() => workspaceTasks(workspace, byCandidate.keys()), [workspace, byCandidate]);
+  const contextOperations = useMemo(() => contextPreparationIds(workspace), [workspace]);
   const activeMutationTask = tasks.find(task => task.id === String(workspace?.context.active_mutation_task_id ?? ""));
   const resultTasks = tasks.filter((task) => !["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? ""));
   const selectedTask = resultTasks.find((task) => task.id === planMessageId || task.messageIds.includes(planMessageId) || task.versions?.some(version => version.id === planMessageId))
@@ -1283,9 +1282,7 @@ export function CaseWorkbench({
     void listGenerationModels(spaceId)
       .then((result) => {
         if (!current) return;
-        setCapabilities({
-          spaceId, knowledge: result.knowledge_search_available ?? true, agent: result.workbench_agent_enabled,
-        });
+        setCapabilities(toolCapabilities(spaceId, result));
         setModels(
           result.models.map((item) => ({ id: item.id, label: item.label, provider: item.provider, supports_images: item.supports_images })),
         );
@@ -1297,7 +1294,7 @@ export function CaseWorkbench({
       })
       .catch(() => {
         if (!current) return;
-        setCapabilities({ spaceId, knowledge: false });
+        setCapabilities(toolCapabilities(spaceId));
         setModels([{ id: "auto", label: pick("Default model", "默认模型") }]);
       });
     return () => { current = false; };
@@ -1559,6 +1556,7 @@ export function CaseWorkbench({
         : selectedTask.operation ? [{ kind: "previous_result", source_operation_id: selectedTask.operation.id }] : [];
       await selectionSync.submit({ id: workspace.id, targets });
       const turn = await sendConversationMessage(workspace.id, {
+        enabledToolNames,
         content,
         modelId: effectiveModelId, scope: "current", intentOverride: intent,
         selectionVersion: selectionSync.version,
@@ -1658,6 +1656,7 @@ export function CaseWorkbench({
       }
       await selectionSync.submit({ id: workspace.id, targets: [target] });
       const turn = await sendConversationMessage(workspace.id, {
+        enabledToolNames,
         content, modelId: effectiveModelId, scope: "current", intentOverride: "CASE_MODIFY", targetScope: "selected", selectionVersion: selectionSync.version,
         targets: [target], knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       });
@@ -1811,6 +1810,7 @@ export function CaseWorkbench({
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
     setPendingMessage(content);
     const turn = await sendConversationMessage(workspace.id, {
+      enabledToolNames,
       content, workbenchAction, contextOptions, requestedCaseCount, modelId: effectiveModelId, scope: "current",
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
@@ -1928,6 +1928,7 @@ export function CaseWorkbench({
       await ensureTargetSelectionSaved();
       if (observer.isCurrent?.() === false || scopeRecovery.current || latestPlaylistScope.current !== captured) return;
       const turn = await sendConversationMessage(workspace.id, {
+        enabledToolNames,
         content: pick("Review the selected cases for executable steps and verifiable expected results.",
           "审阅所选用例的步骤可执行性与预期结果可验证性。"),
         modelId: effectiveModelId, scope: "current", intentOverride: "CASE_REVIEW", targetScope: "selected",
@@ -1955,6 +1956,13 @@ export function CaseWorkbench({
   // must still be able to revise existing cases while Context Build is enabled.
   const inContextMode = contextEnabled && (viewMode === "context" || !listCases.length) &&
     !(contextReady && contextUsed) && !effectivePendingOperationId && !filesOnly;
+  const tools = composerTools(currentCapabilities, toolPreferences.forConversation(workspace?.id), {
+    contextOnly: inContextMode,
+    collection: !!workspace?.collection_id && workspace.collection_id === selectedCollectionId,
+    selectionReady: !selectionPending && !!acknowledgedSelection?.items.length &&
+      acknowledgedSelection.items.every(item => item.kind === "asset"),
+  });
+  const { useSpaceKnowledge, enabledToolNames } = tools;
   const sendDisabled = !workspace || candidateSaving || uploading || conversationRunning || waitingForFiles || savingContext ||
     (inContextMode ? !canStartContext || imageBlocked :
     (filesOnly ? imageBlocked && !codexEnabled : imageBlocked || (!prompt.trim() && !(effectivePendingOperationId && selectedTargets.length))));
@@ -2017,6 +2025,8 @@ export function CaseWorkbench({
             content: content || undefined,
           })
         : await sendConversationMessage(workspace.id, {
+            enabledToolNames,
+            preferExistingAssets: currentCapabilities?.agent && toolPreferences.reuse.enabled,
             content,
             modelId: effectiveModelId,
             scope: "current",
@@ -2588,6 +2598,7 @@ export function CaseWorkbench({
     try {
       await selectionSync.submit({ id: workspace.id, targets: Array.from({ length: Math.ceil(caseIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: caseIds.slice(index * 100, (index + 1) * 100) })) });
       const turn = await sendConversationMessage(workspace.id, {
+        enabledToolNames,
         selectionVersion: selectionSync.version,
         content: duplicate
           ? "删除选中的重复用例；保留用例已在检查计划中指定。"
@@ -2950,7 +2961,8 @@ export function CaseWorkbench({
                 tabIndex={-1}
               >
                 <span>
-                  {messageLabel(
+                  {message.role === "assistant" && contextOperations.has(String(message.metadata.operation_id))
+                    ? pick("Context Prepare", "准备上下文") : messageLabel(
                     message.role,
                     message.intent,
                     message.metadata,
@@ -3495,10 +3507,8 @@ export function CaseWorkbench({
               disabled={pendingMessage !== null}
               onClick={showWorkflow}
             ><Workflow size={17} /></button>}
-            {!contextEnabled && <KnowledgeSearchToggle
-              available={knowledgeAvailable} checked={useSpaceKnowledge} disabled={conversationRunning}
-              onToggle={() => setEnabledKnowledgeScope(useSpaceKnowledge ? undefined : knowledgeScope)}
-            />}
+            <ConversationTools tools={tools} disabled={conversationRunning || !workspace}
+              reuse={currentCapabilities?.agent ? toolPreferences.reuse : undefined} />
             <select
               aria-label={pick("Generation model", "生成模型")}
               value={effectiveModelId}
@@ -4209,7 +4219,7 @@ export function CaseWorkbench({
             {viewMode === "context" && workspace && <WorkspaceContext
               pack={pack}
               enabled={contextEnabled} used={!!contextUsed} mode={contextMode} disabled={contextBusy || savingContext}
-              canStart={canStartContext && !imageBlocked && !waitingForFiles} mcp={knowledgeAvailable === true} codex={codexEnabled}
+              canStart={canStartContext && !imageBlocked && !waitingForFiles} mcp={useSpaceKnowledge} codex={codexEnabled}
               selected={selectedIds.size} excelCount={excelCount}
               onMode={mode => setContextChoice({ scope: contextScope, mode })}
               onAnswer={focusComposer} onToggle={() => void toggleContext()} onStart={() => void runContext()}

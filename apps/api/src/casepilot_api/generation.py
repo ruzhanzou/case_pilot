@@ -19,6 +19,7 @@ from casepilot_api.auth import CurrentAccount, require_space_membership
 from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
+from casepilot_api.extension_tools import available_tools
 from casepilot_api.knowledge_access import source_access_filter
 from casepilot_api.models import (
     Account,
@@ -56,12 +57,16 @@ task_client = Celery(
 def list_generation_models(
     account: CurrentAccount, db: DbSession, space_id: UUID | None = None,
 ) -> dict[str, object]:
+    tools = []
+    if settings.workbench_agent_enabled and space_id is not None:
+        membership = require_space_membership(db, account.id, space_id)
+        if membership is not None:
+            tools = available_tools(membership.role)
     if settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server":
         from casepilot_api.codex_knowledge_mcp import KnowledgeEndpoint
 
         available = False
         if space_id is not None:
-            require_space_membership(db, account.id, space_id)
             try:
                 endpoint = KnowledgeEndpoint.load(settings)
             except ValueError:
@@ -72,6 +77,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": True,
+            "available_tools": tools,
             "knowledge_search_available": available,
             "models": model_options(settings),
         }
@@ -79,6 +85,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": settings.workbench_agent_enabled,
+            "available_tools": tools,
             "models": [
                 {
                     "id": "auto",
@@ -119,6 +126,7 @@ def list_generation_models(
     return {
         "default_model_id": default_model_id,
         "workbench_agent_enabled": settings.workbench_agent_enabled,
+        "available_tools": tools,
         "models": models,
     }
 

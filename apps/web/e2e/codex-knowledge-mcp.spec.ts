@@ -28,10 +28,12 @@ test("Codex MCP shows its name and status without exposing the response payload"
   await page.goto(`/workbench/conversations/${conversation.id}`);
   const composer = page.locator(".principle-composer");
   await expect(composer.locator("textarea")).toBeEnabled({ timeout: 45_000 });
-  const search = composer.getByRole("switch", { name: "搜索知识库" });
+  await composer.getByRole("button", { name: "工具", exact: true }).click();
+  const search = page.getByRole("switch", { name: "搜索知识库" });
   await expect(search).not.toBeChecked();
   await search.click();
   await expect(search).toBeChecked();
+  await page.keyboard.press("Escape");
   await composer.locator("textarea").fill(
     "合成只读自测：用 search_internal_knowledge 查询 CASEPILOT-SYNTHETIC-READ 一次。" +
     "只回答查到了还是没查到，不复述原文，不生成或保存用例。",

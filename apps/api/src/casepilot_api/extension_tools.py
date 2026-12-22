@@ -45,12 +45,15 @@ class EnterpriseReadTool:
     args_schema: type[BaseModel]
     handler: Callable[[Session, ToolContext, BaseModel], dict]
     roles: tuple[str, ...] = ("owner",)
+    label: str | None = None
 
     def __post_init__(self):
         if not re.fullmatch(r"enterprise_[a-z][a-z0-9_]{0,51}", self.name):
             raise ValueError("invalid_enterprise_tool_name")
         if not self.description.strip() or len(self.description) > 512:
             raise ValueError("invalid_enterprise_tool_description")
+        if self.label is not None and (not isinstance(self.label, str) or not self.label.strip()):
+            raise ValueError("invalid_enterprise_tool_label")
         if self.scope not in {"space", "collection", "selection"}:
             raise ValueError("invalid_enterprise_tool_scope")
         if (not isinstance(self.roles, tuple) or not self.roles
@@ -67,6 +70,18 @@ class EnterpriseReadTool:
         if not callable(self.handler) or inspect.iscoroutinefunction(self.handler):
             raise TypeError("enterprise_tool_requires_sync_handler")
         inspect.signature(self.handler).bind(None, None, None)
+
+
+def available_tools(role: str) -> list[dict[str, str]]:
+    """Only public display metadata. Collection and selection checks apply at turn time."""
+    from casepilot_api.extensions import installed_extensions
+
+    _, tools = installed_extensions()
+    return [
+        {"name": tool.name, "label": tool.label or tool.name,
+         "description": tool.description, "scope": tool.scope}
+        for tool in tools if role in tool.roles
+    ]
 
 
 def confirmed_case_ids(db, account, conversation, selection_version: int) -> tuple[UUID, ...]:
@@ -157,7 +172,11 @@ def enterprise_specs(bridge):
     from casepilot_api.workbench_agent import ToolSpec
 
     _, tools = installed_extensions()
-    if not tools or bridge.payload.workbench_action:
+    payload = getattr(bridge, "payload", None)
+    if not tools or payload is None or payload.workbench_action:
+        return []
+    enabled = getattr(payload, "enabled_tool_names", None)
+    if enabled == []:
         return []
     role = require_space_membership(bridge.db, bridge.account.id, bridge.conversation.space_id).role
     return [
@@ -167,5 +186,6 @@ def enterprise_specs(bridge):
             effect="read",
         )
         for tool in tools if role in tool.roles
+        and (enabled is None or tool.name in enabled)
         and (tool.scope == "space" or bridge.conversation.collection_id)
     ]

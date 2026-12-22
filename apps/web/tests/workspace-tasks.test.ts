@@ -13,6 +13,20 @@ const conversation = (messages: ConversationMessageDto[]): ConversationDto => ({
   messages, test_briefs: [], candidates: [], workflow_runs: [], operation_plan: null, created_at: "", updated_at: "",
 });
 
+test("preparing context never creates a case result or an outstanding generation task", () => {
+  const state = conversation([
+    message("gate", { intent: "CASE_GENERATE", metadata: { operation_id: "context" } }),
+    message("pack", { intent: "KNOWLEDGE_QA", metadata: { operation_id: "context" } }),
+    message("generate", { intent: "CASE_GENERATE" }),
+  ]);
+  state.operation_history = [{
+    id: "context", sequence: 0, intent: "CASE_GENERATE", status: "completed", confidence: 1,
+    target: {}, payload: { action: "build_context" }, result: {}, requires_confirmation: false,
+    related_job_id: null, related_change_set_id: null, error_code: null, created_at: "",
+  }];
+  assert.deepEqual(workspaceTasks(state).map(task => task.id), ["generate"]);
+});
+
 test("confirmation updates the original task and keeps its originating request", () => {
   const result = workspaceTasks(conversation([
     message("request", { role: "user", content: "Rewrite login" }),

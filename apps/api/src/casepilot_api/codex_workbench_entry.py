@@ -202,7 +202,11 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     if images := drafts.images.list():
         messages.insert(-1, {"role": "system_observation", "available_screenshots": images})
         tools.append(drafts.images.tool())
-    if payload.use_space_knowledge or action == "build_context":
+    # Older standalone Context clients did not send a knowledge preference.
+    # An explicit opt-out applies to the builder as well as ordinary turns.
+    if payload.use_space_knowledge or (
+        action == "build_context" and "use_space_knowledge" not in payload.model_fields_set
+    ):
         try:
             knowledge = knowledge_mcp_tool(bridge, settings, drafts.knowledge_hints)
         except ValueError:
@@ -290,6 +294,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
                        "fill_gaps", "reference", "reference_excel", "generate",
                    }
                    else "")
+                + bridge.asset_preference
             ),
             tools=tools,
             tool_limit=settings.workbench_agent_max_tool_calls,
