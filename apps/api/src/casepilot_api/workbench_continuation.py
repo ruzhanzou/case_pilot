@@ -30,6 +30,7 @@ from casepilot_api.models import (
 )
 from casepilot_api.task_outbox import enqueue_task
 from casepilot_api.workbench_artifact_version import change_set_version as change_set_version
+from casepilot_api.workbench_scope import assert_project_scope
 
 TASK_NAME = "casepilot.workbench.continue"
 QUEUE = "workbench"
@@ -343,6 +344,7 @@ def claim_event(db, event_id):
         # Only the exact already-applied human approval may acknowledge removal
         # of its original sources. Subsequent next_step claims remain strict.
         validate_binding(db, run, allow_legacy=delete_completion or case_delete_completion)
+        assert_project_scope(run, db.get(Conversation, run.conversation_id))
     except HTTPException as error:
         run.status, event.status = "invalidated", "invalidated"
         event.receipt = {"error_code": error.detail}

@@ -43,6 +43,7 @@ from casepilot_api.models import (
     WorkspaceCandidate,
 )
 from casepilot_api.schemas import SOURCE_REF_EXCERPT_MAX_LENGTH, TestCaseCreate
+from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
 
 
@@ -393,6 +394,7 @@ class CodexCaseDrafts:
                         model_id=self.settings.codex_app_server_model or None, goal=goal,
                         knowledge_hints=self.knowledge_hints,
                         workbench_context=self.pack["review"] if self.pack else {},
+                        internal_project=project_binding(self.bridge.conversation).get("name"),
                         existing_coverage=list(self.observed_asset_coverage.values()),
                         allow_rework=True,
                         cancelled=cancelled, refresh_evidence=refresh,

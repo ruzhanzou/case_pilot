@@ -3,16 +3,16 @@ import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1560, height: 910 } });
 
-async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes" | "findings") {
+async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes" | "findings", { singleModule = false, generated = false } = {}) {
   const collection = { id: "alpha", space_id: "space", name: "账号登录", lifecycle_status: "maintenance", case_count: 4, mind_map_notes: [] };
   const cases = ["手机号登录", "解绑设备", "验证码登录", "扫码登录"].map((title, index) => ({
     id: `case-${index}`, case_key: `TC-0${index}`, title, collection_ids: ["alpha"],
-    current_revision_id: `revision-${index}`, revision_number: 1, module: index === 1 ? "设备" : "账号",
+    current_revision_id: `revision-${index}`, revision_number: 1, module: index === 1 && !singleModule ? "设备" : "账号",
     priority: index === 3 ? "P1" : "P0", case_type: "功能", tags: ["Smoke"], source: "manual", source_refs: [],
     preconditions: ["账号已注册"], steps: [{ id: "step", action: title, expected: "显示确认信息" }],
   }));
   const candidates = mode === "candidates" ? cases.map((snapshot, position) => ({
-    id: snapshot.id, ref: snapshot.case_key, snapshot, position, version: 1, included: true, status: "candidate",
+    id: snapshot.id, ref: generated ? `codex-batch-${position + 1}` : snapshot.case_key, snapshot, position, version: 1, included: true, status: "candidate",
   })) : [];
   const change = { id: "change", status: "ready", items: cases.map(row => ({
     ref: row.id, target_type: "formal", operation: "modify", status: "pending",
@@ -110,6 +110,123 @@ test("workspace arrows follow combined filters without writing a selection or st
   expect(writes).toEqual([]);
 });
 
+test("a single-module batch keeps repeated metadata in the expanded case and row actions keyboard accessible", async ({ page }) => {
+  await page.setViewportSize({ width: 1422, height: 699 });
+  const writes = await openWorkspace(page, "candidates", { singleModule: true });
+  const row = page.locator(".task-result-cases [data-review-item]").first();
+  await expect(row.locator(".case-row-meta")).toHaveText("TC-00");
+  await expect(row.locator(".case-tags")).toHaveCount(0);
+  await expect(row.getByRole("checkbox")).toBeChecked();
+  const edit = row.getByRole("button", { name: "编辑 TC-00" });
+  await expect(edit).toHaveCSS("opacity", "0");
+  const area = page.locator(".principle-case-area");
+  const initialWidth = (await area.boundingBox())!.width;
+  const chatWidth = (await page.locator(".principle-chat").boundingBox())!.width;
+  await row.focus();
+  await expect(edit).toHaveCSS("opacity", "1");
+  await row.press("Enter");
+  const drawer = page.getByRole("dialog", { name: "用例详情" });
+  await expect(drawer.locator(".case-drawer-meta")).toContainText("已生成");
+  await expect(drawer.locator(".case-drawer-meta")).toContainText("账号 · 功能");
+  expect(await drawer.evaluate(node => node.matches(":modal"))).toBe(false);
+  const list = (await area.boundingBox())!;
+  const detail = (await drawer.boundingBox())!;
+  expect(list.width).toBeGreaterThanOrEqual(350);
+  expect(list.width).toBeLessThan(initialWidth);
+  expect(detail.width).toBe(Math.round(initialWidth * 0.42));
+  await expect(row.locator(".task-candidate-title")).toHaveCSS("font-size", "14px");
+  await expect(drawer.locator("h2")).toHaveCSS("font-size", "17px");
+  expect(list.x + list.width).toBeCloseTo(detail.x, 0);
+  expect(list.y).toBeCloseTo(detail.y, 0);
+  expect(list.height).toBeCloseTo(detail.height, 0);
+  expect((await page.locator(".principle-chat").boundingBox())!.width).toBe(chatWidth);
+  const priority = (await row.locator(".priority-badge").boundingBox())!;
+  const include = (await row.getByRole("checkbox").boundingBox())!;
+  expect(include.x - (priority.x + priority.width)).toBeLessThan(24);
+  expect(include.x + include.width).toBeLessThan(detail.x);
+  await expect(drawer.getByRole("button", { name: "对话修改" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  expect((await area.boundingBox())!.width).toBe(initialWidth);
+  expect(writes).toEqual([]);
+});
+
+test("review divider resizes, remembers a custom width and resets without writing case data", async ({ page }) => {
+  const writes = await openWorkspace(page, "candidates");
+  const rows = page.locator(".task-result-cases [data-review-item]");
+  await rows.first().locator("strong").click();
+  const drawer = page.getByRole("dialog", { name: "用例详情" });
+  const divider = drawer.getByRole("separator", { name: "调整用例详情宽度" });
+  const width = () => drawer.evaluate(node => node.clientWidth);
+  await expect(divider).toBeVisible();
+  const initial = await width();
+  const box = (await divider.boundingBox())!;
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 75, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(width).toBe(initial + 80);
+  await page.keyboard.press("ArrowDown");
+  await expect(drawer.locator("h2")).toHaveText("解绑设备");
+  await expect.poll(width).toBe(initial + 80);
+  await divider.press("ArrowRight");
+  await expect.poll(width).toBe(initial + 64);
+  await divider.press("End");
+  expect((await page.locator(".principle-case-area").boundingBox())!.width).toBeGreaterThanOrEqual(350);
+  await divider.press("Home");
+  await expect.poll(width).toBe(360);
+  await expect(drawer.getByRole("button", { name: "对话修改" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await rows.first().locator("strong").click();
+  await expect.poll(width).toBe(360);
+  await divider.dblclick();
+  await expect.poll(width).toBe(initial);
+  await page.setViewportSize({ width: 1060, height: 760 });
+  await expect(divider).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("Enter toggles only the current draft and keeps keyboard review active", async ({ page }) => {
+  await page.setViewportSize({ width: 1422, height: 699 });
+  const writes = await openWorkspace(page, "candidates", { singleModule: true, generated: true });
+  const rows = page.locator(".task-result-cases [data-review-item]");
+  const first = rows.first();
+  const title = first.locator(".task-candidate-title");
+  await expect(title).toHaveText("手机号登录");
+  await expect(rows.locator(".task-row-info")).toHaveCount(0);
+  expect((await title.boundingBox())!.x - (await first.boundingBox())!.x).toBeLessThan(12);
+  await title.click();
+  const drawer = page.getByRole("dialog", { name: "用例详情" });
+  const include = drawer.getByRole("checkbox", { name: "纳入此用例" });
+  const body = drawer.locator(".case-drawer-body");
+  await expect(body).toBeFocused();
+  await expect(include).toHaveAttribute("aria-keyshortcuts", "Enter");
+  await body.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await body.dispatchEvent("keydown", { key: "Enter", repeat: true });
+  await page.keyboard.press("Shift+Enter");
+  await expect(include).toBeChecked();
+  await page.keyboard.press("Enter");
+  await expect(include).not.toBeChecked();
+  await expect(first.getByRole("checkbox")).not.toBeChecked();
+  await expect(include).toBeEnabled();
+  await include.press("Enter");
+  await expect(include).toBeChecked();
+  await expect(include).toBeEnabled();
+  await expect(body).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(drawer.locator("h2")).toHaveText("解绑设备");
+  await page.keyboard.press("Enter");
+  await expect(rows.nth(1).getByRole("checkbox")).not.toBeChecked();
+  await expect(first.getByRole("checkbox")).toBeChecked();
+  await expect(include).toBeEnabled();
+  await drawer.getByRole("button", { name: "编辑", exact: true }).press("Enter");
+  const steps = drawer.getByLabel("操作步骤（每行一项）");
+  await steps.fill("原步骤");
+  await steps.press("Enter");
+  await expect(steps).toHaveValue("原步骤\n");
+  expect(writes).toEqual(["case-0", "case-0", "case-1"].map(id => `/api/v1/workspace-candidates/${id}`));
+});
+
 for (const mode of ["candidates", "changes"] as const) {
   test(`task ${mode} open the previous and next matching case without accepting edits`, async ({ page }, info) => {
     const writes = await openWorkspace(page, mode);
@@ -120,7 +237,7 @@ for (const mode of ["candidates", "changes"] as const) {
     await filters.getByLabel("条件 1 值").fill("账号");
     const summaries = result.locator("[data-review-item]");
     await expect(summaries).toHaveCount(3);
-    await expect(result).toContainText(mode === "candidates" ? "本次入库范围包含筛选外的 1 条" : "已选范围包含筛选外的 1 条");
+    await expect(result).toContainText(mode === "candidates" ? "其中筛选内 3 条，筛选外 1 条" : "已选范围包含筛选外的 1 条");
     const drawer = page.getByRole("dialog", { name: "用例详情" });
     if (mode === "candidates") {
       await summaries.first().getByRole("checkbox").press("ArrowDown");
@@ -130,10 +247,15 @@ for (const mode of ["candidates", "changes"] as const) {
     await summaries.first().click();
     await expect(drawer.getByRole("heading", { name: "手机号登录", exact: true })).toBeVisible();
     await expect(drawer.getByLabel("上一条用例")).toBeDisabled();
-    // A short case should leave the list visible without a full-height empty panel.
+    // The candidate pane fills the list height. Short change previews fit their contents.
     const bounds = await drawer.boundingBox();
-    expect(bounds!.width).toBeLessThanOrEqual(mode === "changes" ? 520 : 404);
-    expect(bounds!.height).toBeLessThan(650);
+    if (mode === "candidates") {
+      expect(bounds!.width).toBeGreaterThanOrEqual(360);
+      expect(bounds!.width).toBeLessThanOrEqual(480);
+    } else {
+      expect(bounds!.width).toBeLessThanOrEqual(520);
+      expect(bounds!.height).toBeLessThan(650);
+    }
     expect(await drawer.locator(".case-drawer-body").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     if (mode === "candidates") {
       await expect(summaries.first()).toContainText("P0");

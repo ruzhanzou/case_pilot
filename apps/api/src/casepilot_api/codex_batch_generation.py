@@ -1,6 +1,6 @@
 """Bounded, independent writers for a fresh, text-only workbench batch.
 
-Workers only see the submitted requirement. The workbench thread alone can
+Workers only see the submitted requirement and optional project name. The workbench thread can
 stage a single combined batch, subject to the normal scope and evidence checks.
 """
 
@@ -213,7 +213,8 @@ def _output_schema(schema, count):
 
 
 def generate_batch(*, parts, text, schema, instructions, make_server, command, model,
-                   directory, env, timeout, invoke, event, check_cancelled, usage, stats, effort):
+                   directory, env, timeout, invoke, event, check_cancelled, usage, stats, effort,
+                   internal_project=None):
     """One shared deadline. No DB session, callbacks or tool credentials in workers."""
     deadline = monotonic() + timeout
     stop = Event()
@@ -244,7 +245,10 @@ def generate_batch(*, parts, text, schema, instructions, make_server, command, m
                       "每个编号一条，标题以原编号开头，不要输出其它编号。"
                       + "、".join(part.labels))
         scope += "若收到修正请求，按新范围仅返回需修正的条目，保留原场景和编号。"
-        prompt = json.dumps({"requirement": text}, ensure_ascii=False)
+        inputs = {"requirement": text}
+        if internal_project:
+            inputs["internal_project"] = internal_project
+        prompt = json.dumps(inputs, ensure_ascii=False)
         with TemporaryDirectory(dir=directory) as tmp, make_server(
             command, cwd=Path(tmp), env=env, timeout=remaining(),
         ) as server:

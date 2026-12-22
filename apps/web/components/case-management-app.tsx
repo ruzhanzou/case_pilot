@@ -6,6 +6,7 @@ import { CaseEditorDialog } from "@/components/case-editor-dialog";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { CaseImportDialog } from "@/components/case-import-dialog";
 import { CaseLibrary } from "@/components/case-library";
+import { landingWorkspaceEntry, workspaceDestination, type WorkspaceEntry } from "@/lib/workspace-tasks";
 import { CaseWorkbench } from "@/components/case-workbench";
 import { CollectionEditorDialog } from "@/components/collection-editor-dialog";
 import { ConversationHistoryDrawer } from "@/components/conversation-history-drawer";
@@ -13,11 +14,12 @@ import { ExecutionWorkspace } from "@/components/execution-workspace";
 import { PlaylistManager } from "@/components/playlist-manager";
 import { KnowledgeBase } from "@/components/knowledge-base";
 import { useToolPreferences } from "@/components/conversation-tools";
-import { NewConversation } from "@/components/new-conversation";
+import { NewConversation, type WorkspaceRequest } from "@/components/new-conversation";
 import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { extensions } from "@/extensions/installed";
 import type { ExtensionContext, WorkbenchScope } from "@/extensions/sdk";
 import {
+  bindConversationCollection,
   cancelConversationOperation,
   continueOperationInNewConversation,
   createCollection,
@@ -35,12 +37,14 @@ import {
   getExecutionRun,
   listCollections,
   listTestCases,
+  prepareChatPreview,
   publicErrorMessage,
   resumeConversationOperation,
   sendConversationMessage,
   type ConversationRequestObserver,
   updateCollection,
   updateTestCase,
+  updateWorkspaceState,
   uploadConversationAttachments,
   detachConversationAttachment,
   waitForKnowledgeSource,
@@ -52,7 +56,6 @@ import {
   type ConversationDto,
   type ConversationIntent,
   type ConversationSummaryDto,
-  type ConversationTurnDto,
   type TestCaseDto,
   type TestCaseInput,
 } from "@/lib/casepilot-api";
@@ -91,26 +94,6 @@ function nextRunnableOperation(conversation: ConversationDto) {
       operations
         .filter((item) => item.sequence < operation.sequence)
         .every((item) => ["completed", "skipped"].includes(item.status)),
-  );
-}
-
-const assetIntents: ConversationIntent[] = [
-  "CASE_GENERATE",
-  "CASE_MODIFY",
-  "CASE_DELETE",
-  "CASE_QUERY",
-];
-
-function shouldOpenWorkspace(
-  intent: ConversationIntent,
-  conversation: ConversationDto,
-  turn?: ConversationTurnDto,
-) {
-  const agent = turn?.assistant_message?.metadata.workbench_agent as { receipts?: { tool?: string }[] } | undefined;
-  return Boolean(
-    conversation.collection_id && (turn?.action.type === "generation" || turn?.action.type === "context_pack" || assetIntents.includes(intent)
-      || agent?.receipts?.some(receipt => ["select_collection", "search_case_assets", "query_assets",
-        "select_assets", "analyze_coverage", "prepare_playlist", "prepare_execute_task"].includes(receipt.tool ?? ""))),
   );
 }
 
@@ -179,7 +162,7 @@ export function CaseManagementApp({
   const [historyRevision, setHistoryRevision] = useState(0);
   const [pendingLandingMessage, setPendingLandingMessage] = useState<string | null>(null);
   const [landingConversation, setLandingConversation] =
-    useState<ConversationDto | null>(null);
+    useState<(ConversationDto & { workspaceEntry?: WorkspaceEntry }) | null>(null);
   const [caseEditor, setCaseEditor] = useState<
     | { mode: "create"; module?: string }
     | { mode: "edit"; testCase: TestCaseDto }
@@ -254,7 +237,7 @@ export function CaseManagementApp({
   // The backend owns the conversation's active collection. Publish the binding,
   // collection catalog and matching cases together without changing the thread.
   const adoptConversationScope = useCallback(async (
-    conversation: ConversationDto, stillCurrent: () => boolean = () => true,
+    conversation: ConversationDto, stillCurrent: () => boolean = () => true, entry?: WorkspaceEntry,
   ) => {
     const navigation = collectionDecisionNavigation.current;
     const request = ++scopeRequest.current;
@@ -282,22 +265,22 @@ export function CaseManagementApp({
     setDeepLinkedCollectionId(id ?? "");
     setCases(scopedCases);
     setSelectedCaseId("");
-    setLandingConversation(conversation);
+    setLandingConversation(entry ? { ...conversation, workspaceEntry: entry } : conversation);
     setPendingLandingMessage(null);
     setSaving(false);
     setWorkbenchMode(id ? "workspace" : "create");
     setPage("workbench");
     return true;
   }, []);
-  const handoffLandingWorkspace = (conversation: ConversationDto, current: () => boolean) =>
-    recoverLandingScope(conversation.id, current, () => adoptConversationScope(conversation, current));
+  const handoffLandingWorkspace = (conversation: ConversationDto, current: () => boolean, entry: WorkspaceEntry) =>
+    recoverLandingScope(conversation.id, current, () => adoptConversationScope(conversation, current, entry));
   const retryLandingWorkspace = () => {
     if (!landingScopeBlocked || !landingScope) return;
     const identity = collectionDecisionNavigation.current;
     const current = () => identity.active && identity === collectionDecisionNavigation.current;
     void recoverLandingScope(landingScope.conversationId, current, async () => {
       const authoritative = await getConversation(landingScope.conversationId);
-      return adoptConversationScope(authoritative, current);
+      return adoptConversationScope(authoritative, current, { view: "restore" });
     });
   };
   const refreshCollectionDecision = async (conversationId: string) => {
@@ -408,6 +391,7 @@ export function CaseManagementApp({
     contextBuildEnabled?: boolean;
     generationStrategy?: "select" | "generate" | "select_and_generate";
     preferExistingAssets?: boolean;
+    internalProjectId?: string;
     sourceCollectionIds: string[];
   }) => {
     if (!space || (landingConversation && landingScopeRef.current?.conversationId === landingConversation.id)) return;
@@ -433,6 +417,7 @@ export function CaseManagementApp({
         modelId: input.modelId,
         generationStrategy: input.generationStrategy,
         preferExistingAssets: input.preferExistingAssets,
+        internalProjectId: input.internalProjectId,
         sourceCollectionIds: input.sourceCollectionIds,
         scope: "current",
         useSpaceKnowledge: input.useSpaceKnowledge,
@@ -457,11 +442,9 @@ export function CaseManagementApp({
 
       setHistoryRevision((current) => current + 1);
 
-      if (
-        shouldOpenWorkspace(turn.intent, refreshedConversation, turn) &&
-        !turn.requires_intent_confirmation
-      ) {
-        await handoffLandingWorkspace(refreshedConversation, requestIsCurrent);
+      const entry = landingWorkspaceEntry(refreshedConversation, turn);
+      if (entry) {
+        await handoffLandingWorkspace(refreshedConversation, requestIsCurrent, entry);
         return;
       }
 
@@ -488,8 +471,9 @@ export function CaseManagementApp({
         if (!requestIsCurrent()) return;
         setLandingConversation(current => current?.id === refreshedConversation.id ? refreshedConversation : current);
         setHistoryRevision((current) => current + 1);
-        if (shouldOpenWorkspace(resumed.intent, refreshedConversation, resumed)) {
-          await handoffLandingWorkspace(refreshedConversation, requestIsCurrent);
+        const nextEntry = landingWorkspaceEntry(refreshedConversation, resumed);
+        if (nextEntry) {
+          await handoffLandingWorkspace(refreshedConversation, requestIsCurrent, nextEntry);
           return;
         }
         if (resumed.action.job_id) {
@@ -543,19 +527,70 @@ export function CaseManagementApp({
     }
   };
 
-  const confirmLandingCollection = async (turn: ConversationTurnDto) => {
+  const confirmLandingCollection = async (request: WorkspaceRequest, readDraft: () => string) => {
+    if (saving || !space || landingScopeBlocked) return;
     const identity = collectionDecisionNavigation.current;
     const current = () => identity.active && identity === collectionDecisionNavigation.current;
     setSaving(true);
     setError("");
     try {
-      const bound = await getConversation(turn.conversation_id);
+      let bound: ConversationDto;
+      let expectedCollectionId: string | undefined;
+      if (request.kind === "confirmed") {
+        if (request.turn.conversation_id !== landingConversation?.id) return;
+        bound = await getConversation(request.turn.conversation_id);
+      } else if (request.kind === "preview") {
+        if (!landingConversation || landingConversation.collection_id) return;
+        if ("collection_id" in request.destination) expectedCollectionId = request.destination.collection_id;
+        bound = await prepareChatPreview(landingConversation.id, request.messageId, request.destination);
+      } else if (landingConversation?.collection_id) {
+        // A bound conversation can also be shown in the chat-only landing view.
+        bound = await getConversation(landingConversation.id);
+      } else {
+        const { destination } = request;
+        if ("collection_id" in destination) {
+          expectedCollectionId = destination.collection_id;
+        } else {
+          const created = await createCollection(space.id, {
+            name: destination.new_collection_name, description: "", custom_fields: destination.custom_fields,
+          });
+          if (!current()) return;
+          // If binding fails the user can retry with the existing collection.
+          setCollections(items => [created, ...items.filter(item => item.id !== created.id)]);
+          request.onCreated?.(created.id);
+          expectedCollectionId = created.id;
+        }
+        bound = landingConversation
+          ? await bindConversationCollection(landingConversation.id, expectedCollectionId)
+          : await createConversation({ spaceId: space.id, collectionId: expectedCollectionId });
+      }
       if (!current()) return;
+      if (!bound.collection_id || (landingConversation && bound.id !== landingConversation.id) || bound.space_id !== space.id ||
+        (expectedCollectionId && expectedCollectionId !== bound.collection_id)) {
+        throw new Error(pick("Collection confirmation did not take effect", "集合确认未生效"));
+      }
+      if (!landingConversation) toolPreferences.bindDraft(bound.id);
+      const text = readDraft();
+      if (text) {
+        // Match CaseWorkbench's revision-aware draft restoration, including an edit
+        // typed while the confirmation was in flight. No message is submitted.
+        const base = Number(bound.context.draft_revision ?? 0);
+        try {
+          sessionStorage.setItem(`casepilot.draft.v2:${bound.id}`, JSON.stringify({ workspaceId: bound.id, text, base }));
+        } catch {
+          await updateWorkspaceState(bound.id, {
+            draft_text: text, draft_base_revision: base, expected_collection_id: bound.collection_id,
+          });
+          if (!current()) return;
+        }
+      }
       setHistoryRevision((current) => current + 1);
-      if (!bound.collection_id) throw new Error(pick("Collection confirmation did not take effect", "集合确认未生效"));
       // The mounted workbench observes the job. A detached landing watcher could
       // otherwise navigate back to this conversation after the user has left.
-      await handoffLandingWorkspace(bound, current);
+      const entry = request.kind === "confirmed" ? workspaceDestination(request.turn)
+        : request.kind === "preview" ? { view: "plan" as const, id: bound.messages.at(-1)?.id ?? "" } : undefined;
+      const opened = await handoffLandingWorkspace(bound, current, entry ?? { view: "restore" });
+      if (!opened && current() && !landingConversation) setLandingConversation(bound);
     } catch (caught) {
       if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to bind collection", "集合绑定失败"));
@@ -622,8 +657,9 @@ export function CaseManagementApp({
       setLandingConversation(refreshedConversation);
       setHistoryRevision((current) => current + 1);
 
-      if (shouldOpenWorkspace(turn.intent, refreshedConversation, turn)) {
-        await handoffLandingWorkspace(refreshedConversation, current);
+      const entry = landingWorkspaceEntry(refreshedConversation, turn);
+      if (entry) {
+        await handoffLandingWorkspace(refreshedConversation, current, entry);
         return;
       }
 
@@ -667,8 +703,9 @@ export function CaseManagementApp({
       if (!current()) return;
       setLandingConversation(refreshed);
       setHistoryRevision((current) => current + 1);
-      if (shouldOpenWorkspace(intent, refreshed, turn)) {
-        await handoffLandingWorkspace(refreshed, current);
+      const entry = landingWorkspaceEntry(refreshed, turn);
+      if (entry) {
+        await handoffLandingWorkspace(refreshed, current, entry);
       } else if (turn.action.job_id) {
         await waitForConversationJob(
           refreshed.id,
@@ -1488,7 +1525,7 @@ export function CaseManagementApp({
             onUploadFiles={uploadNewConversationFiles}
             onOpenLibrary={() => openLibrary()}
             onOpenHistory={() => setHistoryOpen(true)}
-            onConfirmCollection={confirmLandingCollection}
+            onOpenWorkspace={confirmLandingCollection}
             onContinueInNewConversation={continueLandingInNewConversation}
             onCancelOperation={cancelLandingOperation}
             onConfirmIntent={confirmLandingConversationIntent}
@@ -1509,6 +1546,7 @@ export function CaseManagementApp({
                 ? landingConversation.id
                 : undefined
             }
+            initialEntry={landingConversation?.collection_id === selectedCollectionId ? landingConversation.workspaceEntry : undefined}
             pendingOperationId={
               landingConversation?.operation_plan?.operations.find(
                 (operation) => operation.status === "awaiting_target",

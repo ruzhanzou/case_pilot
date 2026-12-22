@@ -13,8 +13,11 @@ import {
   type ToolCapabilities, type ToolPreferences,
 } from "@/components/conversation-tools";
 import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import styles from "./new-conversation.module.css";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { SpaceCatalog } from "@/components/space-catalog";
+import { useConversationProject } from "@/components/conversation-project";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
@@ -31,6 +34,8 @@ import {
   type AgentModelId,
   type GenerationStrategy,
   type CaseCollectionDto,
+  type ChatPreviewDestination,
+  type ConversationOperationDto,
   type ConversationDto,
   type ConversationIntent,
   type ConversationTurnDto,
@@ -46,6 +51,7 @@ import {
   History,
   Library,
   LoaderCircle,
+  PanelRightOpen,
   Plus,
 } from "lucide-react";
 import {
@@ -56,6 +62,11 @@ import {
   useState,
 } from "react";
 import { Streamdown } from "streamdown";
+
+export type WorkspaceRequest =
+  | { kind: "confirmed"; turn: ConversationTurnDto }
+  | { kind: "preview"; messageId: string; destination: ChatPreviewDestination }
+  | { kind: "manual"; destination: ChatPreviewDestination; onCreated?: (id: string) => void };
 
 type NewConversationProps = {
   toolPreferences: ToolPreferences;
@@ -76,17 +87,16 @@ type NewConversationProps = {
     contextBuildEnabled?: boolean;
     generationStrategy?: GenerationStrategy;
     preferExistingAssets?: boolean;
+    internalProjectId?: string;
     sourceCollectionIds: string[];
   }) => Promise<void>;
   onCollectionProposalResolved: () => Promise<void>;
+  onOpenWorkspace: (request: WorkspaceRequest, readDraft: () => string) => Promise<void>;
   onRemoveAttachment: (id: string) => Promise<void>;
   onUploadFiles: (files: File[], onProgress?: (percent: number) => void) => Promise<void>;
   onImportExcel: (request: AttachmentImport) => void;
   onOpenLibrary: () => void;
   onOpenHistory: () => void;
-  onConfirmCollection: (
-    turn: ConversationTurnDto,
-  ) => Promise<void>;
   onContinueInNewConversation: (
     operationId: string,
     collectionId: string,
@@ -142,10 +152,10 @@ export function NewConversation({
   onUploadFiles,
   onRemoveAttachment,
   onCollectionProposalResolved,
+  onOpenWorkspace,
   onImportExcel,
   onOpenLibrary,
   onOpenHistory,
-  onConfirmCollection,
   onContinueInNewConversation,
   onCancelOperation,
   onConfirmIntent,
@@ -158,6 +168,12 @@ export function NewConversation({
   const [prepareScope, setPrepareScope] = useState<string>();
   const draftScope = `${spaceId ?? ""}:${conversation?.messages.length ? conversation.id : ""}`;
   const [prompt, setPrompt] = useState("");
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const [pickerScope, setPickerScope] = useState<string>();
+  const workspaceScope = `${spaceId}:${conversation?.id ?? ""}`;
+  const openWorkspace = (request: WorkspaceRequest) =>
+    onOpenWorkspace(request, () => promptRef.current?.value ?? prompt);
   const [oneTimeStrategy, setOneTimeStrategy] = useState<GenerationStrategy>("generate");
   const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
   const reuse = currentCapabilities?.agent ? toolPreferences.reuse : undefined;
@@ -191,12 +207,6 @@ export function NewConversation({
   const fileRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const uploading = attachments.some(file => file.status === "uploading" || file.status === "processing");
-  const [destination, setDestination] = useState<{ operationId: string; id: string; name: string }>();
-  const [confirmingCollection, setConfirmingCollection] = useState(false);
-  const [openingWorkbench, setOpeningWorkbench] = useState(false);
-  const [collectionError, setCollectionError] = useState("");
-  const collectionSubmitRef = useRef(false);
-  const confirmedCollectionRef = useRef<{ operationId: string; turn: ConversationTurnDto } | null>(null);
   const hasConversation = Boolean(conversation?.messages.length || pendingMessage);
   const latestConversationMessage = conversation?.messages.at(-1);
   const hasRunningAssistant =
@@ -206,39 +216,13 @@ export function NewConversation({
     (operation) => operation.status === "awaiting_collection",
   );
   const preparingCollection = collectionOperation?.payload?.action === "build_context";
+  const project = useConversationProject({
+    spaceId, conversation, projects: currentCapabilities?.projects, prompt,
+    disabled: saving || sendingFiles || preparingCollection,
+  });
   const tools = composerTools(currentCapabilities, toolPreferences.forConversation(conversation?.id), {
     contextOnly: prepareContext || preparingCollection,
   });
-  const collectionFields = useCollectionFields(collectionOperation?.id);
-  const collectionPrompt = [...(conversation?.messages ?? [])]
-    .reverse()
-    .find((message) => message.status === "awaiting_collection" &&
-      (!message.metadata.operation_id || message.metadata.operation_id === collectionOperation?.id));
-  const requireNew = Boolean(collectionPrompt?.metadata.require_new_collection);
-  const suggestedCollectionId = requireNew ? "" : collections.find(
-    (collection) => collection.id === collectionPrompt?.metadata.suggested_collection_id,
-  )?.id ?? "";
-  const allowCreateCollection = Boolean(
-    collectionPrompt?.metadata.allow_create_collection,
-  );
-  const choice = destination?.operationId === collectionOperation?.id ? destination : undefined;
-  const effectiveCollectionChoice = requireNew ? "" : choice?.id ?? suggestedCollectionId;
-  const suggestedName = () => {
-    // A conversation title summarizes its first turn, which might have been a search.
-    const source = collectionOperation?.source_message_id ?? conversation?.operation_plan?.source_message_id;
-    const firstTurn = conversation?.messages.find(message => message.role === "user");
-    const title = source && source !== firstTurn?.id ? "" : conversation?.title.trim() ?? "";
-    const name = !title || /^(新对话|New conversation)$/i.test(title) || requireNew || title.endsWith("…")
-      ? pick("New test cases", "新用例集")
-      : title.replace(/用例设计$/, "用例集").slice(0, 150);
-    const taken = new Set(collections.map(item => item.name.trim().toLowerCase()));
-    let candidate = name;
-    for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} (${index})`;
-    return candidate;
-  };
-  const newCollectionName = allowCreateCollection && !effectiveCollectionChoice
-    ? choice?.name ?? suggestedName() : "";
-
   useEffect(() => {
     let current = true;
     void listGenerationModels(spaceId)
@@ -313,6 +297,9 @@ export function NewConversation({
   const hasImages = pendingFiles.some(isImageAttachment) || activeAttachments.some(isImageAttachment) || attachments.some(isImageAttachment);
   const filesOnly = !prompt.trim() && pendingFiles.length > 0;
   const waitingForFiles = pendingFiles.some(file => file.status !== "ready");
+  const workspaceBusy = !spaceId || saving || sendingFiles || uploading || waitingForFiles || hasRunningAssistant ||
+    conversation?.workflow_runs?.some(run => run.status === "running" || run.status === "queued") ||
+    conversation?.operation_plan?.operations.some(op => op.status === "running");
   const imageBlocked = hasImages && !models.find(model => model.id === modelId)?.supports_images;
 
   const sendDisabled = saving || preparingCollection || uploading || sendingFiles || waitingForFiles ||
@@ -341,6 +328,7 @@ export function NewConversation({
       contextBuildEnabled: canPrepare ? prepareContext : undefined,
       generationStrategy: preferExisting ? undefined : generationStrategy,
       preferExistingAssets: preferExisting && !prepareContext,
+      internalProjectId: project.choice,
       sourceCollectionIds: prepareContext || generationStrategy === "generate" ? [] : sourceCollectionIds,
     }).then(() => {
       setPrepareScope(undefined);
@@ -349,32 +337,6 @@ export function NewConversation({
     }).catch(() => {
       setPrompt(prompt);
     });
-  };
-
-  const submitCollectionChoice = async () => {
-    if (collectionSubmitRef.current || saving || !collectionOperation ||
-      (!effectiveCollectionChoice && !newCollectionName.trim())) return;
-    collectionSubmitRef.current = true;
-    setConfirmingCollection(true);
-    setCollectionError("");
-    try {
-      const cached = confirmedCollectionRef.current;
-      const turn = cached?.operationId === collectionOperation.id ? cached.turn :
-        await confirmConversationOperationCollection(collectionOperation.id, {
-          collectionId: effectiveCollectionChoice || undefined,
-          createCollectionName: newCollectionName.trim() || undefined,
-          createCollectionFields: newCollectionName.trim() ? collectionFields.changes : undefined,
-        });
-      confirmedCollectionRef.current = { operationId: collectionOperation.id, turn };
-      setOpeningWorkbench(true);
-      await onConfirmCollection(turn);
-    } catch (error) {
-      setCollectionError(error instanceof Error ? error.message : pick("Unable to open the workspace. Please retry.", "打开工作台失败，请重试。"));
-    } finally {
-      collectionSubmitRef.current = false;
-      setConfirmingCollection(false);
-      setOpeningWorkbench(false);
-    }
   };
 
   const sourceList = generationStrategy !== "generate" && (
@@ -401,6 +363,7 @@ export function NewConversation({
         "当前模型不支持图片，请切换支持图片的模型或移除图片附件后发送。",
       )}</p>}
       <textarea
+        ref={promptRef}
         disabled={preparingCollection}
         onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); uploadFiles(files); } }}
         value={prompt}
@@ -444,7 +407,7 @@ export function NewConversation({
         >
           <Plus size={20} />
         </button>
-        <ConversationTools tools={tools} disabled={saving || sendingFiles || preparingCollection}
+        <ConversationTools tools={tools} projectPicker={project.picker} disabled={saving || sendingFiles || preparingCollection}
           reuse={reuse && { enabled: preferExisting, change: enabled => changeStrategy(enabled ? "select" : "generate") }}>
           <label>
             {pick("Strategy", "生成方式")}
@@ -525,17 +488,44 @@ export function NewConversation({
       {previewId && conversation && <PreviewDialog title={pick("Workspace files", "工作区文件")} onClose={() => setPreviewId("")}>
         <WorkspaceFiles initialId={previewId} workspace={conversation} />
       </PreviewDialog>}
-      <button
-        type="button"
-        className="new-conversation__history"
-        onClick={onOpenHistory}
-      >
-        <History size={17} />
-        {t("conversation.history")}
-      </button>
+      <div className={styles.actions}>
+        <Dialog open={pickerScope === workspaceScope} onOpenChange={open => {
+          if (!saving) setPickerScope(open ? workspaceScope : undefined);
+        }}>
+          <DialogTrigger asChild>
+            <button type="button" className={styles.open} disabled={workspaceBusy} onClick={event => {
+              if (conversation?.collection_id) {
+                event.preventDefault();
+                void openWorkspace({ kind: "manual", destination: { collection_id: conversation.collection_id } })
+                  .catch(() => { /* The parent displays the navigation error. */ });
+                return;
+              }
+              // Use the visible confirmation, including any name or fields the user has edited.
+              const prompts = threadRef.current?.querySelectorAll<HTMLFormElement>(".conversation-collection-picker");
+              const picker = prompts?.[prompts.length - 1];
+              if (picker) {
+                event.preventDefault();
+                picker.scrollIntoView({ block: "center" });
+                picker.querySelector<HTMLElement>("select:enabled, input:enabled, button:enabled")?.focus({ preventScroll: true });
+              }
+            }}>
+              <PanelRightOpen size={17} />
+              {pick("Open workspace", "进入工作区")}
+            </button>
+          </DialogTrigger>
+          <DialogContent className={styles.dialog} showCloseButton={!saving}>
+            <CollectionPicker manual conversation={conversation} collections={collections}
+              saving={Boolean(workspaceBusy)} onOpenWorkspace={openWorkspace} />
+          </DialogContent>
+        </Dialog>
+        <button type="button" className="new-conversation__history" onClick={onOpenHistory}>
+          <History size={17} />
+          {t("conversation.history")}
+        </button>
+      </div>
 
       {hasConversation && conversation ? (
-        <div className="new-conversation__thread">
+        <div className="new-conversation__thread" ref={threadRef}>
           <div className="new-conversation__thread-top">
             <header>
               <span>CASEPILOT</span>
@@ -568,85 +558,9 @@ export function NewConversation({
               </ol>
               )}
             {collectionOperation && (
-              <form
-              className="conversation-collection-picker"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitCollectionChoice();
-              }}
-            >
-              <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
-              <p>{preparingCollection
-                ? pick("Confirm a collection to prepare the context. You can review it before generating cases.", "确认集合后将先整理需求，待你核对后再生成用例。")
-                : allowCreateCollection
-                ? pick("This conversation will use one collection. Review and accept drafts before they are saved as official cases.", "此对话仅操作一个集合。生成的候选用例经你采纳后才会入库。")
-                : t("conversation.collectionLocked")}</p>
-              <div className="conversation-collection-picker__fields">
-                {!requireNew && collections.length > 0 && (
-                  <label className="collection-field">
-                    {pick("Destination", "目标集合")}
-                    <select
-                      aria-label={t("conversation.chooseCollection")}
-                      value={effectiveCollectionChoice}
-                      disabled={saving || confirmingCollection}
-                      onChange={(event) => {
-                        const id = event.target.value;
-                        setDestination({ operationId: collectionOperation.id, id, name: id ? "" : suggestedName() });
-                        collectionFields.reset();
-                      }}
-                    >
-                      <option value="" disabled={!allowCreateCollection}>{allowCreateCollection
-                        ? pick("Create a new collection", "新建用例集") : t("conversation.chooseCollection")}</option>
-                      {collections.map((collection) => (
-                        <option key={collection.id} value={collection.id}>
-                          {collection.name}（{collection.case_count}）
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                {allowCreateCollection && (
-                  <label className="collection-field">
-                    {pick("New collection name", "新集合名称")}
-                    <input
-                      value={newCollectionName}
-                      placeholder={t("conversation.newCollection")}
-                      maxLength={160}
-                      disabled={saving || confirmingCollection}
-                      onChange={(event) => {
-                        setDestination({ operationId: collectionOperation.id, id: "", name: event.target.value });
-                        if (!event.target.value) collectionFields.reset();
-                      }}
-                    />
-                  </label>
-                )}
-                {allowCreateCollection && newCollectionName.trim() && (
-                  <CollectionFields {...collectionFields.inputs} disabled={saving || confirmingCollection} />
-                )}
-                {!allowCreateCollection && !collections.length && (
-                  <p role="status">{pick("No collections here yet. Create one in Test Cases first.", "此空间还没有集合，请先到用例资产中新建集合。")}</p>
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={
-                  saving || confirmingCollection ||
-                  (!effectiveCollectionChoice && !newCollectionName.trim())
-                }
-                aria-busy={confirmingCollection}
-              >
-                {confirmingCollection && <LoaderCircle className="auth-spinner" size={17} aria-hidden="true" />}
-                {confirmingCollection
-                  ? openingWorkbench ? pick("Opening workspace…", "正在打开工作台…") : pick("Confirming collection…", "正在确认集合…")
-                  : t("conversation.enterWorkbench")}
-              </button>
-              {preparingCollection && <button type="button" className="cancel-context"
-                disabled={saving || confirmingCollection} onClick={() => void onCancelOperation(collectionOperation.id)}>
-                {t("conversation.cancel")}
-              </button>}
-              {confirmingCollection && <p role="status">{pick("Please wait while we prepare your workspace.", "正在准备工作台，请稍候。")}</p>}
-              {collectionError && <p role="alert">{collectionError}</p>}
-              </form>
+              <CollectionPicker key={collectionOperation.id} operation={collectionOperation}
+                conversation={conversation} collections={collections} saving={saving || uploading || sendingFiles}
+                onOpenWorkspace={openWorkspace} onCancelOperation={onCancelOperation} />
             )}
           </div>
           <div className="new-conversation__messages" aria-live="polite">
@@ -690,6 +604,12 @@ export function NewConversation({
                     >
                       {message.content}
                     </Streamdown>
+                  )}
+                  {message.role === "assistant" && message.status === "completed" && !conversation.collection_id &&
+                    !collectionOperation && Boolean(message.metadata.chat_preview) && (
+                    <PreviewCollectionPicker value={message.metadata.chat_preview} messageId={message.id}
+                      conversation={conversation} collections={collections} onOpenWorkspace={openWorkspace}
+                      saving={saving || hasRunningAssistant || uploading || sendingFiles} />
                   )}
                   {message.role === "assistant" && Array.isArray(message.metadata.space_catalog) && (
                     <SpaceCatalog conversationId={conversation.id} pages={message.metadata.space_catalog} />
@@ -832,5 +752,198 @@ export function NewConversation({
         </div>
       )}
     </section>
+  );
+}
+
+type PickerProps = {
+  conversation: ConversationDto | null;
+  collections: CaseCollectionDto[];
+  saving: boolean;
+  onOpenWorkspace: (request: WorkspaceRequest) => Promise<void>;
+};
+
+type PreviewPickerProps = PickerProps & {
+  messageId: string;
+};
+
+function PreviewCollectionPicker({ value, ...props }: PreviewPickerProps & { value: unknown }) {
+  if (!value || typeof value !== "object") return null;
+  const { case_count, topic, collection_id, consumed_at } = value as Record<string, unknown>;
+  if (collection_id || consumed_at || typeof case_count !== "number" || !Number.isSafeInteger(case_count) || case_count < 1) return null;
+  return <CollectionPicker {...props} preview={{ count: case_count, topic: typeof topic === "string" ? topic.trim() : "" }} />;
+}
+
+function CollectionPicker(props:
+  | (PickerProps & { manual: true })
+  | (PreviewPickerProps & { preview: { count: number; topic: string } })
+  | (PickerProps & Pick<NewConversationProps, "onCancelOperation"> & { operation: ConversationOperationDto })
+) {
+  const { conversation, collections, saving } = props;
+  const { t, pick } = useI18n();
+  const manual = "manual" in props;
+  const preview = "preview" in props ? props.preview : undefined;
+  const collectionOperation = "operation" in props ? props.operation : undefined;
+  const preparingCollection = collectionOperation?.payload?.action === "build_context";
+  const [destination, setDestination] = useState<{ id: string; name: string }>();
+  const [confirmingCollection, setConfirmingCollection] = useState(false);
+  const [openingWorkbench, setOpeningWorkbench] = useState(false);
+  const [collectionError, setCollectionError] = useState("");
+  const collectionSubmitRef = useRef(false);
+  const confirmedCollectionRef = useRef<ConversationTurnDto | null>(null);
+  const collectionFields = useCollectionFields();
+  const collectionPrompt = collectionOperation && conversation && [...conversation.messages]
+    .reverse()
+    .find((message) => message.status === "awaiting_collection" &&
+      (!message.metadata.operation_id || message.metadata.operation_id === collectionOperation.id));
+  const requireNew = Boolean(collectionPrompt?.metadata.require_new_collection);
+  const suggestedCollectionId = requireNew ? "" : collections.find(
+    (collection) => collection.id === collectionPrompt?.metadata.suggested_collection_id,
+  )?.id ?? "";
+  const allowCreateCollection = Boolean(manual || preview || collectionPrompt?.metadata.allow_create_collection);
+  const effectiveCollectionChoice = requireNew ? "" : destination?.id ?? suggestedCollectionId;
+  const suggestedName = () => {
+    if (manual || !conversation) return "";
+    // A conversation title summarizes its first turn, which might have been a search.
+    const source = collectionOperation?.source_message_id ?? conversation.operation_plan?.source_message_id;
+    const firstTurn = conversation.messages.find(message => message.role === "user");
+    const title = preview?.topic || (source && source !== firstTurn?.id ? "" : conversation.title.trim());
+    const name = !title || /^(新对话|New conversation)$/i.test(title) || requireNew || title.endsWith("…")
+      ? pick("New test cases", "新用例集")
+      : title.replace(/用例设计$/, "用例集").slice(0, 150);
+    const taken = new Set(collections.map(item => item.name.trim().toLowerCase()));
+    let candidate = name;
+    for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} (${index})`;
+    return candidate;
+  };
+  const newCollectionName = allowCreateCollection && !effectiveCollectionChoice
+    ? destination?.name ?? suggestedName() : "";
+
+  const submitCollectionChoice = async () => {
+    if (collectionSubmitRef.current || saving ||
+      (!effectiveCollectionChoice && !newCollectionName.trim())) return;
+    collectionSubmitRef.current = true;
+    setConfirmingCollection(true);
+    setCollectionError("");
+    try {
+      if (!("operation" in props)) {
+        const target = effectiveCollectionChoice
+          ? { collection_id: effectiveCollectionChoice }
+          : { new_collection_name: newCollectionName.trim(), custom_fields: collectionFields.changes };
+        await props.onOpenWorkspace("preview" in props
+          ? { kind: "preview", messageId: props.messageId, destination: target }
+          : { kind: "manual", destination: target, onCreated: id => setDestination({ id, name: "" }) });
+      } else {
+        const turn = confirmedCollectionRef.current ?? await confirmConversationOperationCollection(props.operation.id, {
+          collectionId: effectiveCollectionChoice || undefined,
+          createCollectionName: newCollectionName.trim() || undefined,
+          createCollectionFields: newCollectionName.trim() ? collectionFields.changes : undefined,
+        });
+        confirmedCollectionRef.current = turn;
+        setOpeningWorkbench(true);
+        await props.onOpenWorkspace({ kind: "confirmed", turn });
+      }
+    } catch (error) {
+      setCollectionError(error instanceof Error ? error.message : pick("Unable to open the workspace. Please retry.", "打开工作台失败，请重试。"));
+    } finally {
+      collectionSubmitRef.current = false;
+      setConfirmingCollection(false);
+      setOpeningWorkbench(false);
+    }
+  };
+
+  return (
+    <form
+      className="conversation-collection-picker"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submitCollectionChoice();
+      }}
+    >
+      {manual ? <>
+        <DialogTitle>{t("conversation.confirmCollection")}</DialogTitle>
+        <DialogDescription>{pick(
+          "Choose or create a collection for this conversation. Your draft and attachments will stay unsent.",
+          "选择已有集合或新建集合，与当前对话绑定。草稿和附件会保留，不会发送。",
+        )}</DialogDescription>
+      </> : <>
+      <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
+      <p>{preview
+        ? pick("Review the drafts in your workspace. Only accepted cases are added to this collection.", "先在工作区审阅草稿，采纳后才会写入正式用例集。")
+        : preparingCollection
+        ? pick("Confirm a collection to prepare the context. You can review it before generating cases.", "确认集合后将先整理需求，待你核对后再生成用例。")
+        : allowCreateCollection
+        ? pick("This conversation will use one collection. Review and accept drafts before they are saved as official cases.", "此对话仅操作一个集合。生成的候选用例经你采纳后才会入库。")
+        : t("conversation.collectionLocked")}</p>
+      </>}
+      <div className="conversation-collection-picker__fields">
+        {!requireNew && collections.length > 0 && (
+          <label className="collection-field">
+            {pick("Destination", "目标集合")}
+            <select
+              aria-label={t("conversation.chooseCollection")}
+              value={effectiveCollectionChoice}
+              disabled={saving || confirmingCollection}
+              onChange={(event) => {
+                const id = event.target.value;
+                setDestination({ id, name: id ? "" : suggestedName() });
+                collectionFields.reset();
+              }}
+            >
+              <option value="" disabled={!allowCreateCollection}>{allowCreateCollection
+                ? pick("Create a new collection", "新建用例集") : t("conversation.chooseCollection")}</option>
+              {collections.map((collection) => (
+                <option key={collection.id} value={collection.id}>
+                  {collection.name}（{collection.case_count}）
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {allowCreateCollection && (collectionOperation || !effectiveCollectionChoice) && (
+          <label className="collection-field">
+            {pick("New collection name", "新集合名称")}
+            <input
+              value={newCollectionName}
+              placeholder={t("conversation.newCollection")}
+              maxLength={160}
+              disabled={saving || confirmingCollection}
+              onChange={(event) => {
+                setDestination({ id: "", name: event.target.value });
+                if (!event.target.value) collectionFields.reset();
+              }}
+            />
+          </label>
+        )}
+        {allowCreateCollection && newCollectionName.trim() && (
+          <CollectionFields {...collectionFields.inputs} disabled={saving || confirmingCollection} />
+        )}
+        {!allowCreateCollection && !collections.length && (
+          <p role="status">{pick("No collections here yet. Create one in Test Cases first.", "此空间还没有集合，请先到用例资产中新建集合。")}</p>
+        )}
+      </div>
+      <button
+        type="submit"
+        disabled={
+          saving || confirmingCollection ||
+          (!effectiveCollectionChoice && !newCollectionName.trim())
+        }
+        aria-busy={confirmingCollection}
+      >
+        {confirmingCollection && <LoaderCircle className="auth-spinner" size={17} aria-hidden="true" />}
+        {confirmingCollection
+          ? openingWorkbench ? pick("Opening workspace…", "正在打开工作台…") : pick("Confirming collection…", "正在确认集合…")
+          : manual
+          ? pick("Confirm and open workspace", "确认并进入工作区")
+          : preview
+          ? pick(`Review in workspace (${preview.count})`, `进入工作区审阅（${preview.count} 条）`)
+          : t("conversation.enterWorkbench")}
+      </button>
+      {"operation" in props && preparingCollection && <button type="button" className="cancel-context"
+        disabled={saving || confirmingCollection} onClick={() => void props.onCancelOperation(props.operation.id)}>
+        {t("conversation.cancel")}
+      </button>}
+      {confirmingCollection && <p role="status">{pick("Please wait while we prepare your workspace.", "正在准备工作台，请稍候。")}</p>}
+      {collectionError && <p role="alert">{collectionError}</p>}
+    </form>
   );
 }

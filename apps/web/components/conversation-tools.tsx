@@ -14,6 +14,7 @@ export type ToolCapabilities = {
   agent?: boolean;
   knowledge: boolean;
   tools: ConversationTool[];
+  projects?: GenerationModelsDto["internal_projects"];
   failed?: boolean;
 };
 
@@ -25,6 +26,7 @@ export function toolCapabilities(spaceId: string | undefined, result?: Generatio
     knowledge: !!result && (result.knowledge_search_available ??
       !result.models.some(model => model.provider === "Codex App Server")),
     tools: result?.available_tools ?? [],
+    projects: result?.internal_projects,
     failed: !result,
   };
 }
@@ -120,8 +122,9 @@ export function ContextPrepare({ checked, disabled, onToggle }: {
   );
 }
 
-export function ConversationTools({ tools, disabled, reuse, children }: {
+export function ConversationTools({ tools, disabled, reuse, projectPicker, children }: {
   tools: ReturnType<typeof composerTools>; disabled: boolean; reuse?: ToolPreferences["reuse"]; children?: ReactNode;
+  projectPicker?: ReactNode;
 }) {
   const { pick } = useI18n();
   const { enabled, available, change } = tools;
@@ -160,6 +163,7 @@ export function ConversationTools({ tools, disabled, reuse, children }: {
             <ChevronDown size={14} />
           </button>
         </Popover.Trigger>
+        {projectPicker}
         {reuse?.enabled && <button type="button" className={styles.preference}
           aria-label={pick("Turn off preference for existing cases", "关闭优先复用已有用例")}
           title={pick("Turn off for this workspace", "关闭当前空间的复用偏好")}

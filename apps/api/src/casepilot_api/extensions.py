@@ -1,27 +1,33 @@
 """Mount the optional, trusted API entry from the downstream checkout."""
 
+import inspect
 import sys
+from collections.abc import Callable
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI
+from sqlalchemy.orm import Session
 
 from casepilot_api.auth import CurrentAccount, DbSession, require_space_membership
 from casepilot_api.extension_tools import EnterpriseReadTool
 
 ENTRY = Path(__file__).resolve().parents[4] / "enterprise" / "api" / "register.py"
 PREFIX = "/api/v1/spaces/{space_id}/extensions"
+ProjectDirectory = Callable[[Session, UUID, UUID], list[dict]]
 
 
 def require_extension_space(space_id: UUID, account: CurrentAccount, db: DbSession) -> None:
     require_space_membership(db, account.id, space_id)
 
 
-def _load(entry: Path) -> tuple[APIRouter | None, tuple[EnterpriseReadTool, ...]]:
+def _registration(entry: Path) -> tuple[
+    APIRouter | None, tuple[EnterpriseReadTool, ...], ProjectDirectory | None
+]:
     if not entry.exists():
-        return None, ()
+        return None, (), None
 
     # Resolve only this checkout's entry. Relative imports work without adding
     # the repository or enterprise directory to the process-wide sys.path.
@@ -36,24 +42,41 @@ def _load(entry: Path) -> tuple[APIRouter | None, tuple[EnterpriseReadTool, ...]
         spec.loader.exec_module(module)
         router = getattr(module, "router", None)
         tools = getattr(module, "agent_tools", ())
+        projects = getattr(module, "internal_projects", None)
+        if projects is not None:
+            if not callable(projects) or inspect.iscoroutinefunction(projects):
+                raise TypeError("internal_projects must be a synchronous function")
+            inspect.signature(projects).bind(None, None, None)
         if not isinstance(tools, (list, tuple)) or not all(
             isinstance(tool, EnterpriseReadTool) for tool in tools
         ):
             raise TypeError("agent_tools must contain EnterpriseReadTool entries")
         if len({tool.name for tool in tools}) != len(tools):
             raise ValueError("duplicate_enterprise_tool")
-        if not isinstance(router, APIRouter) and (router is not None or not tools):
-            raise TypeError(f"{entry} must export an APIRouter named router or agent_tools")
-        return router, tuple(tools)
+        if not isinstance(router, APIRouter) and (router is not None or not (tools or projects)):
+            raise TypeError(f"{entry} must export an APIRouter, agent_tools or internal_projects")
+        return router, tuple(tools), projects
     except Exception:
         sys.modules.pop(spec.name, None)
         raise
 
 
 @cache
-def installed_extensions():
+def _installed():
     """One registration per API or workbench continuation process."""
-    return _load(ENTRY)
+    return _registration(ENTRY)
+
+
+def _load(entry: Path):
+    return _registration(entry)[:2]
+
+
+def installed_extensions():
+    return _installed()[:2]
+
+
+def installed_project_directory() -> ProjectDirectory | None:
+    return _installed()[2]
 
 
 def install_extensions(app: FastAPI, entry: Path = ENTRY) -> None:

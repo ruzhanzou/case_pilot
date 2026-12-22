@@ -50,6 +50,19 @@ class Server:
         return SimpleNamespace(text=json.dumps(responses[len(self.calls) - 1]))
 
 
+def test_project_name_is_data_in_every_independent_design_thread():
+    server = Server()
+    project = "Fixture App"
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    generate_with_phases(
+        server, build_generation_request("主题命中时提醒"), skills, internal_project=project,
+    )
+    for index, instruction in enumerate(server.instructions, start=1):
+        assert "public namesakes" in instruction and project not in instruction
+        first = next(data for thread, data in server.calls if thread == str(index))
+        assert first["internal_project"] == project
+
+
 def test_independent_checklist_is_blind_and_usage_measured():
     server = Server()
     request = build_generation_request("现场主题命中时发出提醒")

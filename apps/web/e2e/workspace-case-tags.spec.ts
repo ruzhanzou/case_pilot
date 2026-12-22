@@ -103,8 +103,20 @@ test("a laptop fits eight full rows in case review and the list, even while edit
     await expect(rows.nth(7)).toBeInViewport({ ratio: 0.99 });
   };
   const review = page.getByRole("region", { name: "Candidate results" });
-  await expectEightRows(review.locator("summary[data-review-item]"));
+  const summaries = review.locator("summary[data-review-item]");
+  await expectEightRows(summaries);
   const width = await review.evaluate(node => node.clientWidth);
+  await summaries.first().locator("strong").click();
+  const detail = page.getByRole("dialog", { name: "Case details" });
+  await expect(detail).toBeVisible();
+  const position = await detail.boundingBox();
+  for (let i = 0; i < 9; i++) await page.keyboard.press("ArrowDown");
+  await expect(detail.locator("h2")).toHaveText("Send a pickup reminder");
+  await expect(summaries.nth(9)).toBeInViewport({ ratio: 0.99 });
+  expect(await detail.boundingBox()).toEqual(position);
+  await page.keyboard.press("Escape");
+  await expect(summaries.nth(9)).toBeFocused();
+  expect(await review.evaluate(node => node.clientWidth)).toBe(width);
   const chat = page.getByRole("textbox", { name: "Conversation message" });
   await page.getByRole("button", { name: "Hide conversation" }).click();
   await expect(chat).toBeHidden();
@@ -200,6 +212,12 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   const resizeErrors: string[] = [];
   page.on("pageerror", error => resizeErrors.push(error.message));
   await page.setViewportSize({ width: 1260, height: 950 });
+  await expect.poll(() => detail.evaluate(node => node.matches(":modal"))).toBe(false);
+  await expect.poll(async () => {
+    const list = (await batch.boundingBox())!;
+    return list.x + list.width <= (await detail.boundingBox())!.x;
+  }).toBe(true);
+  await page.setViewportSize({ width: 1100, height: 950 });
   await expect.poll(() => detail.evaluate(node => node.matches(":modal"))).toBe(true);
   await page.setViewportSize({ width: 1560, height: 950 });
   await expect.poll(() => detail.evaluate(node => node.matches(":modal"))).toBe(false);
@@ -248,6 +266,62 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await expect(list.locator(".draft-choice")).toHaveCount(0);
   expect(changes).toHaveLength(2);
   expect(writes).toEqual([]);
+});
+
+test("closing the workspace from a collapsed conversation restores chat and keeps the active tab and draft choices", async ({ page }) => {
+  await page.setViewportSize({ width: 1560, height: 950 });
+  const { changes, requests } = await openBatch(page, "en");
+  const chat = page.getByRole("textbox", { name: "Conversation message" });
+  const divider = page.getByRole("separator", { name: "Resize conversation panel" });
+  const review = page.getByRole("region", { name: "Candidate results" });
+  const include = review.getByRole("checkbox", { name: "Include codex-batch-3" });
+  const plan = page.getByRole("tab", { name: "Test plan", exact: true });
+  await include.uncheck();
+  await review.getByRole("searchbox").fill("Cancel");
+  await chat.fill("Keep this unsent draft");
+  await plan.click();
+  await page.getByRole("button", { name: "Hide conversation" }).click();
+  await expect(chat).toBeHidden();
+  await page.getByRole("button", { name: "Close workspace", exact: true }).click();
+
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveValue("Keep this unsent draft");
+  await expect(page.locator(".principle-canvas")).toBeHidden();
+  await expect(divider).toBeHidden();
+  await expect.poll(() => page.locator(".principle-chat").evaluate(node =>
+    node.clientWidth / node.parentElement!.clientWidth)).toBeGreaterThan(0.98);
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  await expect(divider).toBeVisible();
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveValue("Keep this unsent draft");
+  await expect(plan).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Case review", exact: true }).click();
+  await expect(review.getByRole("searchbox")).toHaveValue("Cancel");
+  await expect(include).toBeVisible();
+  await expect(include).not.toBeChecked();
+  expect(changes).toHaveLength(0);
+  expect(requests).toHaveLength(0);
+});
+
+test("mobile results navigation reopens the workspace after closing it without losing the conversation draft", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openBatch(page, "en");
+  const chat = page.getByRole("textbox", { name: "Conversation message" });
+  const results = page.getByRole("button", { name: "Results & review", exact: true });
+  const close = page.getByRole("button", { name: "Close workspace", exact: true });
+  await expect(page.locator(".principle-messages")).toContainText("Generate test cases for book reservations");
+  await chat.fill("Keep this mobile draft");
+  await results.click();
+  await expect(close).toBeInViewport();
+  await close.click();
+  await expect(chat).toBeVisible();
+  await expect(chat).toHaveValue("Keep this mobile draft");
+  await expect(results).toHaveAttribute("aria-pressed", "false");
+  await results.click();
+  await expect(results).toHaveAttribute("aria-pressed", "true");
+  await expect(chat).toBeHidden();
+  await expect(page.getByRole("region", { name: "Candidate results" })).toBeVisible();
+  await expect(close).toBeInViewport();
 });
 
 test("workspace tabs separate the review, plan, quality notes, search and collection playlists", async ({ page }) => {

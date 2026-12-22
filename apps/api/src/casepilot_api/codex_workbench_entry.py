@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from casepilot_agent.codex_voice_generation import VoiceGenerationError
+from casepilot_agent.skills import internal_project_guidance
 from fastapi import HTTPException
 
 from casepilot_api.codex_batch_generation import BATCH_GUIDE, direct_batch
@@ -75,7 +76,28 @@ _COVERAGE = """When asked to analyze coverage, compare requirements against actu
 steps. Record findings via analyze_coverage after querying assets. Clarify unsupported
 expectations.
 """
-_INSTRUCTIONS = _BASE + _CATALOG + _READ + _EVIDENCE + _COVERAGE + _GENERATE + _REVISE + """
+_CHAT_PREVIEW = """
+未绑定用例集时，用户若要求设计新用例，先在对话中交付完整的可审阅草案。
+被追问资料后回复“继续”时，沿用最近用户指定的测试对象、数量与平台。
+此前助手的追问不构成用户要求。已有明确测试对象时，无需用户另行同意使用通用测试经验。
+不要为预览选择集合，也不要仅因缺少 PRD、附件或历史用例而中断。
+设计新用例必须调用 preview_case_drafts 提交完整结构化草案，供用户选择集合并进入工作区审阅。
+使用用户的语言。收到 preview_ready 后直接返回 kind=answer, effect=none，message 简短提示选择集合。
+服务端会显示全部用例和待确认项，不要仅把用例写进 message，否则用户无法进入工作区。
+每条含简明标题、平台、优先级、前提、具体操作和可观察的建议结果。每条聚焦一个独立风险，
+按要求给足数量。优先覆盖主路径、异常恢复与真实平台差异，避免仅替换平台名来凑数。
+先读用户指定的资料。只把用户或资料给出的内容作为产品事实，此前助手举例的功能不算依据。
+缺少产品资料时，用通用测试经验设计不依赖具体实现的检查。主流程只使用当前版本实际可用的
+方式和测试数据，不指定渠道、控件、页面或跳转。可选能力仅作为补充，在每条前提注明“若支持”。
+输出前逐条核对，删除无依据的实现细节，未知策略、阈值、文案集中列为待确认。
+未绑定不能证明产品公开，用户称是内部项目时只依据其提供的规则。
+明确标注“通用测试草案，待核实，未入库”。禁止伪造证据或宣称已经执行。
+测试对象缺失、用户明确要求先澄清，或指定的必要资料缺失、不可读、有关键冲突时先追问，
+不要用通用经验填补指定资料里的事实缺口。
+上述规则仅适用于聊天预览，正式候选仍须按证据和集合范围校验。不要把查询、只选已有用例、
+对已有用例的修改、执行或普通问答变成新用例设计。
+"""
+_INSTRUCTIONS = _BASE + _CATALOG + _READ + _EVIDENCE + _COVERAGE + _REVISE + """
 For multi-step requests outline_work once before starting. Only declare public steps,
 never internal reasoning. Use load_workbench_skill for relevant design guidance.
 For Excel examples read_attachment_evidence, then reference=true and put the returned
@@ -139,6 +161,19 @@ def _planning_tools(bridge):
     ]
 
 
+def _allow_chat_preview(bridge, payload, continuation):
+    """An ordinary chat may offer suggestions. Keep explicit asset and Context flows intact."""
+    return (
+        not continuation and not bridge.conversation.collection_id and not bridge.project_name
+        and not bridge.conversation.context.get("context_build_enabled")
+        and not payload.context_build_enabled and payload.context_pack_version is None
+        and payload.generation_strategy in {None, "generate"} and not payload.reuse_destination
+        and payload.target_scope != "selected" and not payload.targets
+        and not payload.target_case_ids and not payload.target_candidate_snapshots
+        and not payload.source_operation_id
+    )
+
+
 def execute_codex_turn(bridge, settings, service, continuation, cancelled, record):
     from casepilot_api.codex_models import selected_settings
 
@@ -168,7 +203,8 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
 
     def review_only(tool):
         def handler(args):
-            if (drafts.result is not None or revisions.pending or bridge.prepared_turn is not None
+            if (bridge.chat_preview is not None or drafts.result is not None
+                    or revisions.pending or bridge.prepared_turn is not None
                     or bridge.collection_proposal is not None or execution.proposal is not None):
                 return {"error_code": "one_review_proposal_per_turn"}
             return tool.handler(args)
@@ -280,26 +316,38 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
                 if not r.get("snapshot_truncated")
             )
 
+    # Saved drafts require an authorized destination and evidence. An unbound chat
+    # can still answer a design request without claiming a persisted case batch.
+    if batch:
+        instructions = BATCH_GUIDE
+    elif action:
+        instructions = _BASE + _SHORTCUTS[action]
+        if action in {"fill_gaps", "reference", "reference_excel", "generate"}:
+            instructions += "\n" + drafts.design_instructions()
+    else:
+        instructions = _INSTRUCTIONS + FORMAL_CASE_GUIDANCE
+        if _allow_chat_preview(bridge, payload, continuation):
+            from casepilot_api.chat_preview import preview_count, preview_tool
+
+            count = preview_count(payload.content, history)
+            tools.append(review_only(preview_tool(bridge, count)))
+            instructions += _CHAT_PREVIEW
+            if count:
+                instructions += f"本批所有平台合计恰好 {count} 条，提交前核对总数。\n"
+        else:
+            instructions += _GENERATE + "\n" + drafts.design_instructions()
+        instructions += bridge.asset_preference
     with bridge.db.begin_nested() as savepoint:
         result = run_codex_workbench(
             command=settings.codex_app_server_command,
             model=settings.codex_app_server_model,
             timeout=settings.codex_app_server_timeout_seconds,
             messages=messages,
-            instructions=BATCH_GUIDE if batch else (
-                (_BASE + _SHORTCUTS[action] if action else _INSTRUCTIONS + FORMAL_CASE_GUIDANCE)
-                + "\n"
-                + (drafts.design_instructions()
-                   if not action or action in {
-                       "fill_gaps", "reference", "reference_excel", "generate",
-                   }
-                   else "")
-                + bridge.asset_preference
-            ),
+            instructions=instructions + internal_project_guidance(bridge.project_name),
             tools=tools,
             tool_limit=settings.workbench_agent_max_tool_calls,
             **({"context_builder": builder} if builder else {}),
-            **({"direct_batch": batch,
+            **({"direct_batch": batch, "batch_project": bridge.project_name,
                 "batch_effort": settings.codex_batch_reasoning_effort} if batch else {}),
             on_event=record,
             on_tool_result=observe_tool,
@@ -325,4 +373,10 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
                         count=len(saved["payload"]["cases"]))
         if report and not saved:
             saved = {"type": "coverage", "status": "completed", "report": report}
+        if (bridge.chat_preview and not saved and result.final
+                and not bridge.conversation.collection_id):
+            result.final = result.final.model_copy(update={
+                "kind": "answer", "effect": "none", "message": bridge.chat_preview.markdown(),
+                "receipt_ids": [],
+            })
         return result, saved

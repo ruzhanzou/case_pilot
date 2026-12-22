@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 import { writeFileSync } from "node:fs";
 import * as XLSX from "xlsx";
 
@@ -126,7 +127,8 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect((await generating).postDataJSON()).toMatchObject({
     workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
   });
-  await expect(page.locator(".draft-choice")).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(2);
   await expect(clearCount).toHaveCount(0);
   await expect(page.locator(".principle-case-area")).toContainText("外置音箱单独回放不触发主题提醒");
   const saved = await state();
@@ -194,6 +196,8 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     await expect(input).toBeDisabled();
     expect(messages).toEqual([]);
   } finally { release(); }
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await openCaseView(page, "list");
   const row = page.locator(".principle-case-row");
   await expect(row).toHaveCount(1);
   await expect(input).toHaveValue("");

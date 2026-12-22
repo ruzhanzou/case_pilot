@@ -116,6 +116,7 @@ test("strategy and knowledge choices are visible without overwriting a typed req
 test("without the agent, workspace search clears a one-time reuse operation", async ({ page }) => {
   await mockWorkspace(page, false);
   await page.goto("/workbench");
+  await expect(page.getByRole("combobox", { name: "内部项目" })).toHaveCount(0);
   const tools = page.getByRole("button", { name: "工具", exact: true });
   await tools.click();
   await expect(page.getByText("当前空间暂未接入工具。")).toBeVisible();
@@ -128,6 +129,80 @@ test("without the agent, workspace search clears a one-time reuse operation", as
   await expect(strategy).toHaveValue("generate");
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("写给 CasePilot")).toHaveValue("查询所有用例资产、用例集、Playlist 和执行任务");
+});
+
+test("internal project preview matches unique directory names and sends only explicit overrides", async ({ page }) => {
+  await mockWorkspace(page, false);
+  await page.route("**/generation-models**", route => route.fulfill({ json: {
+    workbench_agent_enabled: true, default_model_id: "auto",
+    models: [{ id: "auto", label: "Codex", provider: "Codex App Server" }],
+    internal_projects: [
+      { id: "sample", name: "Example App", aliases: ["ExampleApp", "Shared"] },
+      { id: "other", name: "Other App", aliases: ["Shared"] },
+    ],
+  } }));
+  await page.route("**/agent-runs/*/events", route => route.fulfill({ status: 204 }));
+  await page.goto("/workbench");
+  const picker = page.getByRole("combobox", { name: "内部项目" });
+  const composer = page.getByLabel("写给 CasePilot");
+  await expect(picker).toHaveValue("auto");
+  for (const text of ["MyExampleApp", "Example AppPro", "Shared", "Example App 和 Other App"]) {
+    await composer.fill(text);
+    await expect(picker).toHaveValue("auto");
+  }
+  for (const text of ["测试ExampleApp登录", "EXAMPLE   App 的登录功能"]) {
+    await composer.fill(text);
+    await expect(picker).toHaveValue("sample");
+  }
+  const submit = async (id?: string) => {
+    const request = page.waitForRequest("**/conversations/first/messages");
+    await composer.press("Enter");
+    const data = (await request).postDataJSON();
+    expect(data.internal_project_id).toBe(id);
+    expect(data.content).toBe("EXAMPLE   App 的登录功能");
+    await expect(picker).toBeEnabled();
+  };
+  await submit();
+  await picker.selectOption("other");
+  await submit("other");
+  await picker.selectOption("off");
+  await submit("off");
+  await picker.selectOption("auto");
+  await submit("auto");
+});
+
+test("switching project starts a new context instead of generating from the previous project", async ({ page }) => {
+  await mockWorkspace(page, false);
+  const previous = { id: "one", name: "Project One", aliases: [] };
+  const next = { id: "two", name: "Project Two", aliases: [] };
+  await page.route("**/generation-models**", route => route.fulfill({ json: {
+    workbench_agent_enabled: true, default_model_id: "auto", internal_projects: [previous, next],
+    models: [{ id: "auto", label: "Codex", provider: "Codex App Server" }],
+  } }));
+  const chat = {
+    id: "bound", space_id: "space", title: "原项目", collection_id: collection.id, status: "active",
+    messages: [], candidates: [], workflow_runs: [], test_briefs: [], operation_history: [], operation_plan: null,
+    context: { phase: "idle", context_build_enabled: true, internal_project: previous,
+      context_pack: { mode: "requirement", status: "ready", version: 4, goal: "旧需求", rounds: 1,
+        review: { scope: "原项目", facts: [], assumptions: [], question: "" },
+        answers: [], sources: [], pins: [], lookups: [], updated_at: new Date().toISOString() } },
+  };
+  await page.route("**/api/v1/conversations/bound", route => route.fulfill({ json: chat }));
+  await page.route("**/api/v1/workspaces/bound", route => route.fulfill({ json: chat }));
+  await page.route("**/agent-runs/*/events", route => route.fulfill({ status: 204 }));
+  await page.route("**/conversations/bound/messages", route => route.fulfill({ status: 400, json: { detail: "invalid_request" } }));
+  await page.goto("/workbench/conversations/bound");
+  const picker = page.getByRole("combobox", { name: "内部项目" });
+  await expect(picker).toHaveValue("one");
+  await picker.selectOption("two");
+  const composer = page.getByLabel("对话消息");
+  await composer.fill("新项目的需求");
+  const sent = page.waitForRequest("**/conversations/bound/messages");
+  await composer.press("Enter");
+  expect((await sent).postDataJSON()).toMatchObject({
+    content: "新项目的需求", internal_project_id: "two", workbench_action: "build_context",
+    context_pack_version: 4, context_restart: true,
+  });
 });
 
 test("prefer existing stays on across chat turns, reloads and collection workspaces until dismissed", async ({ page }) => {
@@ -300,6 +375,78 @@ test("connected tools are scoped, individually selectable and sent with the mess
   });
 });
 
+for (const existing of [true, false]) {
+  test(`manual workspace entry from ${existing ? "a thread" : "an empty chat"} keeps the draft and does not send a message`, async ({ page }) => {
+    if (!existing) await page.setViewportSize({ width: 390, height: 844 });
+    await mockWorkspace(page, false);
+    const destination = existing ? collection : { ...collection, id: "created", name: "移动端回归", case_count: 0 };
+    const chat = {
+      id: "first", space_id: "space", title: "闲聊", status: "active", candidates: [], operation_plan: null,
+      workflow_runs: [], operation_history: [], test_briefs: [],
+      context: { phase: "idle", pending_attachments: existing
+        ? [{ id: "note", name: "需求.md", size: 45, status: "ready" }] : [] },
+      messages: existing ? [{ id: "hello", role: "assistant", content: "你好", status: "completed",
+        metadata: {}, citations: [], target_case_ids: [] }] : [],
+    };
+    const writes: string[] = [];
+    let bound = false;
+    let created = false;
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.replace("/api/v1", "");
+      if (path === "/workspaces/first" && request.method() === "PATCH") {
+        return route.fulfill({ json: { ...chat, collection_id: destination.id,
+          context: { ...chat.context, ...request.postDataJSON(), draft_revision: 1 } } });
+      }
+      if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+      if (path === "/spaces/space/collections") {
+        if (request.method() === "POST") {
+          expect(request.postDataJSON().name).toBe(destination.name);
+          created = true;
+          return route.fulfill({ json: destination });
+        }
+        return route.fulfill({ json: created ? [collection, destination] : [collection] });
+      }
+      if (path === "/conversations/first/collection" || path === "/conversations") {
+        expect(request.postDataJSON().collection_id).toBe(destination.id);
+        bound = true;
+      } else if (path !== "/conversations/first" && path !== "/workspaces/first") {
+        return route.fallback();
+      }
+      return route.fulfill({ json: { ...chat, collection_id: bound ? destination.id : null } });
+    });
+    await page.goto(existing ? "/workbench/conversations/first" : "/workbench");
+    const draft = "暂不发送的草稿";
+    const composer = page.locator(".new-conversation__composer textarea");
+    await composer.fill(draft);
+    const enter = page.getByRole("button", { name: "进入工作区", exact: true });
+    const dialog = page.getByRole("dialog", { name: "选择用例集合" });
+    await enter.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(composer).toHaveValue(draft);
+    await enter.click();
+    const submit = dialog.getByRole("button", { name: "确认并进入工作区" });
+    await expect(submit).toBeDisabled();
+    if (existing) await dialog.getByLabel("选择已有集合").selectOption(collection.id);
+    else await dialog.getByLabel("新集合名称").fill(` ${destination.name} `);
+    expect(writes).toEqual([]);
+    await submit.click();
+    await expect(page.getByRole("button", { name: "关闭工作区", exact: true })).toBeInViewport();
+    if (!existing) await page.getByRole("button", { name: "关闭工作区", exact: true }).click();
+    await expect(page.locator(".principle-composer textarea")).toHaveValue(draft);
+    await expect(page).toHaveURL(/\/workbench\/conversations\/first$/);
+    if (existing) {
+      await expect(page.locator(".principle-messages")).toContainText("你好");
+      await expect(page.locator(".principle-composer")).toContainText("需求.md");
+    }
+    expect(writes).toEqual(existing
+      ? ["PATCH /conversations/first/collection"]
+      : ["POST /spaces/space/collections", "POST /conversations"]);
+  });
+}
+
 for (const suggested of [true, false]) {
   test(`collection recommendation respects the existing destination (${suggested})`, async ({ page }) => {
     await mockWorkspace(page, true, suggested ? "existing" : undefined);
@@ -308,6 +455,9 @@ for (const suggested of [true, false]) {
     const name = picker.getByLabel("新集合名称");
     const target = picker.getByLabel("选择已有集合");
     const button = picker.getByRole("button", { name: "确认并进入工作台" });
+    await page.getByRole("button", { name: "进入工作区", exact: true }).click();
+    await expect(target).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(target).toHaveValue(suggested ? "existing" : "");
     await expect(name).toHaveValue(suggested ? "" : "登录用例集 (2)");
     if (!suggested) {
@@ -320,5 +470,77 @@ for (const suggested of [true, false]) {
     const body = (await submitted).postDataJSON();
     expect(body.collection_id).toBe(suggested ? "existing" : undefined);
     expect(body.create_collection_name).toBe(suggested ? undefined : "自定义新集合");
+  });
+}
+
+for (const existing of [true, false]) {
+  test(`chat preview opens case review in the same conversation (${existing ? "existing" : "new"} collection)`, async ({ page }) => {
+    await mockWorkspace(page, false);
+    const destination = existing ? collection : { ...collection, id: "new", name: "手机登录", case_count: 0 };
+    const assistant = { role: "assistant", intent: "KNOWLEDGE_QA", status: "completed", citations: [], target_case_ids: [] };
+    const messages = [
+      { ...assistant, id: "used", content: "旧草案", metadata: { chat_preview: { case_count: 3, consumed_at: "done" } } },
+      { ...assistant, id: "bound", content: "已转入", metadata: { chat_preview: { case_count: 1, collection_id: "old" } } },
+      { ...assistant, id: "text", content: "1. 普通消息", metadata: {} },
+      { ...assistant, id: "user", role: "user", content: "继续", metadata: {} },
+      { ...assistant, id: "preview", content: "登录测试草案", metadata: { chat_preview: { case_count: 2, topic: "登录测试" } } },
+    ];
+    const chat = { id: "first", space_id: "space", title: "手机应用", collection_id: null, status: "active",
+      context: { phase: "idle" }, messages, candidates: [], workflow_runs: [], test_briefs: [], operation_plan: null };
+    const candidates = ["正确密码", "空密码"].map((title, position) => ({
+      id: "draft-" + position, ref: "preview-" + position, generation_job_id: "batch", position, version: 1,
+      status: "candidate", included: true,
+      snapshot: { title, module: "登录测试", priority: "P1", case_type: "功能", preconditions: ["打开登录页"],
+        steps: [{ action: "输入密码", expected: "显示登录结果" }], tags: ["待核实"], source_refs: [] },
+    }));
+    const workspace = { ...chat, collection_id: destination.id, context: { phase: "candidate_review", active_view: "plan" },
+      candidates, candidate_history: candidates, messages: [...messages, {
+        ...assistant, id: "receipt", content: "2 条候选待审阅",
+        metadata: { codex_work: { type: "generation", mode: "generate", batch_id: "batch" } },
+      }] };
+    const submissions: unknown[] = [];
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith("/conversations/first/chat-preview/preview/prepare") && request.method() === "POST") {
+        submissions.push(request.postDataJSON());
+        return route.fulfill({ json: workspace });
+      }
+      if (path.endsWith("/spaces/space/collections") && submissions.length && !existing) {
+        return route.fulfill({ json: [collection, destination] });
+      }
+      if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) {
+        return route.fulfill({ json: submissions.length ? workspace : chat });
+      }
+      if (path.endsWith("/generation-models")) return route.fulfill({ json: {
+        default_model_id: "auto", models: [{ id: "auto", provider: "Codex App Server", label: "Auto" }],
+      } });
+      return route.fallback();
+    });
+
+    await page.goto("/workbench/conversations/first");
+    const picker = page.locator(".new-conversation__message--assistant .conversation-collection-picker");
+    await expect(picker).toHaveCount(1);
+    const submit = picker.getByRole("button", { name: "进入工作区审阅（2 条）" });
+    const name = picker.getByLabel("新集合名称");
+    await expect(name).toHaveValue("登录测试");
+    await name.clear();
+    await expect(submit).toBeDisabled();
+    await name.fill(" 手机登录 ");
+    await page.getByRole("button", { name: "进入工作区", exact: true }).click();
+    await expect(picker.getByLabel("选择已有集合")).toBeFocused();
+    await expect(name).toHaveValue(" 手机登录 ");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    if (existing) await picker.getByLabel("选择已有集合").selectOption(collection.id);
+    expect(submissions).toHaveLength(0);
+    await submit.click();
+    const review = page.getByRole("tab", { name: "用例审阅" });
+    await expect(review).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("正确密码");
+    await expect(page).toHaveURL(/\/workbench\/conversations\/first$/);
+    await page.reload();
+    await expect(review).toHaveAttribute("aria-selected", "true");
+    await expect(picker).toHaveCount(0);
+    expect(submissions).toEqual([existing ? { collection_id: "existing" } : { new_collection_name: "手机登录" }]);
   });
 }

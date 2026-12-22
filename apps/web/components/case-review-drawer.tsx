@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 import { CaseAutomationDetails, CaseAutomationIcon } from "@/components/case-automation";
 import { caseAutomationStatus } from "@/lib/case-automation";
@@ -11,6 +11,66 @@ import { caseArrowDirection, type useTaskCaseNavigation } from "@/lib/use-case-n
 
 type Review = ReturnType<typeof useTaskCaseNavigation>;
 type Controls = Pick<Review, "index" | "count" | "move" | "close">;
+type ReviewSplit = { area: HTMLElement; available: number };
+const reviewWidthKey = "casepilot.review-width.v1";
+const minDetailWidth = 360;
+const minListWidth = 350;
+
+function ReviewDivider({ area, available }: ReviewSplit) {
+  const { pick } = useI18n();
+  const drag = useRef<{ x: number; width: number; latest: number } | null>(null);
+  const [preferred, setPreferred] = useState(() => {
+    try {
+      const value = Number(localStorage.getItem(reviewWidthKey));
+      return Number.isFinite(value) && value >= minDetailWidth ? value : null;
+    } catch { return null; }
+  });
+  const max = Math.min(720, available - minListWidth);
+  const clamp = (width: number) => Math.max(minDetailWidth, Math.min(max, Math.round(width)));
+  const width = clamp(preferred ?? Math.min(480, available * 0.42));
+  const save = (value: number | null) => {
+    setPreferred(value);
+    try {
+      if (value === null) localStorage.removeItem(reviewWidthKey);
+      else localStorage.setItem(reviewWidthKey, String(value));
+    } catch { /* The divider still works when browser storage is unavailable. */ }
+  };
+  useLayoutEffect(() => {
+    area.style.setProperty("--review-width", `${width}px`);
+    return () => { area.style.removeProperty("--review-width"); };
+  }, [area, width]);
+
+  return <div className="case-review-divider" role="separator" tabIndex={0}
+    aria-label={pick("Resize case details", "调整用例详情宽度")} aria-orientation="vertical"
+    aria-valuemin={minDetailWidth} aria-valuemax={max} aria-valuenow={width}
+    title={pick("Drag to resize, double-click to reset", "拖动调整宽度，双击恢复默认")}
+    onPointerDown={event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag.current = { x: event.clientX, width, latest: width };
+    }}
+    onPointerMove={event => {
+      const start = drag.current;
+      if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
+        start.latest = clamp(start.width + start.x - event.clientX);
+        setPreferred(start.latest);
+      }
+    }}
+    onLostPointerCapture={() => {
+      if (drag.current && drag.current.width !== drag.current.latest) save(drag.current.latest);
+      drag.current = null;
+    }}
+    onDoubleClick={() => save(null)}
+    onKeyDown={event => {
+      const sizes: Record<string, number | null> = {
+        ArrowLeft: clamp(width + 16), ArrowRight: clamp(width - 16), Home: minDetailWidth, End: max, Enter: null,
+      };
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      save(sizes[event.key]);
+    }} />;
+}
 
 export function CaseDrawerControls({ index, count, move, close }: Controls) {
   const { pick } = useI18n();
@@ -39,28 +99,40 @@ export function CaseReviewDrawer({ navigation, label, title, children, actions, 
   const { pick } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const [split, setSplit] = useState<ReviewSplit | null>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     const task = dockOnWideScreen && dialog.closest(".case-task-workspace");
-    const canvas = task && task.closest<HTMLElement>(".principle-canvas");
-    if (!task || !canvas) {
+    const area = task && task.closest<HTMLElement>(".principle-case-area");
+    const canvas = area && area.closest<HTMLElement>(".principle-canvas");
+    if (!task || !area || !canvas) {
       dialog.showModal();
       return () => dialog.close();
     }
-    // The user can resize the conversation independently of the viewport.
+    // Use the unsplit width. Measuring the narrowed list would keep toggling modes.
     const sync = () => {
       if (!task.getClientRects().length) {
         dialog.close();
         return;
       }
-      const modal = canvas.clientWidth < 1000;
-      if (modal) dialog.style.removeProperty("top");
-      else dialog.style.top = `${canvas.getBoundingClientRect().top + 10}px`;
-      if (dialog.open && dialog.matches(":modal") === modal) return;
-      dialog.close();
-      if (modal) dialog.showModal();
-      else dialog.show();
-      content.current?.focus({ preventScroll: true });
+      const modal = canvas.clientWidth < 740;
+      const opening = !dialog.open || dialog.matches(":modal") !== modal;
+      if (opening) {
+        dialog.close();
+        if (modal) dialog.showModal();
+        else dialog.show();
+      }
+      if (modal) setSplit(null);
+      else {
+        const available = canvas.clientWidth;
+        setSplit(current => current?.available === available ? current : { area, available });
+        // Both panes share one width. The toolbar determines their vertical bounds.
+        const bounds = area.getBoundingClientRect();
+        dialog.style.setProperty("--review-top", `${bounds.top}px`);
+        dialog.style.setProperty("--review-height", `${bounds.height}px`);
+        if (opening) dialog.closest("details")?.querySelector("summary")?.scrollIntoView({ block: "nearest" });
+      }
+      if (opening) content.current?.focus({ preventScroll: true });
     };
     sync();
     // Docking changes the observed task width. Update after resize delivery.
@@ -70,6 +142,7 @@ export function CaseReviewDrawer({ navigation, label, title, children, actions, 
       frame = requestAnimationFrame(sync);
     });
     observer.observe(canvas);
+    observer.observe(area);
     observer.observe(task);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); dialog.close(); };
   }, [dockOnWideScreen]);
@@ -92,6 +165,7 @@ export function CaseReviewDrawer({ navigation, label, title, children, actions, 
       event.preventDefault();
       navigation.move(direction);
     }}>
+    {split && <ReviewDivider {...split} />}
     <div className="case-drawer-panel">
       <header className="case-drawer-bar">
         <strong title={label}>{label}</strong>
@@ -122,13 +196,14 @@ export function ReviewDisclosure({ review, id, summary, children }: {
   </details>;
 }
 
-export function ReviewCaseContent({ item }: { item: TestCaseDto | AgentTestCaseDraft }) {
+export function ReviewCaseContent({ item, badge }: { item: TestCaseDto | AgentTestCaseDraft; badge?: ReactNode }) {
   const { pick } = useI18n();
   const savedCase = "case_key" in item ? item : null;
   const bindingCount = savedCase?.automation_cases?.length ?? 0;
   return <div className="case-drawer-readout">
     <div className="case-drawer-meta">
       {item.priority && <span className={`priority-badge priority-badge--${item.priority.toLowerCase()}`}>{item.priority}</span>}
+      {badge}
       {savedCase && caseAutomationStatus(savedCase) && <span className="automation-badge">
         <CaseAutomationIcon />
         {bindingCount

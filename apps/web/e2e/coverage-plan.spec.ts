@@ -9,7 +9,7 @@ const points = [
   { id: "p4", point: "预约自动过期", status: "unknown", reason: "过期时长尚未确定", refs: [] },
 ];
 
-async function openConversation(page: Page, scenario: "current" | "superseded" | "other-collection") {
+async function openConversation(page: Page, scenario: "current" | "with-history" | "superseded" | "other-collection") {
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   const collection = { id: "books", space_id: "space", name: "图书预约", lifecycle_status: "maintenance",
     case_count: 1, mind_map_notes: [] };
@@ -23,11 +23,19 @@ async function openConversation(page: Page, scenario: "current" | "superseded" |
   const coverage = { id: "report", selection_version: selection.version, points, observed_count: 1,
     partial_search: false, sources: [{ ref: "asset:book", version: "r1", title: source.title }] };
   const flowId = scenario === "other-collection" ? "other" : collection.id;
+  // Keep another task more recent than the query so switching to Query actually changes the focused task.
+  const history = [
+    { id: "query", role: "assistant", intent: "CASE_QUERY", status: "completed", created_at: "2026-01-01T11:50:00Z",
+      content: "找到一条预约用例。", citations: [], target_case_ids: [],
+      metadata: { case_query: { collection_id: collection.id, matches: coverage.sources } } },
+    { id: "review", role: "assistant", intent: "CASE_REVIEW", status: "completed", created_at: "2026-01-01T11:55:00Z",
+      content: "审阅完成。", citations: [], target_case_ids: [], metadata: {} },
+  ];
   const workspace = {
     id: "conversation", space_id: collection.space_id, collection_id: collection.id, status: "active",
     context: { active_view: "plan", phase: "maintenance", workbench_selection: selection,
       codex_flows: { [flowId]: { events, coverage } } },
-    messages: [], candidates: [], workflow_runs: [], test_briefs: [], operation_history: [],
+    messages: scenario === "with-history" ? history : [], candidates: [], workflow_runs: [], test_briefs: [], operation_history: [],
   };
   const submissions: unknown[] = [];
   await page.route("**/api/v1/**", async route => {
@@ -85,6 +93,21 @@ test("a changed selection keeps the report readable but blocks draft generation"
   await expect(report.getByRole("status")).toContainText("选择范围已变化");
   await expect(report.getByRole("listitem")).toHaveCount(points.length);
   await expect(confirm).toBeDisabled();
+  expect(submissions).toEqual([]);
+});
+
+test("returning from a historical query restores the current coverage plan", async ({ page }) => {
+  const { submissions } = await openConversation(page, "with-history");
+  const plan = page.getByRole("tab", { name: "测试计划" });
+  const report = page.getByRole("region", { name: "测试点", exact: true });
+  await expect(plan).toHaveAttribute("aria-selected", "true");
+  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await page.getByRole("tab", { name: "查询用例" }).click();
+  await expect(page.getByRole("region", { name: "查询结果" })).toContainText("预约成功后取消");
+  await expect(report).toBeHidden();
+  await plan.click();
+  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(report.getByRole("button", { name: "确认并生成草稿 · 2" })).toBeEnabled();
   expect(submissions).toEqual([]);
 });
 

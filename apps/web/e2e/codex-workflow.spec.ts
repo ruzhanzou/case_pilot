@@ -94,7 +94,8 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   await click(/找用例/);
   await prompt.fill("参考所选用例，生成播放背景音乐不提醒的候选");
   await click(/^参考生成/);
-  await expect(choice).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(1);
 });
 
 test("Playlist manager saves ordered membership and supports rename and removal", async ({ page }) => {

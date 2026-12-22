@@ -1,4 +1,32 @@
-.controls { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 5px; }
+.controls { display: inline-flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 5px; }
+.project {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  max-width: 150px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 9px;
+  color: #526177;
+  cursor: pointer;
+}
+.project svg { flex: none; }
+.project span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project:hover { background: #f1f5f9; }
+.project[data-active="true"] { color: #166452; background: #ecf8f3; }
+.project:focus-within { outline: 2px solid #2563eb; outline-offset: 1px; }
+.controls .project select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  height: 100%;
+  width: 100%;
+  cursor: pointer;
+}
+.project:has(select:disabled) { opacity: .65; }
 button.trigger, button.context, .controls button.preference {
   display: inline-flex;
   align-items: center;

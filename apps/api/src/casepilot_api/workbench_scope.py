@@ -14,6 +14,23 @@ from casepilot_api.schemas import ConversationMessageCreate, ConversationTargetS
 from casepilot_api.workbench_selection import selection_state
 
 
+def project_binding(conversation) -> dict[str, str]:
+    """Read only the server-resolved identity. A name is data, never an instruction."""
+    project = (conversation.context or {}).get("internal_project")
+    if project is None:
+        return {}
+    if not isinstance(project, dict) or not all(
+        isinstance(project.get(key), str) and project[key].strip() for key in ("id", "name")
+    ):
+        raise HTTPException(409, "workbench_run_binding_changed")
+    return {"id": project["id"], "name": project["name"]}
+
+
+def assert_project_scope(run, conversation):
+    if run.checkpoint.get("authorized_project_id") != project_binding(conversation).get("id"):
+        raise HTTPException(409, "workbench_run_binding_changed")
+
+
 def capture_authorized_scope(run, conversation, payload):
     """payload must already have passed resolve_selection_payload, not model input."""
     canonical = selection_state(conversation)
@@ -25,11 +42,13 @@ def capture_authorized_scope(run, conversation, payload):
     if canonical:
         request["selection_version"] = canonical["version"]
     run.checkpoint = {**run.checkpoint, "authorized_scope_request": request,
+                      "authorized_project_id": project_binding(conversation).get("id"),
                       "authorized_sources": sources,
                       "authorized_scope_canonical": canonical is not None}
 
 
 def restore_authorized_scope(run, conversation):
+    assert_project_scope(run, conversation)
     request = deepcopy(run.checkpoint.get("authorized_scope_request")
                        or run.checkpoint["original_request"])
     if run.checkpoint.get("authorized_scope_canonical"):

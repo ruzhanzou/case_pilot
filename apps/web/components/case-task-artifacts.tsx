@@ -2,7 +2,7 @@
 
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { CandidateEditorFields, canSaveCandidate } from "@/components/candidate-editor-fields";
-import { ChevronRight, MessageSquare, Pencil, Square, SquareCheck } from "lucide-react";
+import { ChevronRight, MessageSquare, Pencil, Sparkles, SquareCheck } from "lucide-react";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
 import { candidateStage, filterCaseTags, type CaseTagFilter, type workspaceAdoptions } from "@/lib/workspace-case-tags";
 import { draftNumberInQuery } from "@/lib/workbench-case-list";
@@ -98,6 +98,7 @@ export function CaseTaskArtifacts({
   const [savingRow, setSavingRow] = useState<WorkspaceCandidateDto | null>(null);
   const [saveError, setSaveError] = useState("");
   const editor = useRef<HTMLFieldSetElement>(null);
+  const drawerInclude = useRef<HTMLInputElement>(null);
   const candidates = candidatesForTask(task, conversation);
   const adoptedCase = (candidate: WorkspaceCandidateDto) => {
     const receipt = adoptions.get(candidate.id);
@@ -118,7 +119,11 @@ export function CaseTaskArtifacts({
       : !query || [key, item.ref, snapshot.title, snapshot.module].join(" ").toLocaleLowerCase().includes(query);
     return matches && matchesCaseFilters({ ...snapshot, case_key: key }, filters);
   });
-  const { matches: visibleCandidates, counts } = filterCaseTags(searched, tag, item => candidateStage(item, conversation));
+  const stages = new Map(candidates.map(item => [item.id, candidateStage(item, conversation)]));
+  const { matches: visibleCandidates, counts } = filterCaseTags(searched, tag, item => stages.get(item.id));
+  // Use the whole batch so the row layout stays stable while filtering.
+  const showModule = candidates.some(item => item.snapshot.module !== candidates[0].snapshot.module);
+  const showStage = candidates.some(item => stages.get(item.id) !== "generate");
   const review = useTaskCaseNavigation(visibleCandidates.map(item => item.id));
   if (editingId && review.active !== editingId) setEditingId("");
   // Only a new reply can move an open drawer. Loading history or browsing
@@ -227,6 +232,20 @@ export function CaseTaskArtifacts({
       <small>{pick("Completed cases appear below after basic checks. Review them before accepting; unresolved items will be listed.", "通过基础校验的用例会展示在下方；生成结束后请人工审核再采纳，未完成项会单独列出。")}</small>
     </section>}
     {candidates.length > 0 && <section id={review.listId} className="task-result-cases" data-testid="workspace-case-sources" aria-label={pick("Candidate results", "候选结果")}
+      onKeyDown={event => {
+        if (event.key !== "Enter" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+            event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        const target = event.target as HTMLElement;
+        const dialog = target.closest("dialog");
+        const rowCheckbox = target instanceof HTMLInputElement && target.matches('.task-row-actions input[type="checkbox"]');
+        const checkbox = rowCheckbox ? target : drawerInclude.current;
+        if (!checkbox || (target !== checkbox && target !== dialog && !target.matches(".case-drawer-body"))) return;
+        event.preventDefault();
+        if (event.repeat || checkbox.disabled) return;
+        // Saving temporarily disables the checkbox. Keep keyboard navigation in the drawer.
+        if (dialog && target === checkbox) dialog.querySelector<HTMLElement>(".case-drawer-body")?.focus({ preventScroll: true });
+        checkbox.click();
+      }}
       onKeyDownCapture={event => {
         if (!editing || !(event.target as HTMLElement).closest("dialog")) return;
         const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
@@ -288,21 +307,24 @@ export function CaseTaskArtifacts({
         const editable = canEdit && draftIds.has(candidate.id);
         const formal = adoptedCase(candidate);
         const isSelected = selectedIds.has(targetId(candidate));
-        const stage = candidateStage(candidate, conversation);
+        const stage = stages.get(candidate.id);
         const codex = candidate.ref.startsWith("codex-");
         const identifier = displayId(candidate);
+        const rowId = codex && !formal ? null : identifier;
+        const rowModule = showModule ? candidate.snapshot.module : null;
+        const rowStage = showStage ? stage : undefined;
         const pointCount = candidate.snapshot.test_point_ids?.length ?? 0;
         const priority = candidate.snapshot.priority;
         const status = statusLabels[candidate.status];
         return <ReviewDisclosure key={candidate.id} review={review} id={candidate.id} summary={<>
-          <span className="task-candidate-summary">
-            <span className="task-row-info">
-              <span className="case-row-meta">
-                <span title={candidate.ref}>{identifier}</span>
-                <span title={candidate.snapshot.module}>{candidate.snapshot.module}</span>
-              </span>
-              <CaseTags stage={stage} />
-            </span>
+          <span className="task-candidate-summary" data-compact={!!rowId && !showModule && !showStage}>
+            {(rowId || rowModule || rowStage) && <span className="task-row-info">
+              {(rowId || rowModule) && <span className="case-row-meta">
+                {rowId && <span title={candidate.ref}>{rowId}</span>}
+                {rowModule && <span title={rowModule}>{rowModule}</span>}
+              </span>}
+              <CaseTags stage={rowStage} />
+            </span>}
             <strong className="task-candidate-title" title={candidate.snapshot.title}>{candidate.snapshot.title}</strong>
             <span className="task-candidate-context">
               {status && <span className="task-candidate-state">{status}</span>}
@@ -313,20 +335,20 @@ export function CaseTaskArtifacts({
           {priority && <span className={`priority-badge priority-badge--${priority.toLowerCase()}`}>{priority}</span>}
           {interactive && (editable || formal) && <span className="task-row-actions">
             <button type="button" aria-pressed={isSelected} disabled={busy}
-              title={formal ? pick(`Select case ${formal.case_key}`, `选择正式用例 ${formal.case_key}`) : pick("Select for revision or reference", "选中用于改写或参考")}
+              title={formal ? pick(`Select case ${formal.case_key}`, `选择正式用例 ${formal.case_key}`) : pick("Select for AI edits or reference", "选中用于 AI 改写或参考")}
               aria-label={pick(`Select ${candidate.ref} for AI edits or reference`, `选择 ${candidate.ref} 用于 AI 改写或参考`)}
               onClick={() => formal ? onSelectTarget({ kind: "case", case_ids: [formal.id] }, formal.title)
                 : onSelectTarget({ kind: "case", candidate_refs: [candidate.ref] }, candidate.snapshot.title)}>
-              {isSelected ? <SquareCheck size={14} /> : <Square size={14} />}{pick("AI edit or reuse", "AI 改写或参考")}
+              {isSelected ? <SquareCheck size={16} /> : <Sparkles size={16} />}
             </button>
             {editable && <>
               <button type="button" disabled={busy} aria-label={pick(`Edit ${identifier}`, `编辑 ${identifier}`)} title={pick("Edit", "编辑")}
-                onClick={() => edit(candidate)}><Pencil size={13} /><span>{pick("Edit", "编辑")}</span></button>
+                onClick={() => edit(candidate)}><Pencil size={16} /></button>
               <button type="button" disabled={busy} aria-label={pick(`Edit in chat ${candidate.ref}`, `对话修改 ${candidate.ref}`)}
-                title={pick("Edit in chat", "对话修改")} onClick={() => onModify(candidate)}><MessageSquare size={13} /><span>{pick("Edit in chat", "对话修改")}</span></button>
-              <label><input type="checkbox" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
+                title={pick("Edit in chat", "对话修改")} onClick={() => onModify(candidate)}><MessageSquare size={16} /></button>
+              <label title={pick("Include this case", "纳入此用例")}><input type="checkbox" aria-keyshortcuts="Enter" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
                 checked={candidate.included} disabled={busy}
-                onChange={() => onToggleCandidate(candidate)} />{pick("Include", "纳入集合")}</label>
+                onChange={() => onToggleCandidate(candidate)} /><span>{pick("Include", "纳入集合")}</span></label>
             </>}
           </span>}
           <ChevronRight size={15} aria-hidden="true" />
@@ -345,7 +367,8 @@ export function CaseTaskArtifacts({
                 finishEditing();
               }}>{pick("Cancel", "取消编辑")}</button>
             </> : editable && <>
-              <label><input type="checkbox" checked={candidate.included} disabled={busy}
+              <label title={pick("Press Enter to toggle inclusion", "按 Enter 切换是否纳入")}>
+                <input ref={drawerInclude} type="checkbox" aria-keyshortcuts="Enter" checked={candidate.included} disabled={busy}
                 onChange={() => onToggleCandidate(candidate)} />{pick("Include this case", "纳入此用例")}</label>
               <button type="button" disabled={busy} onClick={() => edit(candidate)}>{pick("Edit", "编辑")}</button>
               <button type="button" disabled={busy} onClick={event => {
@@ -358,9 +381,8 @@ export function CaseTaskArtifacts({
             {editing ? <fieldset className="principle-candidate-editor" disabled={busy} ref={editor}>
               <CandidateEditorFields focusTitle candidate={editing} onChange={draft => { setSaveError(""); onDraftChange(draft); }} />
             </fieldset> : <>
-              <CaseTags stage={stage} />
               {codex && <DraftPoint candidate={candidate} point={codexTestPoints(conversation.messages, candidate)} />}
-              <ReviewCaseContent item={candidate.snapshot} />
+              <ReviewCaseContent item={candidate.snapshot} badge={<CaseTags stage={stage} />} />
             </>}
             {!!(candidate.snapshot.source_refs?.length || candidate.snapshot.reference_cases?.length) &&
               <CaseSource draft={candidate.snapshot} item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} />}

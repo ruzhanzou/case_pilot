@@ -1,4 +1,4 @@
-import type { ConversationDto, ConversationMessageDto, ConversationOperationDto, ConversationWorkflowRunDto, TestCaseDto, WorkspaceCandidateDto } from "./casepilot-api";
+import type { ConversationDto, ConversationMessageDto, ConversationOperationDto, ConversationTurnDto, ConversationWorkflowRunDto, TestCaseDto, WorkspaceCandidateDto } from "./casepilot-api";
 
 export type WorkspaceTask = {
   id: string;
@@ -13,6 +13,52 @@ export type WorkspaceTask = {
   waitingOn?: string;
   versions?: WorkspaceTask[];
 };
+
+const analysisIntents = ["CASE_REVIEW", "CASE_DEDUP", "COVERAGE_ANALYZE"];
+
+// A task can start as a brief and later contain generated cases or a change set.
+export function resultTab(task?: WorkspaceTask) {
+  const message = task?.message;
+  if (message?.metadata.change_set_id) return "review";
+  if (message?.intent === "CASE_QUERY") return "query";
+  if (message?.metadata.analysis_report || analysisIntents.includes(message?.intent ?? "")) return "quality";
+  const candidateIds = task?.operation?.result.candidate_ids;
+  if (message?.intent === "CASE_GENERATE" && task?.workflow?.operation !== "generate" &&
+      message.metadata.brief_operation !== "confirm" && !(Array.isArray(candidateIds) && candidateIds.length) &&
+      (task?.workflow?.operation === "draft_brief" || message.metadata.artifact_type === "test_brief" ||
+        ["draft", "update"].includes(String(message.metadata.brief_operation)))) return "plan";
+  return "review";
+}
+
+// Route only the result of this turn. An operation plan can also describe earlier
+// work, and a search used as background for a chat answer has no query result.
+export function workspaceDestination(turn: Pick<ConversationTurnDto,
+  "action" | "assistant_message" | "intent" | "operation_plan" | "requires_intent_confirmation">) {
+  const { action, assistant_message: reply, intent, operation_plan: plan } = turn;
+  if (turn.requires_intent_confirmation || action.type === "clarification" ||
+      [action.status, reply?.status].some(status => status === "failed" || status === "cancelled")) return;
+  if (action.type === "module_created") return { view: "map" } as const;
+  if (action.type === "context_pack") return { view: "context" } as const;
+  // Coverage belongs to the collection, not to a previous task.
+  if (action.type === "coverage") return { view: "plan", id: "" } as const;
+  const work = reply?.metadata.codex_work as { type?: string; batch_id?: string } | undefined;
+  const batch = work?.type === "generation" && work.batch_id;
+  if (batch || action.type === "generation" || action.type === "test_brief" || action.type === "case_query" ||
+      action.type === "change_set" || action.change_set_id || reply?.metadata.analysis_report || analysisIntents.includes(intent)) {
+    return { view: "plan", id: reply?.id ?? plan?.current_operation_id ?? plan?.operations[0]?.id ?? "" } as const;
+  }
+}
+
+export type WorkspaceEntry = NonNullable<ReturnType<typeof workspaceDestination>> | { view: "restore" };
+
+export function landingWorkspaceEntry(conversation: ConversationDto, turn: ConversationTurnDto): WorkspaceEntry | undefined {
+  if (!conversation.collection_id || turn.requires_intent_confirmation) return;
+  const destination = workspaceDestination(turn);
+  if (destination) return destination;
+  const agent = turn.assistant_message?.metadata.workbench_agent as { receipts?: { tool?: string }[] } | undefined;
+  if (turn.action.type === "execution_proposal" || agent?.receipts?.some(receipt =>
+    receipt.tool === "select_collection" || receipt.tool === "select_assets")) return { view: "restore" };
+}
 
 /** Resolve display-only IDs from this operation's own confirmation snapshot. */
 export function workspaceScopeLabel(payload?: Record<string, unknown>): string {

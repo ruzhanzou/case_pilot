@@ -17,13 +17,6 @@ const tabs = {
 export type WorkspaceTab = keyof typeof tabs;
 const tabOrder = Object.keys(tabs) as WorkspaceTab[];
 
-export function resultTab(task?: Task): WorkspaceTab {
-  if (task?.message.intent === "CASE_QUERY") return "query";
-  if (task && !task.message.metadata.change_set_id && (task.message.metadata.analysis_report ||
-      ["CASE_REVIEW", "CASE_DEDUP", "COVERAGE_ANALYZE"].includes(task.message.intent ?? ""))) return "quality";
-  return "review";
-}
-
 type Props = {
   tab: WorkspaceTab;
   onTab: (tab: WorkspaceTab) => void;

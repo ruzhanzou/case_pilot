@@ -95,6 +95,14 @@ const tasks = await extensionRequest<Task[]>(spaceId, ["execution-tasks"], {
 传入未编码的路径段数组。适配器会编码路径、附加查询参数，并复用现有 API 地址、会话 Cookie、
 错误处理和取消信号。对第三方系统的调用由内部 API 完成。
 
+## 提供内部项目目录
+
+可在 API 注册文件导出同步函数 `internal_projects(db, account_id, space_id)`，返回当前账号在该空间可见的项目列表。每项包含空间内唯一的 `id`（1 至 80 个英文字母、数字、下划线或短横线）、`name` 及可选的 `aliases` 字符串数组，名称与别名各最长 120 字符。`auto` 和 `off` 是保留标识。函数应只读，并再次检查成员权限。
+
+启用工作台 Agent 后，`GET /api/v1/generation-models?space_id=…` 返回 `internal_projects`。目录为空时，新对话不显示项目选择器。前端按名称和别名预选，发送时服务端重新匹配并验证。已绑定项目沿用到后续消息。未绑定时先匹配用户消息，没有命中再匹配当前用例集名称。只在唯一命中时自动绑定，忽略大小写和连续空白。
+
+发送消息时可用 `internal_project_id` 手动指定项目，传 `off` 取消并停用自动绑定，传 `auto` 恢复识别。省略则沿用对话设置。服务端独立保存项目身份，项目名称仅作为模型输入数据，不授予工具权限，也不能作为产品行为的证据。切换项目后需重新准备已失效的上下文。
+
 ## 注册 Agent 只读工具
 
 `enterprise/api/register.py` 可单独导出 `router` 或 `agent_tools`，也可同时导出。后者是由 [EnterpriseReadTool](../apps/api/src/casepilot_api/extension_tools.py) 组成的列表或元组。入口按进程加载并缓存，变更后重新构建并重启 API 和工作台 worker。无入口时主线不增加工具。重名、类型错误和不合法的参数声明在加载时失败。

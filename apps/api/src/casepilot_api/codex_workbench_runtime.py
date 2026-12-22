@@ -78,6 +78,7 @@ def run_codex_workbench(
     make_server=CodexAppServer,
     context_builder=None,
     direct_batch=None,
+    batch_project=None,
     batch_effort="",
 ) -> AgentResult:
     namespace = uuid4().hex
@@ -242,6 +243,7 @@ def run_codex_workbench(
             if direct_batch:
                 final = generate_batch(
                     parts=direct_batch, text=messages[-1]["content"],
+                    internal_project=batch_project,
                     schema=registry["stage_case_drafts"].input_schema,
                     instructions=instructions, make_server=make_server,
                     command=(command, *_SERVER_ARGS), model=model,

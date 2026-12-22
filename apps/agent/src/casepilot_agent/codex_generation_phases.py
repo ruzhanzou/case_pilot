@@ -18,7 +18,7 @@ from casepilot_agent.codex_voice_generation import (
     _Server,
     validate_generation_output,
 )
-from casepilot_agent.skills import voice_design_guidance
+from casepilot_agent.skills import internal_project_guidance, voice_design_guidance
 
 
 class _Strict(BaseModel):
@@ -95,6 +95,7 @@ def generate_with_phases(
     knowledge_hints: Sequence[dict[str, str]] = (),
     existing_coverage: Sequence[dict[str, str]] = (),
     workbench_context: dict | None = None,
+    internal_project: str | None = None,
     allow_rework: bool = False,
     cancelled: Callable[[], bool] | None = None,
     refresh_evidence: Callable[[str], GenerationRequest] | None = None,
@@ -143,6 +144,7 @@ def generate_with_phases(
             "File reads, script validation, and extra MCP calls are unavailable here. "
             "Follow the explicit task scope; general domain suggestions are not mandatory.\n"
             + docs[skill]
+            + internal_project_guidance(internal_project)
         )
         if skill != "context-builder":
             instruction += voice
@@ -164,6 +166,8 @@ def generate_with_phases(
 
     def turn(phase: str, thread: str, data: dict, schema: dict):
         check_cancelled()
+        if internal_project and thread not in threads_called:
+            data = {**data, "internal_project": internal_project}
         payload = json.dumps(data, ensure_ascii=False)
         if len(payload.encode()) > 160_000:
             raise VoiceGenerationError("generation_phase_input_too_large")

@@ -11,6 +11,7 @@ from time import monotonic_ns
 from typing import Literal
 from uuid import UUID, uuid4
 
+from casepilot_agent.skills import internal_project_guidance
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
@@ -24,6 +25,7 @@ from casepilot_api.workbench_agent import (
     ToolSpec,
     WorkbenchAgent,
 )
+from casepilot_api.workbench_scope import assert_project_scope, project_binding
 from casepilot_api.workbench_skills import SkillSelection
 
 
@@ -319,6 +321,7 @@ class WorkbenchTools:
         self.prepared_intent = None
         self.collection_writes = {}
         self.collection_proposal = None
+        self.chat_preview = None
         self.previewed_upload_refs = set()
         self.segment_query_receipts = []
         self.consumed_query_receipts = set()
@@ -493,6 +496,10 @@ class WorkbenchTools:
         return resolved
 
     @property
+    def project_name(self) -> str | None:
+        return project_binding(self.conversation).get("name")
+
+    @property
     def asset_preference(self) -> str:
         """Keep this turn's preference out of user text, history and action routing."""
         if (not self.payload.prefer_existing_assets or self.payload.workbench_action
@@ -565,10 +572,13 @@ class WorkbenchTools:
         }
         if self.asset_preference and payload.source_collection_ids:
             data["preferred_collection_ids"] = list(map(str, payload.source_collection_ids))
+        if project := self.project_name:
+            data["internal_project"] = project
         if compact:
             kept = {k: data[k] for k in (
                 "collection_id", "selection_version", "selected_count", "target_origin",
                 "target_scope", "confirmed_collection", "preferred_collection_ids",
+                "internal_project",
             ) if data.get(k) is not None}
             kept["reference_count"] = references["source_count"]
             return {"role": "developer", "content": json.dumps(kept, separators=(",", ":"))}
@@ -1410,6 +1420,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         durable_run.checkpoint = {"original_request": payload.model_dump(mode="json")}
     else:
         db.refresh(conversation, with_for_update=True)
+        assert_project_scope(durable_run, conversation)
         root_message = db.get(ConversationMessage, durable_run.root_message_id)
     from casepilot_api.failure_diagnostics import correlate_failure
 
@@ -1490,7 +1501,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                     *([{"role": "developer", "content": continuation_observation}]
                       if continuation_observation else []),
                 ],
-                INSTRUCTIONS + bridge.asset_preference,
+                INSTRUCTIONS + bridge.asset_preference
+                + internal_project_guidance(bridge.project_name),
                 on_event=record,
                 is_cancelled=cancelled,
                 reserve_budget=reserve,
@@ -1644,6 +1656,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         if owns_transaction:
             db.publish_committed_effects()
         return turn
+    preview = (bridge.chat_preview if result.status == "completed" and final
+               and not codex_action and not conversation.collection_id else None)
     if bridge.collection_proposal:
         proposal = bridge.collection_proposal
         label = {"create": "新建集合", "rename": "重命名集合", "delete": "软删除集合"}[
@@ -1655,6 +1669,9 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         )
     elif codex_action and codex_action["type"] == "context_pack":
         content = codex_action["message"]
+    elif preview:
+        # A rejected first attempt may have been corrected within the same turn.
+        content = final["message"]
     elif codex_action and codex_action["type"] == "execution_proposal":
         label = "Playlist" if codex_action["kind"] == "playlist" else "执行任务"
         content = f"已准备{label}方案。请确认后创建；不会启动执行。"
@@ -1793,6 +1810,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         metadata={
             **(query or {}),
             "workbench_agent": state,
+            **(preview.metadata() if preview else {}),
             "workbench_collection_proposal": bridge.collection_proposal,
             **({"codex_execution_proposal": codex_action}
                if codex_action and codex_action["type"] == "execution_proposal" else {}),

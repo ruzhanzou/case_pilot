@@ -273,12 +273,15 @@ export type ConversationTool = {
   scope: "space" | "collection" | "selection";
 };
 
+export type InternalProject = { id: string; name: string; aliases: string[] };
+
 export type GenerationModelsDto = {
   default_model_id: AgentModelId;
   models: GenerationModelDto[];
   knowledge_search_available?: boolean;
   workbench_agent_enabled?: boolean;
   available_tools?: ConversationTool[];
+  internal_projects?: InternalProject[];
 };
 
 export type SourceRefDto = {
@@ -907,6 +910,7 @@ const publicErrors: Record<string, string> = {
   workbench_selection_target_conflict: "本次操作的目标与当前选择不一致，请重新选择用例。",
   workbench_selection_changed: "用例选择已变化，请核对当前勾选范围后重试。",
   workbench_source_changed: "所选用例已更新或移除，请重新选择。",
+  internal_project_unavailable: "项目已不可用，请重新选择项目或取消绑定。",
   context_pack_changed: "集合上下文或参考资料已变化，请刷新后重新构建。",
   context_pack_not_ready: "请先完成当前生成方式的上下文构建。",
   context_pack_not_waiting: "此轮上下文构建已结束，请刷新后查看。",
@@ -1360,6 +1364,21 @@ export function bindConversationCollection(
   });
 }
 
+export type ChatPreviewDestination =
+  | { collection_id: string }
+  | { new_collection_name: string; custom_fields?: Record<string, string> };
+
+export function prepareChatPreview(
+  conversationId: string,
+  messageId: string,
+  destination: ChatPreviewDestination,
+): Promise<ConversationDto> {
+  return apiRequest(`/api/v1/conversations/${conversationId}/chat-preview/${messageId}/prepare`, {
+    method: "POST",
+    body: JSON.stringify(destination),
+  });
+}
+
 export function detachConversationAttachment(conversationId: string, documentId: string): Promise<ConversationDto> {
   return apiRequest(`/api/v1/conversations/${conversationId}/attachments/${documentId}`, { method: "DELETE" });
 }
@@ -1618,6 +1637,7 @@ export function sendConversationMessage(
     selectionVersion?: number;
     generationStrategy?: GenerationStrategy;
     preferExistingAssets?: boolean;
+    internalProjectId?: string;
     sourceCollectionIds?: string[];
   },
   observer?: ConversationRequestObserver,
@@ -1632,6 +1652,7 @@ export function sendConversationMessage(
       coverage_report_id: input.coverageReportId,
       generation_strategy: input.generationStrategy,
       prefer_existing_assets: input.preferExistingAssets || undefined,
+      internal_project_id: input.internalProjectId,
       source_collection_ids: input.sourceCollectionIds ?? [],
       source_operation_id: input.sourceOperationId,
       selection_version: input.selectionVersion,

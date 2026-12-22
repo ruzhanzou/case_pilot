@@ -58,10 +58,15 @@ def list_generation_models(
     account: CurrentAccount, db: DbSession, space_id: UUID | None = None,
 ) -> dict[str, object]:
     tools = []
+    projects = []
     if settings.workbench_agent_enabled and space_id is not None:
         membership = require_space_membership(db, account.id, space_id)
         if membership is not None:
             tools = available_tools(membership.role)
+            if db is not None:
+                from casepilot_api.conversation_projects import list_projects
+
+                projects = list_projects(db, account.id, space_id)
     if settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server":
         from casepilot_api.codex_knowledge_mcp import KnowledgeEndpoint
 
@@ -78,6 +83,7 @@ def list_generation_models(
             "default_model_id": "auto",
             "workbench_agent_enabled": True,
             "available_tools": tools,
+            "internal_projects": projects,
             "knowledge_search_available": available,
             "models": model_options(settings),
         }
@@ -86,6 +92,7 @@ def list_generation_models(
             "default_model_id": "auto",
             "workbench_agent_enabled": settings.workbench_agent_enabled,
             "available_tools": tools,
+            "internal_projects": projects,
             "models": [
                 {
                     "id": "auto",
@@ -127,6 +134,7 @@ def list_generation_models(
         "default_model_id": default_model_id,
         "workbench_agent_enabled": settings.workbench_agent_enabled,
         "available_tools": tools,
+        "internal_projects": projects,
         "models": models,
     }
 

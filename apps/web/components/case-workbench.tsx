@@ -4,6 +4,7 @@ import type { WorkbenchScope } from "@/extensions/sdk";
 import { extensionSelection } from "@/extensions/scope";
 import { queryReceipt, WorkspaceQueryMatches } from "@/components/workspace-query-matches";
 import { CodexWorkflow, CoveragePlan, workspaceFlow } from "@/components/codex-workflow";
+import { useConversationProject } from "@/components/conversation-project";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { WorkbenchPlaylistComposer } from "@/components/workbench-playlist-composer";
 import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-drawer";
@@ -60,8 +61,8 @@ import { appliedToTargets, rememberReviewSelection, restoreReviewSelection, sele
 import { ConversationTaskFlow } from "@/components/conversation-task-flow";
 import { WorkspacePlaylists } from "@/components/workspace-playlists";
 import { candidateReviewGroups } from "@/lib/candidate-generation-review";
-import { CaseTaskWorkspace, resultTab, type WorkspaceTab } from "@/components/case-task-workspace";
-import { candidatesForTask, contextPreparationIds, draftRevisionIds, workspaceTasks, workspaceIsRunning, workspaceJobNeedsWatch, taskScopeChanged, nextWorkspaceOperation, type WorkspaceTask } from "@/lib/workspace-tasks";
+import { CaseTaskWorkspace, type WorkspaceTab } from "@/components/case-task-workspace";
+import { candidatesForTask, contextPreparationIds, draftRevisionIds, resultTab, workspaceDestination, workspaceTasks, workspaceIsRunning, workspaceJobNeedsWatch, taskScopeChanged, nextWorkspaceOperation, type WorkspaceEntry, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { operationStatusLabels } from "@/lib/operation-status";
 import { consumptionSummary } from "@/lib/planning-consumption";
 import { TestPlanningMap } from "@/components/test-planning-map";
@@ -138,6 +139,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  PanelRightOpen,
   Paperclip,
   Pencil,
   Save,
@@ -180,6 +182,7 @@ type CaseWorkbenchProps = {
   cases: TestCaseDto[];
   loading: boolean;
   conversationId?: string;
+  initialEntry?: WorkspaceEntry;
   pendingOperationId?: string;
   onSelectCase: (caseId: string) => void;
   onCreateCase: (module?: string) => void;
@@ -368,6 +371,7 @@ export function CaseWorkbench({
   cases,
   loading,
   conversationId,
+  initialEntry,
   pendingOperationId,
   onSelectCase,
   onCreateCaseInline,
@@ -418,12 +422,15 @@ export function CaseWorkbench({
   const [caseSearch, setCaseSearch] = useState(emptyCaseSearch);
   const [playlistDraftScope, setPlaylistDraftScope] = useState("");
   const reviewActionLock = useRef(false);
-  const [viewMode, setViewMode] = useState<"list" | "map" | "plan" | "files" | "context">("plan");
+  const [viewMode, setViewMode] = useState<"list" | "map" | "plan" | "files" | "context">(
+    initialEntry && initialEntry.view !== "restore" ? initialEntry.view : "plan",
+  );
   // Mount the graph on first use, then retain layout, zoom and measured nodes.
   // Activity pauses its effects while another result view is visible.
   const [mapVisited, setMapVisited] = useState(false);
   if (viewMode === "map" && !mapVisited) setMapVisited(true);
-  const restoredViewCollectionIdRef = useRef("");
+  // Only a fresh handoff from chat overrides the saved view. Opening history still restores it.
+  const restoredViewCollectionIdRef = useRef(initialEntry && initialEntry.view !== "restore" ? selectedCollection?.id : "");
   const viewTouchedRef = useRef(false);
   const viewSaveRef = useRef<Promise<unknown>>(Promise.resolve());
   const [selectedCaseId, setSelectedCaseId] = useState("");
@@ -434,7 +441,9 @@ export function CaseWorkbench({
   const [reviewVersion, setReviewVersion] = useState({ taskId: "", latestId: "", operationId: "" });
   const [historicalChangeSet, setHistoricalChangeSet] = useState<CaseChangeSetDto | null>(null);
   const [resultLoadError, setResultLoadError] = useState("");
-  const [taskFocus, setTaskFocus] = useState<{ id: string; section?: { tab: WorkspaceTab; scope: string } }>({ id: "" });
+  const [taskFocus, setTaskFocus] = useState<{ id: string; tab?: WorkspaceTab }>({
+    id: initialEntry?.view === "plan" ? initialEntry.id : "",
+  });
   const planMessageId = taskFocus.id;
   // An explicit task jump from chat, history or a running job takes precedence over a manual tab.
   const setPlanMessageId = (id: string) => setTaskFocus({ id });
@@ -473,7 +482,10 @@ export function CaseWorkbench({
   const [briefView, setBriefView] = useState<"map" | "text">("map");
   const [chatWidth, setChatWidth] = useState(defaultChatWidth);
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  const [mobilePane, setMobilePane] = useState<"conversation" | "results">("conversation");
+  const [workspaceClosed, setWorkspaceClosed] = useState(false);
+  // A reply may arrive after the user has closed the panel or chosen another result.
+  const panelNavigation = useRef(0);
+  const [mobilePane, setMobilePane] = useState<"conversation" | "results">(initialEntry ? "results" : "conversation");
   const [inspectorWidth, setInspectorWidth] = useState(300);
   const [inspectorHidden, setInspectorHidden] = useState(true);
   const [activeChangeSet, setActiveChangeSet] =
@@ -709,7 +721,8 @@ export function CaseWorkbench({
   const tasks = useMemo(() => workspaceTasks(workspace, byCandidate.keys()), [workspace, byCandidate]);
   const contextOperations = useMemo(() => contextPreparationIds(workspace), [workspace]);
   const activeMutationTask = tasks.find(task => task.id === String(workspace?.context.active_mutation_task_id ?? ""));
-  const resultTasks = tasks.filter((task) => !["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? ""));
+  const resultTasks = tasks.filter(task => !task.message.metadata.space_catalog &&
+    !["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? ""));
   const selectedTask = resultTasks.find((task) => task.id === planMessageId || task.messageIds.includes(planMessageId) || task.versions?.some(version => version.id === planMessageId))
     ?? resultTasks.find((task) => task.status === "running")
     ?? resultTasks.find((task) => task.status.startsWith("awaiting_")) ?? resultTasks[0];
@@ -755,9 +768,8 @@ export function CaseWorkbench({
   const reviewNotes = workspace ? candidateReviewGroups(workspace, batch).flatMap(group => group.notes) : [];
   const taskTab = resultTab(resultVersion);
   // Coverage is a collection-scoped receipt. It has no generation task until the user confirms.
-  const coveragePlan = !planMessageId && flow?.events?.at(-1)?.kind === "coverage" ? flow.coverage : undefined;
-  const tabScope = JSON.stringify([workspace?.id, workspace?.collection_id, selectedTask?.id, taskTab, coveragePlan?.id]);
-  const workspaceTab = taskFocus.section?.scope === tabScope ? taskFocus.section.tab : coveragePlan ? "plan" : taskTab;
+  const coveragePlan = flow?.events?.at(-1)?.kind === "coverage" ? flow.coverage : undefined;
+  const workspaceTab = taskFocus.tab ?? (coveragePlan && !planMessageId ? "plan" : resultVersion ? taskTab : "query");
   const selectedChangeSetId = String(resultVersion?.message.metadata.change_set_id ?? "");
   const loadedTaskChangeSet = activeChangeSet?.id === selectedChangeSetId ? activeChangeSet
     : historicalChangeSet?.id === selectedChangeSetId ? historicalChangeSet : null;
@@ -806,23 +818,39 @@ export function CaseWorkbench({
         setError(caught instanceof Error ? caught.message : pick("Failed to save view", "视图保存失败"));
       });
   };
+  const showWorkspace = () => {
+    panelNavigation.current++;
+    setWorkspaceClosed(false);
+    setMobilePane("results");
+  };
   const openContext = () => {
     viewTouchedRef.current = true;
     setArtifactOpen(false);
     setViewMode("context");
-    setMobilePane("results");
+    showWorkspace();
     persistActiveView("context");
   };
   const openWorkflowList = () => {
     viewTouchedRef.current = true;
     setArtifactOpen(false);
     setViewMode("list");
-    setMobilePane("results");
+    showWorkspace();
     persistActiveView("list");
   };
   const showConversation = () => {
     setChatCollapsed(false);
     setMobilePane("conversation");
+  };
+  const closeWorkspace = () => {
+    panelNavigation.current++;
+    setWorkspaceClosed(true);
+    if (viewMode === "plan") setTaskFocus({ id: selectedTask?.id ?? planMessageId, tab: workspaceTab });
+    showConversation();
+    requestAnimationFrame(() => {
+      const button = document.querySelector<HTMLElement>(".workbench-open-workspace");
+      if (button?.getClientRects().length) button.focus({ preventScroll: true });
+      else document.querySelector<HTMLElement>(".workbench-mobile-nav button")?.focus({ preventScroll: true });
+    });
   };
   const focusComposer = () => {
     showConversation();
@@ -835,10 +863,11 @@ export function CaseWorkbench({
     setArtifactOpen(false);
     setInspectorHidden(true);
     setViewMode("files");
-    setMobilePane("results");
+    showWorkspace();
     persistActiveView("files");
   };
   const openReviewPlan = (messageId?: string, pane: "changes" | "candidates" = "changes") => {
+    showWorkspace();
     if (messageId) {
       const task = resultTasks.find(item => item.id === messageId || item.messageIds.includes(messageId) || item.versions?.some(version => version.id === messageId));
       const version = task?.id === messageId ? undefined : task?.versions?.find(item => item.id === messageId || item.messageIds.includes(messageId));
@@ -860,10 +889,11 @@ export function CaseWorkbench({
     target?.focus({ preventScroll: true });
     target?.closest(".principle-case-area")?.scrollTo({ top: 0, behavior: "instant" });
   });
-  const navigateToReview = (id?: string) => { setMobilePane("results"); openReviewPlan(id); focusWorkspace(); };
+  const navigateToReview = (id?: string) => { openReviewPlan(id); focusWorkspace(); };
   const focusBrief = () => requestAnimationFrame(() => document.querySelector<HTMLElement>(".principle-brief")?.focus({ preventScroll: true }));
   const showingCases = viewMode === "list" || viewMode === "map";
   const openCaseView = (view: "list" | "map") => {
+    panelNavigation.current++;
     viewTouchedRef.current = true;
     setViewMode(view);
     persistActiveView(view);
@@ -1159,9 +1189,10 @@ export function CaseWorkbench({
         viewTouchedRef.current = true;
         setViewMode("plan");
         setArtifactOpen(false);
+        const messageId = workspace?.workflow_runs.find(run => run.job_id === jobId)?.message_id
+          ?? workspace?.messages.find(message => message.role === "assistant" && message.related_job_id === jobId)?.id;
+        if (messageId) setPlanMessageId(messageId);
       }
-      setPlanMessageId(workspace?.workflow_runs.find(run => run.job_id === jobId)?.message_id
-        ?? workspace?.messages.find(message => message.role === "assistant" && message.related_job_id === jobId)?.id ?? "");
       setBusy(true);
       setCurrentJobId(jobId);
       setProgress({ name: "queued", progress: 0 });
@@ -1715,9 +1746,18 @@ export function CaseWorkbench({
   const waitingForFiles = pendingFiles.some(file => file.status !== "ready");
   const imageBlocked = hasImages && !models.find(model => model.id === effectiveModelId)?.supports_images;
 
+  const project = useConversationProject({
+    spaceId, conversation: workspace, projects: currentCapabilities?.projects, prompt,
+    collectionName: selectedCollection?.name,
+    disabled: conversationRunning || !workspace || !!effectivePendingOperationId,
+  });
   const savedPack = workspace?.context.context_pack as ContextPack | undefined;
   // New files invalidate the source binding even while the model is awaiting an answer.
-  const pack: ContextPack | undefined = pendingFiles.length && savedPack && ["ready", "waiting"].includes(savedPack.status)
+  // A different project also invalidates the goal, including any previous rebuild input.
+  const pack: ContextPack | undefined = project.changed && savedPack
+    ? { version: savedPack.version, updated_at: savedPack.updated_at, mode: savedPack.mode, status: "stale",
+      goal: "", rounds: 0, answers: [], sources: [], pins: [], lookups: [] }
+    : pendingFiles.length && savedPack && ["ready", "waiting"].includes(savedPack.status)
     ? { ...savedPack, status: "stale", review: undefined } : savedPack;
   const contextEnabled = codexEnabled && workspace?.context.context_build_enabled === true;
   const [contextChoice, setContextChoice] = useState<{ scope: string; mode: ContextMode }>();
@@ -1796,6 +1836,7 @@ export function CaseWorkbench({
 
   const runShortcut = (workbenchAction: WorkbenchAction, content: string, contextOptions?: ContextOptions) => workflowAction(async () => {
     if (!workspace || imageBlocked) return;
+    const navigationAtSend = panelNavigation.current;
     const observer = agentRun.createObserver();
     // A shortcut consumes the composer just like Enter. Cancel its pending
     // debounce and wait for any in-flight save before taking the base revision.
@@ -1811,6 +1852,7 @@ export function CaseWorkbench({
     setPendingMessage(content);
     const turn = await sendConversationMessage(workspace.id, {
       enabledToolNames,
+      internalProjectId: project.choice,
       content, workbenchAction, contextOptions, requestedCaseCount, modelId: effectiveModelId, scope: "current",
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
@@ -1840,24 +1882,22 @@ export function CaseWorkbench({
     }
     await refreshWorkspace();
     if (observer.isCurrent?.() === false) return;
+    if (panelNavigation.current !== navigationAtSend) return;
+    const destination = workspaceDestination(turn);
     if (turn.assistant_message?.status === "failed" || turn.action.status === "failed") {
       setExpandedFlowId("");
-    } else if (turn.action.type === "context_pack") {
+    } else if (destination?.view === "context") {
       openContext();
       if (turn.action.status === "waiting") focusComposer();
-    } else if (turn.action.type === "generation") {
-      setCaseSearch(emptyCaseSearch);
-      setInspectorHidden(true);
-      setEditingCandidateId("");
-      if (workbenchAction === "fill_gaps") navigateToReview(turn.assistant_message?.id);
-      else openWorkflowList();
-    } else if (turn.action.type === "case_query" || workbenchAction === "search") {
-      navigateToReview(turn.assistant_message?.id);
-      setExpandedFlowId(workspace.id);
-    } else if (turn.action.type === "coverage") {
-      setExpandedFlowId(workspace.id);
-      setPlanMessageId("");
-      navigateToReview();
+    } else if (destination?.view === "plan") {
+      if (turn.action.type === "generation") {
+        setCaseSearch(emptyCaseSearch);
+        setInspectorHidden(true);
+        setEditingCandidateId("");
+      }
+      if (turn.action.type === "coverage" || turn.action.type === "case_query") setExpandedFlowId(workspace.id);
+      if (!destination.id) setPlanMessageId("");
+      navigateToReview(destination.id);
     }
   });
 
@@ -1985,6 +2025,7 @@ export function CaseWorkbench({
       });
       return;
     }
+    const navigationAtSend = panelNavigation.current;
     const requestObserver = agentRun.createObserver();
     const content = prompt.trim();
     // Explicit UI selections are context; the server model resolves the request.
@@ -2027,6 +2068,7 @@ export function CaseWorkbench({
         : await sendConversationMessage(workspace.id, {
             enabledToolNames,
             preferExistingAssets: currentCapabilities?.agent && toolPreferences.reuse.enabled,
+            internalProjectId: project.choice,
             content,
             modelId: effectiveModelId,
             scope: "current",
@@ -2053,21 +2095,15 @@ export function CaseWorkbench({
       // A rewrite arrives as a generation receipt even when its intent is KNOWLEDGE_QA.
       // Reuse the current review (and its filters) only for the same live batch.
       const response = turn.assistant_message;
-      const work = response?.metadata.codex_work as { type?: string; batch_id?: string } | undefined;
-      const revisedIds = draftRevisionIds(work);
-      const hasBatch = work?.type === "generation" && !!work.batch_id && !revisedIds.length;
-      const resultMessageId = hasBatch || turn.action.type === "case_query" ? response?.id : undefined;
+      const destination = panelNavigation.current === navigationAtSend ? workspaceDestination(turn) : undefined;
+      const revisedIds = draftRevisionIds(response?.metadata.codex_work);
       const revised = candidates.filter(item => revisedIds.includes(item.id));
       const revisedCase = revised.find(item => item.id === selectedCaseId) ?? revised.at(0);
       const keepReview = viewMode === "plan" && workspaceTab === "review" && showCandidatePane && !resultReadOnly &&
         revised.every(item => batch.some(row => row.id === item.id));
-      const nextView = revisedCase ? (keepReview || viewMode === "map" ? viewMode : "list")
-        : turn.action.type === "module_created" ? "map"
-        : turn.action.type === "context_pack" ? "context"
-        : hasBatch || turn.action.type === "test_brief" || turn.action.type === "case_query" || turn.action.type === "coverage" || turn.action.change_set_id ||
-          turn.assistant_message?.metadata.analysis_report || ["CASE_REVIEW", "CASE_DEDUP", "COVERAGE_ANALYZE"].includes(turn.intent) ? "plan"
-        : turn.action.type === "generation" ? "list" : viewMode;
-      if (turn.intent !== "SMALL_TALK") {
+      const nextView = revisedCase ? (keepReview || viewMode === "map" ? viewMode : "list") : destination?.view;
+      if (destination && nextView) {
+        showWorkspace();
         viewTouchedRef.current = true;
         if (revisedCase) {
           resolvedCaseId = revisedCase.id;
@@ -2078,17 +2114,14 @@ export function CaseWorkbench({
             if (!filteredCases.some(row => row.id === resolvedCaseId)) setCaseSearch(emptyCaseSearch);
             setInspectorHidden(false);
           }
-        } else {
-          setPlanMessageId(resultMessageId ?? turn.operation_plan?.current_operation_id ?? turn.operation_plan?.operations[0]?.id ?? "");
+        } else if (destination.view === "plan") {
+          setPlanMessageId(destination.id);
         }
         setViewMode(nextView);
         if (turn.action.type === "generation" && !revisedCase) {
           setCaseSearch(emptyCaseSearch);
           setInspectorHidden(true);
           setEditingCandidateId("");
-        }
-        if (nextView !== viewMode || ["generation", "case_query", "coverage", "test_brief", "change_set"].includes(turn.action.type ?? "")) {
-          setMobilePane("results");
         }
         setArtifactOpen(false);
       }
@@ -2132,7 +2165,7 @@ export function CaseWorkbench({
       const retainedSelections = ["CASE_MODIFY", "CASE_DELETE"].includes(turn.intent) ? resolvedSelections : [];
       if (!preserveSelection) setSelectedTargets(retainedSelections);
       const presentation = navigationReceipt && !revisedCase ? {} : {
-        active_view: nextView, expected_collection_id: workspace.collection_id,
+        ...(destination && { active_view: nextView }), expected_collection_id: workspace.collection_id,
         selected_case_id: resolvedCaseId,
         ...(!preserveSelection && {
           selected_targets: retainedSelections.map(item => ({
@@ -2144,9 +2177,9 @@ export function CaseWorkbench({
         () => requestObserver.isCurrent?.() !== false);
       if (!updatedWorkspace || requestObserver.isCurrent?.() === false) return;
       const jobId = turn.action.job_id;
-      if (jobId) {
-        await waitAndRefresh(jobId);
-      }
+      // The turn already selected its destination. Watching a job (including Q&A)
+      // must not override that choice or a manual tab change.
+      if (jobId) await waitAndRefresh(jobId, workspace.id, false);
       if (requestObserver.isCurrent?.() === false) return;
       if (turn.action.change_set_id) {
         const changeSet = await getCaseChangeSet(turn.action.change_set_id);
@@ -2219,8 +2252,8 @@ export function CaseWorkbench({
     setError("");
     try {
       const turn = await resumeConversationOperation(operationId, { intent });
-      if (intent !== "SMALL_TALK") openReviewPlan(operationId);
-      if (turn.action.job_id) await waitAndRefresh(turn.action.job_id);
+      if (workspaceDestination(turn)?.view === "plan") openReviewPlan(operationId);
+      if (turn.action.job_id) await waitAndRefresh(turn.action.job_id, workspace?.id, false);
       else await refreshWorkspace();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to confirm action", "意图确认失败"));
@@ -2270,11 +2303,15 @@ export function CaseWorkbench({
     setBusy(true);
     setError("");
     try {
+      const navigationAtSend = panelNavigation.current;
       const turn = await confirmGenerationAssets(workspace.id, activeBrief.version, selectedAssetIds, selectedAssetScope);
       await refreshWorkspace();
-      if (turn.action.job_id) await waitAndRefresh(turn.action.job_id);
+      if (panelNavigation.current === navigationAtSend) {
+        if (assetSelection.strategy === "select") openWorkflowList();
+        else if (turn.action.job_id) openReviewPlan(turn.assistant_message?.id);
+      }
+      if (turn.action.job_id) await waitAndRefresh(turn.action.job_id, workspace.id, false);
       await onCasesChanged();
-      if (assetSelection.strategy === "select") { setArtifactOpen(false); setViewMode("list"); }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Could not confirm assets", "资产确认失败"));
     } finally { setBusy(false); }
@@ -2303,6 +2340,7 @@ export function CaseWorkbench({
       if (activeBrief.content.planning?.reuse && !consumptionSummary(activeBrief.content.planning, selectedPointIds).included) {
         throw new Error("本次没有纳入的测试点，请至少保留一个测试点。");
       }
+      const navigationAtSend = panelNavigation.current;
       const turn = await confirmTestBrief(
         workspace.id,
         activeBrief.version,
@@ -2314,7 +2352,11 @@ export function CaseWorkbench({
       setPendingReuseSelection(null);
       await refreshWorkspace();
       if (turn.action.job_id) {
-        await waitAndRefresh(turn.action.job_id);
+        if (panelNavigation.current === navigationAtSend) {
+          const destination = workspaceDestination(turn);
+          openReviewPlan(destination?.view === "plan" ? destination.id : turn.assistant_message?.id);
+        }
+        await waitAndRefresh(turn.action.job_id, workspace.id, false);
       } else {
         setBusy(false);
         setProgress(null);
@@ -2339,11 +2381,10 @@ export function CaseWorkbench({
     setNotice(pick("Action confirmed. Continuing…", "已确认意图，正在继续处理…"));
     try {
       const turn = await confirmConversationIntent(messageId, intent);
-      if (intent !== "SMALL_TALK") openReviewPlan(messageId);
+      const destination = workspaceDestination(turn);
+      if (destination?.view === "plan") openReviewPlan(destination.id || messageId);
       await refreshWorkspace();
-      if (turn.action.job_id) {
-        await waitAndRefresh(turn.action.job_id);
-      }
+      if (turn.action.job_id) await waitAndRefresh(turn.action.job_id, workspace.id, false);
       if (turn.action.change_set_id) {
         const changeSet = await getCaseChangeSet(turn.action.change_set_id);
         setActiveChangeSet(changeSet);
@@ -2711,7 +2752,7 @@ export function CaseWorkbench({
   };
 
   const selectBriefVersion = (version: number, moveFocus = true) => {
-    if (moveFocus) setMobilePane("results");
+    if (moveFocus) showWorkspace();
     setSelectedBriefVersion(version);
     setArtifactOpen(true);
     if (moveFocus) focusBrief();
@@ -2786,12 +2827,14 @@ export function CaseWorkbench({
 
   const qualityTask = resultTasks.find(item => resultTab(item) === "quality");
   const chooseTab = (tab: WorkspaceTab) => {
-    const match = tab === "quality" && batch.length ? undefined : resultTasks.find(item => resultTab(item) === tab);
+    panelNavigation.current++;
+    // A batch's own test points and AI review take priority over unrelated history.
+    const match = tab === "plan" || (tab === "quality" && batch.length) ? undefined : resultTasks.find(item => resultTab(item) === tab);
     if (tab !== taskTab && match) {
       openReviewPlan(match.versions?.at(-1)?.id ?? match.id);
       return;
     }
-    setTaskFocus({ id: planMessageId, section: { tab, scope: tabScope } });
+    setTaskFocus({ id: selectedTask?.id ?? planMessageId, tab });
   };
   const workspacePanel = () => {
     if (!workspace) return null;
@@ -2800,6 +2843,10 @@ export function CaseWorkbench({
       const result = receipt ?? (taskTab !== "query" && flow?.matches ? { matches: flow.matches } : undefined);
       if (result) return <WorkspaceQueryMatches result={result} key={resultVersion?.message.id}
         cases={cases} candidates={candidates} selection={acknowledgedSelection} disabled={workflowDisabled} onSelect={rows => void selectPins(rows)} />;
+    }
+    if (workspaceTab === "plan" && coveragePlan && (!planMessageId || taskFocus.tab === "plan")) {
+      return <CoveragePlan report={coveragePlan} selectionVersion={acknowledgedSelection?.version ?? 0}
+        disabled={workflowDisabled} onGenerate={instruction => void runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"))} />;
     }
     if (workspaceTab === taskTab) return null;
     switch (workspaceTab) {
@@ -2818,8 +2865,6 @@ export function CaseWorkbench({
           <button type="button" onClick={openWorkflowList}>{pick("View test cases", "查看用例列表")}</button>
         </div>;
       case "plan":
-        if (coveragePlan) return <CoveragePlan report={coveragePlan} selectionVersion={acknowledgedSelection?.version ?? 0}
-          disabled={workflowDisabled} onGenerate={instruction => void runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"))} />;
         return <WorkspaceTestPlan task={resultVersion} conversation={workspace} onBrief={selectBriefVersion} />;
       case "quality": {
         const drafts = resultVersion && batch.length ? editableDrafts(resultVersion, workspace, batch, resultReadOnly) : candidates;
@@ -2859,6 +2904,7 @@ export function CaseWorkbench({
       className="principle-workbench"
       aria-busy={busy}
       data-chat-collapsed={chatCollapsed}
+      data-workspace-closed={workspaceClosed}
       data-inspector-collapsed={inspectorCollapsed}
       data-mobile-pane={mobilePane}
       style={
@@ -2870,11 +2916,26 @@ export function CaseWorkbench({
     >
       <nav className="workbench-mobile-nav" aria-label={pick("Workbench panels", "工作区面板")}>
         <button type="button" aria-pressed={mobilePane === "conversation"} onClick={showConversation}>{pick("Conversation", "对话")}</button>
-        <button type="button" aria-pressed={mobilePane === "results"} onClick={() => setMobilePane("results")}>{pick("Results & review", "结果与审阅")}</button>
+        <button type="button" aria-pressed={mobilePane === "results"} onClick={showWorkspace}>{pick("Results & review", "结果与审阅")}</button>
       </nav>
       <aside id="workbench-chat" className="principle-chat" aria-label={pick("CasePilot conversation", "CasePilot 对话")}>
         <div className="principle-context-card" title={spaceName}>
-          <div className="workbench-agent-heading"><Bot size={19} /><strong>CasePilot</strong><span>{conversationRunning ? pick("Working", "处理中") : pick("Ready", "就绪")}</span></div>
+          <div className="workbench-agent-heading">
+            <Bot size={19} /><strong>CasePilot</strong>
+            <span>{conversationRunning ? pick("Working", "处理中") : pick("Ready", "就绪")}</span>
+            {workspaceClosed && <div className="workbench-conversation-actions">
+              <button type="button" aria-label={pick("Conversation history", "历史对话")} title={pick("Conversation history", "历史对话")} onClick={onOpenHistory}>
+                <History size={16} />
+              </button>
+              <button type="button" className="workbench-open-workspace" aria-controls="workbench-results"
+                onClick={() => {
+                  showWorkspace();
+                  requestAnimationFrame(() => document.getElementById("workbench-results")?.focus({ preventScroll: true }));
+                }}>
+                <PanelRightOpen size={16} />{pick("Open workspace", "进入工作区")}
+              </button>
+            </div>}
+          </div>
           <div className="workbench-context-scope"><span>{pick("Collection", "当前集合")}</span><strong>{selectedCollection.name}</strong></div>
         </div>
 
@@ -3507,7 +3568,7 @@ export function CaseWorkbench({
               disabled={pendingMessage !== null}
               onClick={showWorkflow}
             ><Workflow size={17} /></button>}
-            <ConversationTools tools={tools} disabled={conversationRunning || !workspace}
+            <ConversationTools tools={tools} projectPicker={project.picker} disabled={conversationRunning || !workspace}
               reuse={currentCapabilities?.agent ? toolPreferences.reuse : undefined} />
             <select
               aria-label={pick("Generation model", "生成模型")}
@@ -3576,7 +3637,7 @@ export function CaseWorkbench({
         <i />
       </div>
 
-      <main className="principle-canvas">
+      <main id="workbench-results" className="principle-canvas" tabIndex={-1}>
         <header>
           <div>
             <div className="principle-title-row">
@@ -3637,6 +3698,11 @@ export function CaseWorkbench({
             >
               <MessageSquarePlus size={17} />
               <span>{pick("New conversation", "创建新对话")}</span>
+            </button>
+            <button type="button" className="workbench-close-workspace" aria-controls="workbench-results"
+              aria-label={pick("Close workspace", "关闭工作区")} title={pick("Close workspace", "关闭工作区")}
+              onClick={closeWorkspace}>
+              <X size={17} />
             </button>
           </div>
         </header>
@@ -3922,6 +3988,7 @@ export function CaseWorkbench({
                     className={viewMode === "files" ? "is-active" : ""}
                     aria-pressed={viewMode === "files"}
                     onClick={() => {
+                      panelNavigation.current++;
                       viewTouchedRef.current = true;
                       setViewMode("files");
                       persistActiveView("files");

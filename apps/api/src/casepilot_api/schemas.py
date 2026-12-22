@@ -520,6 +520,8 @@ class SendAttachments(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
+    # Omission keeps the conversation choice. "auto" and "off" are explicit resets.
+    internal_project_id: str | None = Field(default=None, min_length=1, max_length=80)
     # Omitted by legacy clients. An explicit empty list disables all optional tools.
     enabled_tool_names: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None
     context_build_enabled: bool | None = None
@@ -583,6 +585,23 @@ class IntentConfirmationRequest(BaseModel):
 
 class ConversationBindingUpdate(BaseModel):
     collection_id: UUID
+
+
+class ChatPreviewDestination(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    collection_id: UUID | None = None
+    new_collection_name: str | None = Field(default=None, min_length=1, max_length=160,
+                                            pattern=r"^[^\x00]*$")
+    custom_fields: CollectionFields = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_choice(self):
+        if (self.collection_id is None) == (self.new_collection_name is None):
+            raise ValueError("exactly_one_collection_choice_required")
+        if self.collection_id and self.custom_fields:
+            raise ValueError("collection_fields_require_new_collection")
+        return self
 
 
 class WorkbenchCollectionConfirmRequest(BaseModel):

@@ -99,9 +99,9 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(managementApp, /<NewConversation/);
   assert.match(managementApp, /workbenchMode === "create"/);
   assert.match(managementApp, /setWorkbenchMode\("workspace"\)/);
-  assert.match(managementApp, /shouldOpenWorkspace\(turn\.intent/);
-  assert.match(managementApp, /"CASE_DELETE"/);
-  assert.match(managementApp, /"CASE_QUERY"/);
+  assert.match(managementApp, /landingWorkspaceEntry\(refreshedConversation, turn\)/);
+  assert.match(newConversation, /onOpenWorkspace/);
+  assert.match(caseWorkbench, /data-workspace-closed/);
   assert.match(managementApp, /createConversation\(\{/);
   assert.match(managementApp, /spaceId: space\.id/);
   assert.match(managementApp, /router\.push\(nextPath/);

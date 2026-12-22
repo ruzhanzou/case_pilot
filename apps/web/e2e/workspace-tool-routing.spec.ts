@@ -1,6 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("ordinary chat routes tool results to query and review, with an empty disabled Context", async ({ page }, info) => {
+const question = "查询当前集合里关于预约的用例";
+const instruction = "参考 LIB-01 生成拒绝重复预约的用例，保留原用例";
+
+async function mockWorkspace(page: Page) {
   await page.setViewportSize({ width: 1510, height: 920 });
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   const collection = { id: "books", space_id: "space", name: "图书借阅", lifecycle_status: "maintenance", case_count: 1, mind_map_notes: [] };
@@ -28,19 +31,25 @@ test("ordinary chat routes tool results to query and review, with an empty disab
     else if (path.endsWith("/messages") && request.method() === "POST") {
       const body = request.postDataJSON();
       requests.push(body);
-      const query = requests.length === 1;
+      const query = body.content === question;
+      const generate = body.content === instruction || body.workbench_action === "generate";
+      const user = { id: "user" + requests.length, role: "user", intent: query ? "CASE_QUERY" : "KNOWLEDGE_QA",
+        status: "completed", content: body.content, target_case_ids: [], metadata: {}, citations: [] };
+      if (!query && !generate) {
+        const assistant = { ...user, id: "answer" + requests.length, role: "assistant", content: `答复：${body.content}` };
+        messages.push(user, assistant);
+        return route.fulfill({ json: { conversation_id: workspace.id, user_message: user, assistant_message: assistant,
+          intent: user.intent, action: { type: "workbench_agent" } } });
+      }
       const tools = query ? ["load_workbench_skill", "search_internal_knowledge", "query_assets"] : ["query_assets", "generate_case_drafts"];
       const events = tools.flatMap((tool, i) => [
         { type: "tool_started", tool, sequence: 2*i + 1, ...(tool === "load_workbench_skill" ? { skill_id: "inspect_reuse" } : {}) },
         { type: "tool_completed", tool, sequence: 2*i + 2, returned_count: 1 },
       ]);
-      const intent = query ? "CASE_QUERY" : "KNOWLEDGE_QA";
       const action = query ? { type: "case_query", count: 1 } : { type: "generation", mode: "reference",
         status: "awaiting_review", batch_id: "batch", candidate_ids: ["draft"] };
       const receipt = query ? { result_count: 1, case_query: { collection_id: collection.id,
         matches: [match], partial: false, receipt_ids: ["r"] } } : { codex_work: action };
-      const user = { id: "user" + requests.length, role: "user", intent, status: "completed", content: body.content,
-        target_case_ids: [], metadata: {}, citations: [] };
       const assistant = { ...user, id: "answer" + requests.length, role: "assistant",
         content: query ? "找到 1 条预约用例。" : "已参考 LIB-01 生成一条候选，请在工作区审阅。",
         metadata: { ...receipt, workbench_agent: { run_id: "run" + requests.length, status: "completed", events, receipts: [] } } };
@@ -51,13 +60,18 @@ test("ordinary chat routes tool results to query and review, with an empty disab
         context.phase = "candidate_review";
       }
       messages.push(user, assistant);
-      data = { conversation_id: workspace.id, user_message: user, assistant_message: assistant, intent, action };
+      data = { conversation_id: workspace.id, user_message: user, assistant_message: assistant, intent: user.intent, action };
     } else if (path.endsWith("/workspace") || path.endsWith("/conversation")) {
       if (request.method() === "PATCH") Object.assign(context, request.postDataJSON());
       data = workspace;
     } else if (request.method() !== "GET") writes.push(path);
     await route.fulfill({ json: data });
   });
+  return { requests, writes, source, workspace };
+}
+
+test("ordinary chat routes tool results to query and review, with an empty disabled Context", async ({ page }, info) => {
+  const { requests, writes, source } = await mockWorkspace(page);
   await page.goto("/workbench/collections/books");
   const nav = page.locator(".principle-viewbar");
   await expect(nav.getByRole("button")).toHaveText(["测试用例", "用例工作区", "上传文件", "Context"], { useInnerText: true });
@@ -75,7 +89,6 @@ test("ordinary chat routes tool results to query and review, with an empty disab
   await expect(page.getByLabel("Context Pack", { exact: true })).toBeEmpty();
   const chat = page.getByRole("textbox", { name: "对话消息" });
   await expect(page.locator(".workbench-composer-hint")).toHaveCount(0);
-  const question = "查询当前集合里关于预约的用例";
   await chat.fill(question);
   await chat.press("Enter");
   await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
@@ -89,7 +102,6 @@ test("ordinary chat routes tool results to query and review, with an empty disab
   await page.getByRole("region", { name: "查询结果" }).getByText(source.title, { exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("预约成功");
   await page.keyboard.press("Escape");
-  const instruction = "参考 LIB-01 生成拒绝重复预约的用例，保留原用例";
   await chat.fill(instruction);
   await chat.press("Enter");
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
@@ -108,4 +120,92 @@ test("ordinary chat routes tool results to query and review, with an empty disab
     expect(body).not.toHaveProperty("intent_override");
   }
   expect(writes).toEqual([]);
+});
+
+test("chat respects manual tabs and a closed workspace until a new query result arrives", async ({ page }) => {
+  const { source } = await mockWorkspace(page);
+  await page.goto("/workbench/conversations/conversation");
+  const chat = page.getByRole("textbox", { name: "对话消息", exact: true });
+  const send = async (message: string) => {
+    await chat.fill(message);
+    await chat.press("Enter");
+  };
+  const query = page.getByRole("tab", { name: "查询用例" });
+  const playlists = page.getByRole("tab", { name: "Playlists" });
+  const close = page.getByRole("button", { name: "关闭工作区", exact: true });
+  const open = page.getByRole("button", { name: "进入工作区", exact: true });
+  await send(question);
+  await expect(query).toHaveAttribute("aria-selected", "true");
+  await playlists.click();
+  await send("什么是边界值");
+  await expect(page.getByText("答复：什么是边界值", { exact: true })).toBeVisible();
+  await expect(playlists).toHaveAttribute("aria-selected", "true");
+
+  await close.click();
+  await expect(open).toBeVisible();
+  await expect(playlists).toBeHidden();
+  await send("什么是等价类");
+  await expect(page.getByText("答复：什么是等价类", { exact: true })).toBeVisible();
+  await expect(open).toBeVisible();
+  await expect(query).toBeHidden();
+  await send(question);
+  await expect(query).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "查询结果" })).toContainText(source.title);
+  await expect(close).toBeVisible();
+  await close.click();
+  await open.click();
+  await expect(close).toBeVisible();
+  await expect(page.getByText("答复：什么是等价类", { exact: true })).toBeVisible();
+});
+
+test("a result from the landing conversation opens its own tab despite a saved list view", async ({ page }) => {
+  const { workspace, source } = await mockWorkspace(page);
+  await page.route("**/api/v1/conversations", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ json: { ...workspace, collection_id: null } });
+  });
+  await page.goto("/workbench");
+  const prompt = page.locator(".new-conversation__composer textarea");
+  await prompt.fill(question);
+  await prompt.press("Enter");
+  await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "查询结果" })).toContainText(source.title);
+  await expect(page).toHaveURL(/\/workbench\/conversations\/conversation$/);
+});
+
+test("the workflow generation shortcut opens the returned batch for review", async ({ page }) => {
+  const { requests } = await mockWorkspace(page);
+  await page.goto("/workbench/conversations/conversation");
+  await page.getByRole("button", { name: "关闭工作区" }).click();
+  const flow = page.getByRole("region", { name: "用例工作流" });
+  await flow.getByRole("button", { name: "用例工作流" }).click();
+  await page.getByRole("textbox", { name: "对话消息", exact: true }).fill(instruction);
+  await flow.getByRole("button", { name: "需求生成", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "候选结果" })).toContainText("拒绝重复预约");
+  expect(requests).toMatchObject([{ workbench_action: "generate" }]);
+});
+
+test("closing during a query keeps the reply in chat until its result link is clicked", async ({ page }) => {
+  await mockWorkspace(page);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/conversations/conversation/messages", async route => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto("/workbench/conversations/conversation");
+  const prompt = page.getByRole("textbox", { name: "对话消息", exact: true });
+  await prompt.fill(question);
+  const sending = page.waitForRequest("**/conversations/conversation/messages");
+  try {
+    await prompt.press("Enter");
+    await sending;
+    await page.getByRole("button", { name: "关闭工作区" }).click();
+  } finally { release(); }
+  const link = page.getByRole("button", { name: "查看查询结果" });
+  await expect(link).toBeVisible();
+  await expect(page.locator(".principle-canvas")).toBeHidden();
+  await link.click();
+  await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
 });

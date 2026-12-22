@@ -2,6 +2,22 @@
 
 内部团队在仓库根目录的 `enterprise/` 开发。主线只自动加载两个可选入口，[Web 加载器](../apps/web/extensions/installed.ts) 读取 `enterprise/web/register.tsx`，[API 加载器](../apps/api/src/casepilot_api/extensions.py) 读取 `enterprise/api/register.py`。第一次自建功能时，只需创建本次业务需要的入口，可直接使用自己的模块名。已有入口就追加注册。**仅新建功能目录不会自动上线。**
 
+## 工作台内部项目
+
+在 `/workbench` 的新对话或集合工作台输入「为 Life Logger 设计测试」，项目下拉框会自动匹配。也可以输入 `LifeLogger`。发送后，对话会记住项目，后续消息无需重复项目名。可从下拉框手动选择、关闭绑定或恢复自动识别。项目目录没有单独的管理页面。
+
+项目身份只用于提示模型区分内部产品与公开同名产品。实际功能和验收规则仍需从需求、资料或已有用例核实。
+
+初次安装时，先完成主线数据库迁移，确认 `DATABASE_URL` 指向目标库。用有建表权限的账号从仓库根目录执行以下命令，将 `<空间 UUID>` 替换为目标空间编号。一次初始化多个空间可重复传入 `--space-id`。
+
+```sh
+PYTHONPATH=apps/api/src:apps/agent/src .venv/bin/python -m enterprise.api.features.internal_projects.install --space-id "<空间 UUID>"
+```
+
+[安装脚本](api/features/internal_projects/install.py) 在独立的 PostgreSQL 模式下创建 `casepilot_enterprise.internal_projects`。同一事务只为指定空间登记 `life-logger`，重复执行会保留已有记录和别名。新增空间需单独初始化。表未安装或空间未配置时，项目目录为空。API 和工作台 worker 使用独立数据库角色时，需授予其对应模式的 `USAGE` 和目录表的 `SELECT` 权限。
+
+[API 注册](api/register.py) 导出 [internal_projects](api/features/internal_projects/service.py)。开启工作台 Agent 后，`GET /api/v1/generation-models?space_id=<空间 UUID>` 的 `internal_projects` 仅返回当前成员在该空间的项目。安装代码后重启 API 与工作台 worker，并重新构建 Web。可在隔离数据库上运行 `PYTHONPATH=apps/api/src:apps/agent/src .venv/bin/python -m pytest -q enterprise/tests/api/test_internal_projects.py` 验证安装、空间权限和接口。
+
 ## 用例资产与 FR 关系
 
 点击侧栏第三项叠层图标进入「用例资产」。`/cases` 默认显示「全部」，按最近更新时间倒序排列。FR 和 Other 分类可分别通过 `/cases/views/fr` 和 `/cases/views/other` 访问。旧书签 `/case-relations` 和 `/case-relations/other` 仍可打开相应分类。侧栏保留独立的 Playlist 和执行任务入口。

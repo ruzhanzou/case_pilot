@@ -1,0 +1,86 @@
+.actions {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-end: 22px;
+  z-index: 8;
+  display: flex;
+  gap: 8px;
+}
+
+.actions > button {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.open {
+  border: 1px solid #cbdbff;
+  background: #f5f8ff;
+  color: #2452c6;
+}
+
+.open:hover:enabled {
+  background: #e8f0ff;
+  border-color: #a6bff9;
+}
+
+.open:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.dialog {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.dialog > form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 6px;
+  color: #172033;
+  border: 0;
+  background: #fff;
+}
+
+.dialog > form > p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.dialog :global(.conversation-collection-picker__fields) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dialog > form > button[type="submit"] {
+  align-self: end;
+  font-size: 13px;
+}
+
+@media (max-width: 700px) {
+  .actions {
+    inset-block-start: 8px;
+    inset-inline-end: 8px;
+    gap: 4px;
+  }
+
+  .actions > button {
+    padding: 0 7px;
+    min-height: 30px;
+    font-size: 12px;
+  }
+
+  .actions + :global(.new-conversation__thread) {
+    padding-top: 46px;
+  }
+}

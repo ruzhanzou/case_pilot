@@ -16,6 +16,7 @@ from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.models import Account, CollectionContextPack
 from casepilot_api.workbench_agent import AgentProviderError, FinalAnswer
+from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
 
 MAX_ROUNDS = 15
@@ -60,6 +61,10 @@ def pack_view(db, conversation, *, messages, pending_attachments):
         return None
     data = row.data
     brief = {"version": row.version, "mode": data["mode"], "updated_at": data["updated_at"]}
+    # Packs are shared across conversations for this account and collection.
+    # Never offer another project's answers as evidence or rebuild input.
+    if data.get("internal_project_id") != project_binding(conversation).get("id"):
+        return {**brief, "status": "stale"}
     # Uploading while answering a question invalidates the pack. For a rebuild
     # carry over only the user's own turns from this conversation, never old evidence.
     added = {str(file["id"]) for file in pending_attachments}
@@ -95,7 +100,8 @@ def _checked(bridge):
         return None
     data = row.data
     if (
-        data["binding"] != bridge.reference_binding
+        data.get("internal_project_id") != project_binding(bridge.conversation).get("id")
+        or data["binding"] != bridge.reference_binding
         or set(data["uploads"]) != set(map(str, bridge.conversation_document_ids))
         or (data["mode"] == "assets" and _pins(bridge.conversation) != data["pins"])
     ):
@@ -186,6 +192,9 @@ class ContextBuilder:
             "answers": self.answers,
             "rounds_used": self.rounds,
         }
+        project = project_binding(self.bridge.conversation)
+        if project:
+            inputs["internal_project"] = project["name"]
         sources = []
         if self.bridge.current_payload().document_ids:
             files = call("read_attachment_evidence")
@@ -265,6 +274,7 @@ class ContextBuilder:
             )
         self.pending = {
             "mode": self.mode,
+            **({"internal_project_id": project["id"]} if project else {}),
             "goal": self.goal,
             "status": status,
             "reason": reason,

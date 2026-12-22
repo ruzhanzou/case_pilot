@@ -99,6 +99,7 @@ from casepilot_api.schemas import (
     CaseChangeSetApplyView,
     CaseChangeSetView,
     ChangeSetApplyRequest,
+    ChatPreviewDestination,
     ConversationBindingUpdate,
     ConversationCreate,
     ConversationHistoryPage,
@@ -830,7 +831,7 @@ def _message_view(message: ConversationMessage) -> ConversationMessageView:
         target_case_ids=list(message.target_case_ids),
         related_job_id=message.related_job_id,
         citations=list(message.citations),
-        metadata=dict(message.message_metadata),
+        metadata={k: v for k, v in message.message_metadata.items() if k != "chat_preview_data"},
         created_at=message.created_at,
     )
 
@@ -4293,6 +4294,23 @@ def get_or_create_workspace(
     return _stable_conversation_view(db, existing, expected_collection_id=collection_id)
 
 
+@router.post("/conversations/{conversation_id}/chat-preview/{message_id}/prepare",
+             response_model=ConversationView)
+def prepare_chat_preview(
+    conversation_id: UUID, message_id: UUID, payload: ChatPreviewDestination,
+    account: CurrentAccount, db: DbSession,
+) -> ConversationView:
+    from casepilot_api.chat_preview import prepare_preview
+
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    _require_idle_conversation(db, conversation)
+    prepare_preview(db, account, conversation, message_id, payload)
+    db.flush()
+    view = _conversation_view(db, conversation)
+    db.commit()
+    return view
+
+
 @router.patch(
     "/conversations/{conversation_id}/collection",
     response_model=ConversationView,
@@ -6737,7 +6755,7 @@ def send_message(
     conversation = _ensure_conversation(db, account.id, conversation_id)
     # Preserve submission receipts created before optional composer controls existed.
     excluded = {"client_request_id"}
-    for field in ("enabled_tool_names", "context_build_enabled"):
+    for field in ("enabled_tool_names", "context_build_enabled", "internal_project_id"):
         if getattr(payload, field) is None:
             excluded.add(field)
     fingerprint = sha256(
@@ -6863,8 +6881,12 @@ def _request_context_collection(db, conversation, payload):
     operation = ConversationOperation(
         conversation_id=conversation.id, message_id=user.id, sequence=0,
         intent=user.intent, confidence=1.0, status="awaiting_collection",
-        payload={"action": "build_context", "instruction": user.content,
-                 "reference_binding": capture_reference_binding(db, conversation, payload)},
+        payload={
+            "action": "build_context",
+            "instruction": user.content,
+            "context_project_id": (conversation.context.get("internal_project") or {}).get("id"),
+            "reference_binding": capture_reference_binding(db, conversation, payload),
+        },
     )
     stamp_operation_binding(conversation, operation)
     db.add(operation)
@@ -7009,6 +7031,10 @@ def _send_message(
     payload = _resolve_turn_attachments(db, conversation, payload, codex=codex_freeform)
     if not codex_freeform and not settings.is_agent_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
+    if not _workbench_dispatch and settings.workbench_agent_enabled:
+        from casepilot_api.conversation_projects import bind_project
+
+        bind_project(db, account.id, conversation, payload)
     if queries and not payload.document_ids and not payload.knowledge_source_ids:
         return _catalog_turn(db, account, conversation, payload, queries)
     if payload.context_build_enabled:
@@ -7459,12 +7485,19 @@ def confirm_message_intent(
 
 def _prepare_confirmed_context(db, account, conversation, operation, user):
     """Build the first pack under the confirmed scope. Replacing a pack needs a new choice."""
+    from casepilot_api.conversation_projects import bind_project
     from casepilot_api.models import CollectionContextPack
     from casepilot_api.workbench_tools import run_workbench_turn
 
     request = ConversationMessageCreate.model_validate(_operation_prepared_request(operation, user))
     if not settings.is_conversation_model_allowed(request.model_id):
         raise HTTPException(422, "generation_model_not_configured")
+    project_id = (conversation.context.get("internal_project") or {}).get("id")
+    if ("context_project_id" in operation.payload
+            and operation.payload["context_project_id"] != project_id):
+        raise HTTPException(409, "context_pack_changed")
+    # The confirmed collection name may now identify an otherwise unbound project.
+    bind_project(db, account.id, conversation, request)
     conversation.context = {
         **conversation.context, "context_build_enabled": True, "active_view": "context",
     }

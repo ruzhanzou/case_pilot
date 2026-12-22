@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspaceAdoptions } from "../lib/workspace-case-tags";
-import type { ConversationDto, ConversationMessageDto } from "../lib/casepilot-api";
-import { candidatesForTask, workspaceIsRunning, workspaceJobNeedsWatch, workspaceTasks } from "../lib/workspace-tasks";
+import type { ConversationDto, ConversationMessageDto, ConversationTurnDto } from "../lib/casepilot-api";
+import { candidatesForTask, landingWorkspaceEntry, resultTab, workspaceDestination, workspaceIsRunning, workspaceJobNeedsWatch, workspaceTasks } from "../lib/workspace-tasks";
 
 const message = (id: string, overrides: Partial<ConversationMessageDto> = {}): ConversationMessageDto => ({
   id, role: "assistant", content: id, intent: "CASE_MODIFY", intent_confidence: 1,
@@ -11,6 +11,55 @@ const message = (id: string, overrides: Partial<ConversationMessageDto> = {}): C
 const conversation = (messages: ConversationMessageDto[]): ConversationDto => ({
   id: "conversation", space_id: "space", collection_id: "collection", title: "Tasks", status: "active", context: {},
   messages, test_briefs: [], candidates: [], workflow_runs: [], operation_plan: null, created_at: "", updated_at: "",
+});
+
+const replyTurn = (overrides: Partial<ConversationTurnDto> = {}): ConversationTurnDto => ({
+  conversation_id: "conversation", user_message: message("request", { role: "user" }),
+  assistant_message: message("answer", { intent: "KNOWLEDGE_QA" }), intent: "KNOWLEDGE_QA",
+  intent_confidence: 1, action: { type: "workbench_agent" }, requires_intent_confirmation: false,
+  operation_plan: { status: "completed", current_operation_id: "previous", source_message_id: null, operations: [] },
+  ...overrides,
+});
+
+test("chat, clarification and unsuccessful turns leave the workspace alone", () => {
+  const state = conversation([]);
+  for (const tool of ["query_assets", "search_case_assets"]) {
+    const turn = replyTurn({ assistant_message: message("answer", { intent: "KNOWLEDGE_QA",
+      metadata: { workbench_agent: { receipts: [{ tool }] } } }) });
+    assert.equal(landingWorkspaceEntry(state, turn), undefined);
+    assert.equal(workspaceDestination(turn), undefined);
+  }
+  for (const action of [{ type: "clarification" }, { type: "generation", status: "failed" },
+    { type: "case_query", status: "cancelled" }] as const) {
+    assert.equal(workspaceDestination(replyTurn({ intent: "CASE_REVIEW", action })), undefined);
+  }
+  assert.equal(workspaceDestination(replyTurn({ action: { type: "knowledge_qa", job_id: "answer-job" } })), undefined);
+});
+
+test("only a bound landing conversation hands off a result and the current reply outranks old operations", () => {
+  const state = conversation([]);
+  const query = replyTurn({ intent: "CASE_QUERY", action: { type: "case_query" } });
+  assert.equal(landingWorkspaceEntry({ ...state, collection_id: null }, query), undefined);
+  assert.equal(landingWorkspaceEntry(state, { ...query, requires_intent_confirmation: true }), undefined);
+  assert.deepEqual(landingWorkspaceEntry(state, query), { view: "plan", id: "answer" });
+  assert.deepEqual(workspaceDestination(replyTurn({ action: { type: "coverage" } })), { view: "plan", id: "" });
+  assert.deepEqual(workspaceDestination(replyTurn({ action: { type: "context_pack" } })), { view: "context" });
+  assert.deepEqual(workspaceDestination(replyTurn({ action: { type: "generation" } })), { view: "plan", id: "answer" });
+  assert.deepEqual(workspaceDestination(replyTurn({ action: { type: "change_set" } })), { view: "plan", id: "answer" });
+});
+
+test("history routes briefs, confirmed drafts, queries, reports and changes to their own tabs", () => {
+  const tab = (intent: ConversationMessageDto["intent"], metadata = {}) =>
+    resultTab(workspaceTasks(conversation([message("result", { intent, metadata })]))[0]);
+  assert.equal(tab("CASE_QUERY"), "query");
+  assert.equal(tab("CASE_GENERATE", { brief_operation: "draft" }), "plan");
+  assert.equal(tab("CASE_GENERATE", { artifact_type: "test_brief", brief_version: 1 }), "plan");
+  assert.equal(tab("CASE_GENERATE", { brief_operation: "confirm", brief_version: 1 }), "review");
+  assert.equal(tab("CASE_DELETE", { change_set_id: "changes" }), "review");
+  assert.equal(tab("CASE_REVIEW", { change_set_id: "changes" }), "review");
+  for (const intent of ["CASE_REVIEW", "CASE_DEDUP", "COVERAGE_ANALYZE"] as const) {
+    assert.equal(tab(intent), "quality");
+  }
 });
 
 test("preparing context never creates a case result or an outstanding generation task", () => {

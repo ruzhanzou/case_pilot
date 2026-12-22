@@ -9,6 +9,7 @@ export function agentToolLabels(pick: (english: string, chinese: string) => stri
     load_voice_design_skill: pick("Load generation Skill", "加载生成 Skill"),
     revise_case_drafts: pick("Revise drafts", "更新候选版本"),
     stage_case_drafts: pick("Prepare case drafts", "准备待审草稿"),
+    preview_case_drafts: pick("Prepare cases for workspace review", "准备用例供工作区审阅"),
     generate_case_drafts: pick("Generate case drafts", "生成待审用例"),
     query_playlists: pick("Find playlists", "查询 Playlist"),
     query_space_catalog: pick("Search workspace", "查询空间资产"),

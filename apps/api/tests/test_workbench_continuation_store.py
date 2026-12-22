@@ -81,7 +81,7 @@ async def test_unique_event_outbox_and_rollback_and_short_claim_receipt():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["cancel", "instruction", "selection", "budget"])
+@pytest.mark.parametrize("reason", ["cancel", "instruction", "selection", "project", "budget"])
 async def test_cancel_new_instruction_binding_change_and_budget_fail_closed(reason):
     run_id, cid = await authority()
     with get_session_factory()() as db:
@@ -95,6 +95,10 @@ async def test_cancel_new_instruction_binding_change_and_budget_fail_closed(reas
             conversation = db.get(Conversation, cid)
             conversation.context = {**conversation.context,
                                     "workbench_selection": {"version": 1, "items": []}}
+        elif reason == "project":
+            conversation = db.get(Conversation, cid)
+            conversation.context = {**conversation.context,
+                                    "internal_project": {"id": "example", "name": "Fixture"}}
         else:
             assert not reserve_budget(db, run_id, {"segments": 9})
         db.commit()
