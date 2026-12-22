@@ -6,14 +6,16 @@ import pytest_asyncio
 from casepilot_api.database import get_db_session, get_engine
 from casepilot_api.main import app
 from casepilot_api.models import (
+    AuditEvent,
     CaseCollection,
     CaseProject,
     CollectionCaseMembership,
     Space,
     SpaceMembership,
 )
+from casepilot_api.models import TestCaseRevision as Revision
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 
@@ -67,9 +69,10 @@ async def import_cases(client, collection_id, rows):
 
 
 @pytest.mark.asyncio
-async def test_relations_require_current_membership_and_valid_query(db, client):
+@pytest.mark.parametrize("suffix", ["", "/collections"])
+async def test_relations_require_current_membership_and_valid_query(db, client, suffix):
     _, space_id = await register(client)
-    url = f"/api/v1/spaces/{space_id}/extensions/case-relations"
+    url = f"/api/v1/spaces/{space_id}/extensions/case-relations{suffix}"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as other:
         assert (await other.get(url)).status_code == 401
         await register(other)
@@ -83,6 +86,81 @@ async def test_relations_require_current_membership_and_valid_query(db, client):
     db.delete(membership)
     db.flush()
     assert (await client.get(url)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_collection_rows_include_empty_and_order_by_latest_activity(db, client):
+    _, space_id = await register(client)
+    url = f"/api/v1/spaces/{space_id}/extensions/case-relations/collections"
+    original = db.scalar(select(CaseCollection).where(CaseCollection.space_id == space_id))
+    page = (await client.get(url, params={"tab": "other"})).json()
+    assert page["total"] == 1 and page["items"][0]["case_count"] == 0
+    assert page["items"][0]["updated_at"] == page["items"][0]["created_at"]
+    created = (
+        await client.post(
+            f"/api/v1/spaces/{space_id}/collections",
+            json={"name": "Empty %_A", "custom_fields": {"fr_number": "0007"}},
+        )
+    ).json()
+    empty = {
+        "id": created["id"],
+        "name": "Empty %_A",
+        "case_count": 0,
+        "created_at": created["created_at"],
+        "updated_at": created["created_at"],
+        "fr_numbers": ["0007"],
+    }
+    assert (await client.get(url)).json() == {"items": [empty], "total": 1}
+    first, _, deleted = await import_cases(
+        client,
+        original.id,
+        [
+            ("One", {"fr_number": "  FR-003\n"}),
+            ("Two", {}),
+            ("Deleted", {"fr_number": "FR-004"}),
+        ],
+    )
+    assert (await client.delete(f"/api/v1/test-cases/{deleted['id']}")).status_code == 204
+    filtered = (await client.get(url, params={"q": "  fr-003 "})).json()
+    assert filtered["total"] == 1
+    row = filtered["items"][0]
+    assert row["id"] == str(original.id)
+    assert row["fr_numbers"] == ["FR-003"] and row["case_count"] == 2
+    assert datetime.fromisoformat(row["updated_at"]) == db.scalar(
+        select(func.max(CollectionCaseMembership.created_at)).where(
+            CollectionCaseMembership.collection_id == original.id,
+            CollectionCaseMembership.test_case_id != UUID(deleted["id"]),
+        )
+    )
+    assert (await client.get(url, params={"tab": "other"})).json() == {"items": [], "total": 0}
+    assert (await client.get(url, params={"q": "%_"})).json() == {"items": [empty], "total": 1}
+    for offset, expected in enumerate([row, empty]):
+        result = await client.get(url, params={"offset": offset, "limit": 1})
+        assert result.json() == {"items": [expected], "total": 2}
+    assert (await client.get(url, params={"offset": 2})).json() == {"items": [], "total": 2}
+
+    changed = await client.patch(f"/api/v1/collections/{created['id']}", json={"name": "Renamed"})
+    assert changed.status_code == 200
+    latest = (await client.get(url)).json()["items"][0]
+    assert latest["name"] == "Renamed"
+    assert datetime.fromisoformat(latest["updated_at"]) == db.scalar(
+        select(AuditEvent.created_at).where(
+            AuditEvent.resource_id == UUID(created["id"]), AuditEvent.action == "collection.updated"
+        )
+    )
+    revised = await client.patch(
+        f"/api/v1/test-cases/{first['id']}",
+        json={
+            "title": "Updated",
+            "steps": first["steps"],
+            "base_revision_id": first["current_revision_id"],
+        },
+    )
+    assert revised.status_code == 200
+    latest = (await client.get(url)).json()["items"][0]
+    assert latest["id"] == str(original.id) and latest["created_at"] == row["created_at"]
+    revision = db.get(Revision, UUID(revised.json()["current_revision_id"]))
+    assert datetime.fromisoformat(latest["updated_at"]) == revision.created_at
 
 
 @pytest.mark.asyncio
@@ -145,6 +223,47 @@ async def test_relations_use_current_cases_and_literal_search(db, client):
 
 
 @pytest.mark.asyncio
+async def test_collection_number_follows_membership_without_overwriting_imported_numbers(client):
+    _, space_id = await register(client)
+    url = f"/api/v1/spaces/{space_id}/extensions/case-relations"
+    created = await client.post(
+        f"/api/v1/spaces/{space_id}/collections",
+        json={"name": "Reservations", "custom_fields": {"fr_number": " 0007 "}},
+    )
+    assert created.status_code == 201, created.text
+    collection_id = created.json()["id"]
+    item = f"/api/v1/collections/{collection_id}"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as outsider:
+        assert (await outsider.patch(item, json={"custom_fields": {}})).status_code == 401
+        await register(outsider)
+        assert (await outsider.patch(item, json={"custom_fields": {}})).status_code == 403
+    inherited, same, explicit = await import_cases(
+        client,
+        collection_id,
+        [
+            ("Inherited", {}),
+            ("Same", {"fr_number": "0007"}),
+            ("Explicit", {"fr_number": "FR-2"}),
+        ],
+    )
+    page = (await client.get(url, params={"q": "0007"})).json()
+    assert {item["id"]: item["fr_numbers"] for item in page["items"]} == {
+        inherited["id"]: ["0007"],
+        same["id"]: ["0007"],
+        explicit["id"]: ["0007", "FR-2"],
+    }
+    assert (await client.get(url, params={"tab": "other"})).json()["total"] == 0
+    assert (await client.patch(item, json={"custom_fields": {}})).status_code == 200
+    remaining = (await client.get(url)).json()["items"]
+    assert {row["id"]: row["fr_numbers"] for row in remaining} == {
+        same["id"]: ["0007"],
+        explicit["id"]: ["FR-2"],
+    }
+    unlinked = (await client.get(url, params={"tab": "other"})).json()["items"]
+    assert [row["id"] for row in unlinked] == [inherited["id"]]
+
+
+@pytest.mark.asyncio
 async def test_project_relations_are_deduplicated_before_pagination_and_scoped(db, client):
     account_id, space_id = await register(client)
     url = f"/api/v1/spaces/{space_id}/extensions/case-relations"
@@ -163,7 +282,12 @@ async def test_project_relations_are_deduplicated_before_pagination_and_scoped(d
             ("E", other.id, None, "fr_test", "Foreign", []),
         ]
     ):
-        item = CaseCollection(space_id=scope, name=name, deleted_at=deleted_at)
+        item = CaseCollection(
+            space_id=scope,
+            name=name,
+            deleted_at=deleted_at,
+            custom_fields={"fr_number": f"collection-{name}"},
+        )
         db.add(item)
         db.flush()
         db.add(
@@ -191,5 +315,25 @@ async def test_project_relations_are_deduplicated_before_pagination_and_scoped(d
         "B",
         "C",
     }
-    assert page["items"][0]["fr_numbers"] == ["11", "9", "FR-3", "FR-5"]
+    assert page["items"][0]["fr_numbers"] == [
+        "11",
+        "9",
+        "FR-3",
+        "FR-5",
+        "collection-A",
+        "collection-B",
+        "collection-C",
+    ]
     assert (await client.get(url, params={"tab": "other"})).json() == {"items": [], "total": 0}
+    # Sharing a case doesn't share collection or project numbers between collections.
+    collections = f"{url}/collections"
+    page = (await client.get(collections)).json()
+    assert page["total"] == 3
+    assert all(item["case_count"] == 1 for item in page["items"])
+    assert {item["name"]: item["fr_numbers"] for item in page["items"]} == {
+        "A": ["9", "FR-5", "collection-A"],
+        "B": ["11", "collection-B"],
+        "C": ["9", "FR-3", "collection-C"],
+    }
+    unlinked = (await client.get(collections, params={"tab": "other"})).json()
+    assert unlinked["total"] == 1 and unlinked["items"][0]["id"] == str(collection.id)

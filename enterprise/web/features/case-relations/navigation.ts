@@ -1,6 +1,6 @@
 export const slug = "case-relations";
-export const title = { en: "Case relationships", "zh-CN": "用例关系" };
+export const title = { en: "Case assets", "zh-CN": "用例资产" };
 
-export function casePath(collectionId: string, caseId: string) {
-  return `/cases/${encodeURIComponent(collectionId)}/${encodeURIComponent(caseId)}`;
+export function collectionPath(collectionId: string) {
+  return `/cases/${encodeURIComponent(collectionId)}`;
 }

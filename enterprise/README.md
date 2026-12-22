@@ -2,11 +2,20 @@
 
 内部团队在仓库根目录的 `enterprise/` 开发。主线只自动加载两个可选入口，[Web 加载器](../apps/web/extensions/installed.ts) 读取 `enterprise/web/register.tsx`，[API 加载器](../apps/api/src/casepilot_api/extensions.py) 读取 `enterprise/api/register.py`。第一次自建功能时，只需创建本次业务需要的入口，可直接使用自己的模块名。已有入口就追加注册。**仅新建功能目录不会自动上线。**
 
-## 用例关系
+## 用例资产与 FR 关系
 
-在「用例集合」导入窗口填写 FR number，或在对话上传 Excel 后回答待发送区的编号提示。识别 `FR number`、`FR`、`FR No.`、`FR ID` 和 `FR 编号` 列。每行自带的编号优先，手填编号只补空行。编号以文本保存，建议将长编号列设置为文本。
+点击侧栏第三项叠层图标进入「用例资产」。页面默认打开 `/cases` 的 FR 页签，Other 页签地址为 `/cases/views/other`。旧书签 `/case-relations` 和 `/case-relations/other` 仍可打开相应页签。侧栏不再单列「用例关系」，Playlist 和执行任务各自保留独立入口。
 
-侧栏「用例关系」的 [Web 注册](web/register.tsx) 和 [API 注册](api/register.py) 分别接入列表和查询。访问 `/case-relations` 查看当前空间已关联 FR 的用例，`/case-relations/other` 查看未关联的用例。编号来源包括导入值、所属项目的 FR 目标和已关联 FR。搜索支持编号、标题和集合名，点击用例可打开详情。查询通过 `GET /api/v1/spaces/{space_id}/extensions/case-relations` 读取本地关系，不向外部系统写入。
+列表每行是一个用例集，空集合也会列出。支持按集合名或 FR 编号搜索，显示用例数、创建时间和更新时间。更新时间取创建、集合编辑、现有用例加入及当前版本修订记录中的最新时间，按时间倒序排列。点击整行进入 `/cases/<collectionId>`，点击具体用例进入 `/cases/<collectionId>/<caseId>`。「返回用例资产」回到进入集合前的页签。
+
+- **集合编号** 在「创建用例集合」或「编辑集合」中选填一个 FR 编号。也可在对话确认新建、确认创建提案或从 Excel 新建集合时填写。保存后可按编号搜索集合。集合内已有和后续加入的用例都会关联该编号，清空时仅解除这一来源的关联。
+- **导入编号** Excel 识别 `FR number`、`FR`、`FR No.`、`FR ID` 和 `FR 编号` 列。在预览窗口补填的编号只用于空白行，和新建集合的编号分开保存。编号按文本保存，建议将长编号列设置为文本。
+- **分类规则** 汇总该集合的编号、成员用例的导入编号、所属项目的 FR 目标和已关联 FR。任一来源有编号就归入 FR，重复编号只显示一次。其余集合归入 Other。共享用例不会带入其他集合的项目或集合编号。
+- **接口** [Web 注册](web/register.tsx) 声明首页和字段，[API 注册](api/register.py) 提供集合列表 `GET /api/v1/spaces/{space_id}/extensions/case-relations/collections`，保留按用例查询的 `GET /api/v1/spaces/{space_id}/extensions/case-relations`。两者只读取当前空间的本地关系。
+
+升级已有数据库时，先在仓库根目录运行 `.venv/bin/alembic -c apps/api/alembic.ini upgrade head`，再重启 Web、API 和工作台 worker。迁移 `20261217_0044` 给旧集合设置空字段，保留原有项目和导入关联。
+
+启动隔离的 Web 和 API 后，设置 `CASEPILOT_E2E_BASE_URL`、`CASEPILOT_E2E_API_URL`，在仓库根目录运行 `pnpm --dir apps/web exec playwright test --config ../../enterprise/web/tests`。浏览器验收会注册临时账号，并检查集合创建、关系查询、详情跳转、清空编号和 Playlist 入口。
 
 ## 我要改什么，文件放哪里
 

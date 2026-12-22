@@ -4,4 +4,5 @@ import { caseRelations } from "./features/case-relations";
 export default {
   routes: [caseRelations.route],
   caseImportFields: [caseRelations.frNumber],
+  collectionFields: [caseRelations.collectionFr],
 } satisfies WebExtensions;
