@@ -13,7 +13,7 @@ import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters } from "@/lib/case-filters";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { filterWorkbenchCases, workbenchPlaylistCases } from "@/lib/workbench-case-list";
-import { workspaceAdoptions, candidateStage, formalCaseStage, filterCaseTags, type CaseTagFilter } from "@/lib/workspace-case-tags";
+import { workspaceAdoptions, candidateOrigin, candidateStage, formalCaseOrigin, formalCaseStage, filterCaseTags, type CaseTagFilter } from "@/lib/workspace-case-tags";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
 import { AdoptionActions } from "@/components/adoption-actions";
 import { CandidateReviewNotice } from "@/components/candidate-review-notice";
@@ -23,7 +23,7 @@ import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
 import { CollectionReferencePanel } from "@/components/collection-reference-panel";
 import { attachmentAccept, clipboardImages, isImageAttachment, isVideoAttachment } from "@/lib/image-attachments";
-import { CaseSource, type AssetProvenance } from "@/components/workspace-case-sources";
+import { CandidateSource, CaseSource, type AssetProvenance } from "@/components/workspace-case-sources";
 import { CompactModificationConfirmation } from "@/components/compact-modification-confirmation";
 import { GenerationAssets } from "@/components/generation-assets";
 import { candidateBrief, codexTestPoints } from "@/lib/candidate-planning";
@@ -585,7 +585,7 @@ export function CaseWorkbench({
   const draftPoints = useMemo(() => new Map(candidates
     .filter(row => row.ref.startsWith("codex-"))
     .map(row => [row.id, codexTestPoints(workspace?.messages ?? [], row)])), [candidates, workspace?.messages]);
-  const { caseIds: adoptedIds, byCandidate } = useMemo(() => workspaceAdoptions(workspace, cases), [workspace, cases]);
+  const { caseIds: adoptedIds, byCandidate, adoptedDrafts } = useMemo(() => workspaceAdoptions(workspace, cases), [workspace, cases]);
   // Keep adopted cases accessible during a partial commit, without adding them
   // to the draft array used by the mind map, AI review or the commit action.
   const collectionRows = useMemo(() => visibleCases === candidateCases
@@ -594,6 +594,7 @@ export function CaseWorkbench({
   const listCases = useMemo(() => visibleCases === candidateCases && !includeExisting
     ? collectionRows.filter(row => draftsById.has(row.id) || adoptedIds.has(row.id))
     : collectionRows, [visibleCases, candidateCases, collectionRows, draftsById, includeExisting, adoptedIds]);
+  const sharedModule = listCases.length > 1 && listCases.every(row => row.module === listCases[0].module);
   const queryRows = useMemo(() => collectionRows.map(row => {
     const draft = draftsById.get(row.id);
     return draft?.candidate.ref.startsWith("codex-")
@@ -603,6 +604,14 @@ export function CaseWorkbench({
     const draft = draftsById.get(item.id);
     return draft ? candidateStage(draft.candidate, workspace)
       : formalCaseStage(item, adoptedIds.has(item.id), sourceProvenance[item.id]);
+  };
+  const listTags = (item: TestCaseDto) => {
+    const stage = listStage(item);
+    const adopted = adoptedDrafts.get(item.id);
+    const origin = stage !== "adopted" ? undefined : adopted
+      ? candidateOrigin(adopted, workspace)
+      : formalCaseOrigin(item, sourceProvenance[item.id]);
+    return <CaseTags stage={stage} origin={origin} />;
   };
   const searchedCases = useMemo(() => filterWorkbenchCases(
     listCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints, draftNumbers,
@@ -4343,6 +4352,8 @@ export function CaseWorkbench({
                 {filteredCases.map((testCase) => {
                   const draft = draftsById.get(testCase.id);
                   const candidate = draft?.candidate;
+                  const adopted = adoptedDrafts.get(testCase.id);
+                  const codex = candidate?.ref.startsWith("codex-");
                   return (
                     <div
                       key={testCase.id}
@@ -4377,20 +4388,22 @@ export function CaseWorkbench({
                         <span className="principle-case-row__main">
                           <span className="case-row-title">
                             <strong title={testCase.title}>{testCase.title}</strong>
-                            <CaseTags stage={listStage(testCase)} />
                           </span>
-                          <span className="case-row-meta">
+                          {listTags(testCase)}
+                          {candidate && codex &&
+                            <DraftPoint compact candidate={candidate} point={draftPoints.get(candidate.id) ?? ""} />}
+                          <span className="case-row-meta" title={codex ? testCase.module : undefined}>
                             <span>
                               <span className="principle-case-row__key">
-                                {candidate?.ref.startsWith("codex-")
+                                {codex
                                   ? pick("Draft ", "候选 ") + draft?.number
                                   : <CaseIdentifier item={testCase} />}
                               </span>
                               {candidate && ` · v${candidate.version}`}
                             </span>
-                            <span title={testCase.module}>{testCase.module || pick("Uncategorized", "未分类")}</span>
-                            {candidate?.ref.startsWith("codex-") &&
-                              <DraftPoint compact candidate={candidate} point={draftPoints.get(candidate.id) ?? ""} />}
+                            {(!codex || !sharedModule) &&
+                              <span className="case-row-module" title={testCase.module}>{testCase.module || pick("Uncategorized", "未分类")}</span>}
+                            {adopted && workspace && <CandidateSource candidate={adopted} conversation={workspace} />}
                           </span>
                         </span>
                         <i
@@ -4399,9 +4412,8 @@ export function CaseWorkbench({
                           {testCase.priority}
                         </i>
                       </button>
-                      {!!(testCase.source_refs?.length || candidate?.snapshot.reference_cases?.length || sourceProvenance[testCase.id]) &&
-                        <CaseSource compact item={testCase} provenance={sourceProvenance[testCase.id]}
-                        draft={candidate?.snapshot} />}
+                      <CaseSource compact item={testCase} provenance={sourceProvenance[testCase.id]}
+                        candidate={candidate ?? adopted} />
                       {candidate && !!candidate.snapshot.test_point_ids?.length && workspace && !candidate.ref.startsWith("codex-") && <CandidatePointLinks candidate={candidate} conversation={workspace} onOpen={(version, pointId) => { setPlanningFocusPointId(pointId); selectBriefVersion(version); setBriefView("map"); }} />}
                       {!candidate && workspace?.planning_case_links?.some(link => link.test_case_id === testCase.id) && <div className="case-row-point-links" aria-label={pick("Linked test points", "用例关联测试点")}><span className="point-links-label">{pick("Test points", "测试点")}</span>
                         {(workspace?.planning_case_links ?? []).filter(link => link.test_case_id === testCase.id).map(link => {
@@ -4564,14 +4576,14 @@ export function CaseWorkbench({
               )}
               {!editingCandidate && <>
                 <h2>{selectedCase.title}</h2>
-                <CaseTags stage={listStage(selectedCase)} />
+                {listTags(selectedCase)}
                 {candidateDraft?.ref.startsWith("codex-") &&
                   <DraftPoint candidate={candidateDraft} point={draftPoints.get(candidateDraft.id) ?? ""} />}
                 <ReviewCaseContent item={candidateDraft?.snapshot ?? selectedCase} />
                 {candidateDraft && candidateSaveMessage && <p role="status">{candidateSaveMessage}</p>}
               </>}
-              {(selectedCase.source_refs?.length > 0 || !!candidateDraft?.snapshot.reference_cases?.length || !!sourceProvenance[selectedCase.id]) &&
-                <CaseSource item={selectedCase} provenance={sourceProvenance[selectedCase.id]} draft={candidateDraft?.snapshot} />}
+              <CaseSource item={selectedCase} provenance={sourceProvenance[selectedCase.id]}
+                candidate={candidateDraft ?? adoptedDrafts.get(selectedCase.id)} />
               {candidateDraft && !candidateDraft.ref.startsWith("codex-") && !!candidateDraft.snapshot.test_point_ids?.length && workspace && <CandidatePointLinks candidate={candidateDraft} conversation={workspace} onOpen={(version, pointId) => { setPlanningFocusPointId(pointId); selectBriefVersion(version); setBriefView("map"); setInspectorHidden(true); }} />}
               {!candidateDraft && workspace?.planning_case_links?.some(link => link.test_case_id === selectedCase.id) && <section className="case-point-links" aria-label={pick("Linked test points", "关联测试点")}>
                 <strong>{pick("Linked test points", "关联测试点")}</strong>

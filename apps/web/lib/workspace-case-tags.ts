@@ -1,53 +1,80 @@
-import { candidateBrief } from "./candidate-planning";
+import { candidateBrief, codexGeneration } from "./candidate-planning";
 import type { ConversationDto, ConversationMessageDto, TestCaseDto, WorkspaceCandidateDto } from "./casepilot-api";
 import { pointAction } from "./planning-consumption";
 
 export type CaseStage = "generate" | "adopted" | "reuse";
+export type CaseOrigin = "generate" | "reuse" | "adapted" | "import";
 export type CaseTagFilter = "all" | CaseStage;
 type AdoptionSource = {
   collection_id: string | null;
+  candidate_history?: WorkspaceCandidateDto[];
   messages: Pick<ConversationMessageDto, "role" | "status" | "metadata" | "target_case_ids">[];
 };
 
 // The planner stores a structured origin alongside ordinary excerpts. Uploaded
 // text (even JSON) and requirement citations alone do not identify a reused case.
-function hasReuseReference(item: Pick<TestCaseDto, "source_refs">) {
-  return item.source_refs?.some(ref => {
-    if (!ref.excerpt?.startsWith("{")) return false;
+function referenceOrigin(item: Pick<TestCaseDto, "source_refs">): CaseOrigin | undefined {
+  let origin: CaseOrigin | undefined;
+  for (const ref of item.source_refs ?? []) {
+    if (!ref.excerpt?.startsWith("{")) continue;
     try {
       const { source_key, action } = JSON.parse(ref.excerpt);
-      if (typeof source_key !== "string" || !/^(asset|excel):.+/.test(source_key)) return false;
-      return (action === "reuse" && ref.label?.startsWith("复用 · ")) ||
-        (action === "modify" && ref.label?.startsWith("修改参考 · ")) ||
-        (action === "reference" && /^(asset|candidate|upload):/.test(ref.locator ?? ""));
+      if (typeof source_key !== "string" || !/^(asset|excel):.+/.test(source_key)) continue;
+      if (action === "modify" && ref.label?.startsWith("修改参考 · ")) return "adapted";
+      if ((action === "reuse" && ref.label?.startsWith("复用 · ")) ||
+          (action === "reference" && /^(asset|candidate|upload):/.test(ref.locator ?? ""))) origin = "reuse";
     } catch {
-      return false;
+      continue;
     }
-  });
+  }
+  return origin;
 }
 
-export function candidateStage(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseStage | undefined {
-  if (candidate.status === "incorporated") return "adopted";
-  if (candidate.status !== "candidate" || candidate.ref.startsWith("upload-")) return;
+export function candidateOrigin(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseOrigin | undefined {
+  if (candidate.status !== "candidate" && candidate.status !== "incorporated") return;
+  if (candidate.ref.startsWith("upload-")) return "import";
   const { snapshot } = candidate;
   if (snapshot.reference_excel || snapshot.reference_cases?.length) return "reuse";
   // Codex records references in the snapshot. Its source excerpts can contain
   // arbitrary user content, and point IDs restart independently in each batch.
-  if (candidate.ref.startsWith("codex-")) return "generate";
+  if (candidate.ref.startsWith("codex-")) {
+    // Older incorporated snapshots can lack the structured reference fields.
+    if (candidate.status === "incorporated" && conversation && candidate.generation_job_id) {
+      const batch = codexGeneration(conversation.messages, candidate.generation_job_id);
+      if (batch?.mode === "reference" || batch?.mode === "reference_excel") {
+        const members = batch.candidate_ids;
+        if (members === undefined || (Array.isArray(members) && members.includes(candidate.id))) return "reuse";
+      }
+    }
+    return "generate";
+  }
   const planning = conversation && candidateBrief(conversation, candidate)?.content.planning;
   const ids = snapshot.test_point_ids ?? [];
   if (planning?.reuse && ids.length) {
-    const reused = ids.some(id => planning.test_points.some(point => point.id === id) &&
-      ["reuse", "modify", "copy"].includes(pointAction(planning, id)));
-    if (reused) return "reuse";
+    const actions = ids.filter(id => planning.test_points.some(point => point.id === id))
+      .map(id => pointAction(planning, id));
+    if (actions.includes("modify")) return "adapted";
+    if (actions.includes("reuse") || actions.includes("copy")) return "reuse";
     if (ids.every(id => planning.reuse?.user_choices?.[id] === "new")) return "generate";
   }
-  return hasReuseReference(snapshot) ? "reuse" : "generate";
+  return referenceOrigin(snapshot) ?? "generate";
+}
+
+export function candidateStage(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseStage | undefined {
+  if (candidate.status === "incorporated") return "adopted";
+  const origin = candidateOrigin(candidate, conversation);
+  if (origin === "import") return;
+  return origin === "adapted" ? "reuse" : origin;
+}
+
+export function formalCaseOrigin(item: TestCaseDto, provenance?: { revision: string }): CaseOrigin | undefined {
+  return referenceOrigin(item) ??
+    (provenance?.revision && provenance.revision === item.current_revision_id ? "reuse" : undefined);
 }
 
 export function formalCaseStage(item: TestCaseDto, adopted: boolean, provenance?: { revision: string }): CaseStage | undefined {
   if (adopted) return "adopted";
-  if (provenance?.revision || hasReuseReference(item)) return "reuse";
+  if (provenance?.revision || referenceOrigin(item)) return "reuse";
 }
 
 // A commit can reuse an existing case. Neither the title nor the source proves
@@ -55,9 +82,11 @@ export function formalCaseStage(item: TestCaseDto, adopted: boolean, provenance?
 export function workspaceAdoptions(workspace: AdoptionSource | null, cases: TestCaseDto[]) {
   const caseIds = new Set<string>();
   const byCandidate = new Map<string, { version: number; current?: TestCaseDto }>();
+  const adoptedDrafts = new Map<string, WorkspaceCandidateDto>();
   const collection = workspace?.collection_id;
-  if (!collection) return { caseIds, byCandidate };
+  if (!collection) return { caseIds, byCandidate, adoptedDrafts };
   const local = new Map(cases.filter(item => item.collection_ids?.includes(collection)).map(item => [item.id, item]));
+  const history = new Map(workspace.candidate_history?.map(row => [row.id, row]));
   for (const message of workspace.messages) {
     const { action, collection_id, adopted } = message.metadata;
     if (message.role !== "assistant" || message.status !== "completed" || action !== "candidates_committed" ||
@@ -70,13 +99,16 @@ export function workspaceAdoptions(workspace: AdoptionSource | null, cases: Test
       if (!receipt?.candidate_id || receipt.case_id !== id) continue;
       // Keep the historical snapshot readable, but only let it select the exact
       // revision approved by the user.
-      byCandidate.set(receipt.candidate_id, {
-        version: receipt.version,
-        current: receipt.revision_id && item?.current_revision_id === receipt.revision_id ? item : undefined,
-      });
+      const current = receipt.revision_id && item?.current_revision_id === receipt.revision_id ? item : undefined;
+      byCandidate.set(receipt.candidate_id, { version: receipt.version, current });
+      const draft = history.get(receipt.candidate_id);
+      if (current && collection_id === collection && draft?.status === "incorporated" &&
+          Number.isInteger(receipt.version) && draft.version === receipt.version) {
+        adoptedDrafts.set(id, draft);
+      }
     }
   }
-  return { caseIds, byCandidate };
+  return { caseIds, byCandidate, adoptedDrafts };
 }
 
 // Count after text/field filters. Selection and adoption scope are independent.

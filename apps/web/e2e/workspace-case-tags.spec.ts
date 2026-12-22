@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { ConversationTarget } from "../lib/casepilot-api";
 
-async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = false, extraTitles: string[] = []) {
+async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = false, extraTitles: string[] = [], adoptedExample?: string) {
   if (locale) await page.addInitScript(value => localStorage.setItem("casepilot.locale.v1", value), locale);
   const collection = { id: "library", space_id: "space", name: "Library / Book reservations", lifecycle_status: "maintenance", case_count: 2, mind_map_notes: [] };
   const titles = [
@@ -22,6 +22,8 @@ async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = f
   }));
   const saved = { ...history[0].snapshot, id: "saved", case_key: "LIB-01", current_revision_id: "r1",
     collection_ids: ["library"], revision_number: 1, source: "manual" };
+  // Only the historical draft retains the examples used for generation.
+  if (adoptedExample) history[0].snapshot.reference_cases = [{ ref: "asset:example", version: "r2", label: adoptedExample }];
   const messages: Record<string, unknown>[] = [
     { id: "request", role: "user", content: "Generate test cases for book reservations and the waiting list." },
     { id: "generated", role: "assistant", content: `${titles.length} cases are ready for review.`, intent: "KNOWLEDGE_QA",
@@ -130,6 +132,12 @@ test("a laptop fits eight full rows in case review and the list, even while edit
   const rows = page.locator(".principle-case-row");
   await expectEightRows(rows);
   const draft = rows.filter({ hasText: "Join the waitlist" });
+  await expect(draft.locator(".draft-point")).toBeVisible();
+  expect(await draft.evaluate(row => {
+    const title = row.querySelector("strong")!.getBoundingClientRect();
+    const point = row.querySelector(".draft-point")!.getBoundingClientRect();
+    return point.left === title.left && point.top > title.bottom;
+  })).toBe(true);
   const selection = draft.getByRole("checkbox", { name: /Revise or reference/ });
   await expect(selection).toBeChecked();
   await draft.getByRole("button", { name: /^Edit / }).click();
@@ -225,6 +233,7 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await expect(detail).toHaveCount(0);
   expect(resizeErrors).toEqual([]);
   await expect(rows).toHaveCount(1);
+  await expect(rows.locator('[data-case-origin="generate"]')).toBeVisible();
   await expect(rows.getByRole("checkbox")).toHaveCount(0);
   await rows.getByRole("button", { name: "Select codex-batch-1" }).click();
   await expect.poll(() => changes[1]?.at(-1)).toEqual({ kind: "case", case_ids: ["saved"] });
@@ -261,10 +270,44 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await expect(list.locator(".principle-case-row")).toHaveCount(1);
   await expect(list).toContainText("Release an expired reservation");
   await page.locator(".workbench-case-filter").getByRole("button", { name: /Adopted/ }).click();
+  await expect(list.locator('[data-case-origin="generate"]')).toBeVisible();
   await list.getByRole("button", { name: /Reserve an available book/ }).click();
   await expect(page.locator(".principle-inspector h2")).toHaveText("Reserve an available book");
+  await expect(page.locator('.principle-inspector [data-case-origin="generate"]')).toBeVisible();
   await expect(list.locator(".draft-choice")).toHaveCount(0);
   expect(changes).toHaveLength(2);
+  expect(writes).toEqual([]);
+});
+
+test("adopted cases retain their source and examples in review, list and mobile details", async ({ page }, info) => {
+  const { writes } = await openBatch(page, "en", false, [], "LIB-09 · Overnight pickup");
+  const review = page.locator(".task-result-cases");
+  const adopted = review.locator('summary[data-review-item]').filter({ hasText: "Reserve an available book" });
+  await expect(adopted.locator('[data-case-tag="adopted"]')).toBeVisible();
+  await expect(adopted.locator('[data-case-origin="reuse"]')).toBeVisible();
+  await adopted.locator("strong").click();
+  await expect(page.getByRole("dialog").locator('[data-case-origin="reuse"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  const list = page.locator(".principle-case-list");
+  const row = list.locator(".principle-case-row").filter({ hasText: "Reserve an available book" });
+  await expect(row.locator(".task-source-document")).toHaveText("Source · LIB-09 · Overnight pickup");
+  await expect(page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse.*1/ })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("origins.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Results & review" }).click();
+  await page.locator(".workbench-case-filter").getByRole("button", { name: /Adopted.*1/ }).click();
+  await expect(list.locator(".principle-case-row")).toHaveCount(1);
+  await expect(row.locator('[data-case-tag="adopted"]')).toBeInViewport();
+  await expect(row.locator('[data-case-origin="reuse"]')).toBeInViewport();
+  expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await row.getByTestId("case-source-details").locator("summary").click();
+  await expect(row.getByTestId("case-source-details").getByText("LIB-09 · Overnight pickup", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("origins-mobile.png"), animations: "disabled" });
+  await row.locator("strong").click();
+  const source = page.locator(".principle-inspector").getByTestId("case-source-details");
+  await source.locator("summary").click();
+  await expect(source.getByText("LIB-09 · Overnight pickup")).toBeVisible();
   expect(writes).toEqual([]);
 });
 

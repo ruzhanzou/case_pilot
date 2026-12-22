@@ -4,17 +4,16 @@ import { CaseFilterBar } from "@/components/case-filter-bar";
 import { CandidateEditorFields, canSaveCandidate } from "@/components/candidate-editor-fields";
 import { ChevronRight, MessageSquare, Pencil, Sparkles, SquareCheck } from "lucide-react";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
-import { candidateStage, filterCaseTags, type CaseTagFilter, type workspaceAdoptions } from "@/lib/workspace-case-tags";
+import { candidateOrigin, candidateStage, filterCaseTags, type CaseTagFilter, type workspaceAdoptions } from "@/lib/workspace-case-tags";
 import { draftNumberInQuery } from "@/lib/workbench-case-list";
 import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
 import { useTaskCaseNavigation } from "@/lib/use-case-navigation";
 
 
-import { CaseSource } from "@/components/workspace-case-sources";
+import { CandidateSource, CaseSource } from "@/components/workspace-case-sources";
 import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-links";
 import { useRef, useState } from "react";
-import { candidateBrief, codexTestPoints } from "@/lib/candidate-planning";
-import { pointAction } from "@/lib/planning-consumption";
+import { codexTestPoints } from "@/lib/candidate-planning";
 import { CaseReviewDrawer, ReviewCaseContent, ReviewDisclosure } from "@/components/case-review-drawer";
 import { CaseIdentifier } from "@/components/case-automation";
 import type { GenerationStage, ConversationDto, ConversationTarget, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
@@ -313,6 +312,7 @@ export function CaseTaskArtifacts({
         const rowId = codex && !formal ? null : identifier;
         const rowModule = showModule ? candidate.snapshot.module : null;
         const rowStage = showStage ? stage : undefined;
+        const origin = stage === "adopted" ? candidateOrigin(candidate, conversation) : undefined;
         const pointCount = candidate.snapshot.test_point_ids?.length ?? 0;
         const priority = candidate.snapshot.priority;
         const status = statusLabels[candidate.status];
@@ -323,7 +323,7 @@ export function CaseTaskArtifacts({
                 {rowId && <span title={candidate.ref}>{rowId}</span>}
                 {rowModule && <span title={rowModule}>{rowModule}</span>}
               </span>}
-              <CaseTags stage={rowStage} />
+              <CaseTags stage={rowStage} origin={origin} />
             </span>}
             <strong className="task-candidate-title" title={candidate.snapshot.title}>{candidate.snapshot.title}</strong>
             <span className="task-candidate-context">
@@ -382,10 +382,9 @@ export function CaseTaskArtifacts({
               <CandidateEditorFields focusTitle candidate={editing} onChange={draft => { setSaveError(""); onDraftChange(draft); }} />
             </fieldset> : <>
               {codex && <DraftPoint candidate={candidate} point={codexTestPoints(conversation.messages, candidate)} />}
-              <ReviewCaseContent item={candidate.snapshot} badge={<CaseTags stage={stage} />} />
+              <ReviewCaseContent item={candidate.snapshot} badge={<CaseTags stage={stage} origin={origin} />} />
             </>}
-            {!!(candidate.snapshot.source_refs?.length || candidate.snapshot.reference_cases?.length) &&
-              <CaseSource draft={candidate.snapshot} item={{ case_key: candidate.ref, source_refs: candidate.snapshot.source_refs }} />}
+            <CaseSource candidate={candidate} />
             {!codex && pointCount > 0 && <CandidatePointLinks candidate={candidate} conversation={conversation}
               onOpen={(version, point) => { review.dismiss(); onPoint(version, point); }} />}
           </CaseReviewDrawer>
@@ -393,24 +392,6 @@ export function CaseTaskArtifacts({
       })}
     </section>}
   </div>;
-}
-
-
-function CandidateSource({ candidate, conversation }: Pick<Props, "conversation"> & { candidate: WorkspaceCandidateDto }) {
-  const planning = candidateBrief(conversation, candidate)?.content.planning;
-  const sources = (candidate.snapshot.test_point_ids ?? []).flatMap(id => {
-    if (!planning?.test_points.some(point => point.id === id) || ["new", "exclude"].includes(pointAction(planning, id))) return [];
-    const source = planning.reuse?.decisions.find(item => item.point_id === id)?.source;
-    return source ? [source] : [];
-  });
-  const refs = sources.length ? sources : candidate.snapshot.source_refs ?? [];
-  // The drawer retains the original request. Keep the row for document and case references.
-  const labels = [...new Set(refs.filter(ref => !ref.locator?.startsWith("conversation_message:"))
-    .map(ref => [ref.label, ref.locator].filter(Boolean).join(" / ")).filter(Boolean))];
-  if (!labels.length) return null;
-  return <span className="task-source-document" title={labels.join("；")}>
-    {labels[0]}{labels.length > 1 ? ` +${labels.length - 1}` : ""}
-  </span>;
 }
 
 

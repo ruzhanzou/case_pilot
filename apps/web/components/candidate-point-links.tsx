@@ -9,12 +9,10 @@ export function DraftPoint({ candidate, point, compact = false }: {
   candidate: WorkspaceCandidateDto; point: string; compact?: boolean;
 }) {
   const { pick } = useI18n();
-  const value = point || (compact ? candidate.snapshot.steps.at(-1)?.expected : '');
-  if (!value) return null;
-  const label = !point ? pick('Last step expected', '末步预期') :
-    candidate.version > 1 ? pick('Original test point', '生成时测试点') : pick('Test point', '测试点');
-  return <span className="draft-point" title={compact ? value : undefined}>
-    <span>{label}</span> {value}
+  if (!point) return null;
+  const label = candidate.version > 1 ? pick('Original test point', '生成时测试点') : pick('Test point', '测试点');
+  return <span className="draft-point" title={compact ? point : undefined}>
+    <span>{label}</span> {point}
   </span>;
 }
 

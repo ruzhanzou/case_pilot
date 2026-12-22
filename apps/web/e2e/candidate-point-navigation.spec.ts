@@ -106,8 +106,12 @@ test('Codex candidates show their own test points, notes and source while review
   await expect(rows.first()).toContainText('仅显示已勾选的任务');
   await expect(rows.nth(1)).toContainText('生成时测试点 TP-1 · 取消后从已完成列表移除');
   await expect(rows.nth(2)).toContainText('TP-1 · 刷新保留原状态');
-  await expect(rows.last()).toContainText('末步预期 可见两条记录');
-  await expect(rows.last()).not.toContainText('测试点');
+  await expect(rows.last().locator('.draft-point')).toHaveCount(0);
+  await expect(rows.last()).not.toContainText(/末步预期|可见两条记录/);
+  await page.screenshot({ path: info.outputPath('point-list.png'), animations: 'disabled' });
+  await rows.last().getByRole('button').first().click();
+  await expect(detail.locator('.case-step-expected')).toContainText('可见两条记录');
+  await page.keyboard.press('Escape');
   const notice = page.locator('.principle-canvas').getByTestId('candidate-review-notice').first();
   const summary = notice.locator('summary').first();
   await expect(summary).toContainText('1 条待核对说明');

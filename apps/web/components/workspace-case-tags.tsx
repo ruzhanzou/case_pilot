@@ -1,14 +1,22 @@
 "use client";
 
-import { CheckCheck, Repeat2, Sparkles } from "lucide-react";
+import { CheckCheck, FileInput, FilePenLine, Repeat2, Sparkles, CircleHelp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import type { CaseStage, CaseTagFilter } from "@/lib/workspace-case-tags";
+import type { CaseOrigin, CaseStage, CaseTagFilter } from "@/lib/workspace-case-tags";
 
 const tags = {
   all: ["All", "全部", null],
   generate: ["Generate", "已生成", Sparkles],
   adopted: ["Adopted", "已采纳", CheckCheck],
   reuse: ["Reuse", "复用", Repeat2],
+} as const;
+
+const origins = {
+  generate: tags.generate,
+  reuse: tags.reuse,
+  adapted: ["Adapted", "参考改写", FilePenLine],
+  import: ["Imported", "导入", FileInput],
+  unknown: ["Unknown", "来源不明", CircleHelp],
 } as const;
 
 function TagLabel({ tag }: { tag: CaseTagFilter }) {
@@ -31,13 +39,19 @@ export function CaseTagBar({ counts, value, onChange }: {
   </div>;
 }
 
-export function CaseTags({ stage }: { stage?: CaseStage }) {
+export function CaseTags({ stage, origin }: { stage?: CaseStage; origin?: CaseOrigin }) {
   const { pick } = useI18n();
   if (!stage) return null;
   const [en, zh, Icon] = tags[stage];
+  const [originEn, originZh, OriginIcon] = origins[origin ?? "unknown"];
   return <span className="case-tags">
     <span data-case-tag={stage} title={pick(en, zh)}>
       <Icon size={13} aria-hidden="true" /><span className="case-stage-name">{pick(en, zh)}</span>
     </span>
+    {stage === "adopted" && <span data-case-origin={origin ?? "unknown"}
+      title={pick("Source · " + originEn, "来源 · " + originZh)}>
+      <OriginIcon size={13} aria-hidden="true" />
+      <span><span className="sr-only">{pick("Source · ", "来源 · ")}</span>{pick(originEn, originZh)}</span>
+    </span>}
   </span>;
 }

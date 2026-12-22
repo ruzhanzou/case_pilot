@@ -10,6 +10,8 @@ export function candidateBrief(conversation: ConversationDto, candidate: Workspa
 type CodexGeneration = {
   type: string;
   batch_id: string;
+  mode?: string;
+  candidate_ids?: string[];
   review_notes?: string[];
   phase_review?: { test_points?: Record<string, { objective: string }>; findings?: string[] };
 };
