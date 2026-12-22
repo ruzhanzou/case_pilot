@@ -1,6 +1,7 @@
 "use client";
 
 import { collectionDecisionDestination, loadCollectionDecisionSnapshot } from "@/lib/workbench-collection-proposal";
+import { AccessTokenSettings } from "@/components/access-token-settings";
 import { CaseEditorDialog } from "@/components/case-editor-dialog";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { CaseImportDialog } from "@/components/case-import-dialog";
@@ -172,11 +173,7 @@ export function CaseManagementApp({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [executionDirty, setExecutionDirty] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(
-    route.page === "workbench" &&
-      !route.conversationId &&
-      !route.collectionId,
-  );
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
   const [pendingLandingMessage, setPendingLandingMessage] = useState<string | null>(null);
   const [landingConversation, setLandingConversation] =
@@ -381,26 +378,6 @@ export function CaseManagementApp({
     } else if (confirmDiscardPageChanges()) {
       setHistoryOpen(false);
       setPage("library");
-    }
-  };
-
-  const openLibraryWithFreshCases = async () => {
-    if (!selectedCollectionId) {
-      openLibrary();
-      return;
-    }
-    setLoading(true);
-    setError("");
-    try {
-      await refreshCases(selectedCollectionId);
-      await refreshCollections(selectedCollectionId);
-      setPage("library");
-    } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : pick("Failed to load official test cases", "正式用例加载失败"),
-      );
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -882,6 +859,10 @@ export function CaseManagementApp({
 
   const targetCollectionId = routePage === "library" && routeCollectionId ? routeCollectionId : deepLinkedCollectionId;
   useEffect(() => {
+    // A space switch can finish before the router leaves the old collection.
+    // Let the destination load its scope instead of following the stale deep link.
+    if (!applyingRouteRef.current && internalRoutePathRef.current &&
+        routePath !== internalRoutePathRef.current) return;
     if (routePath === internalRoutePathRef.current &&
         (typeof routePage === "object" || loadedSpaceRef.current === activeSpaceId)) {
       internalRoutePathRef.current = "";
@@ -1048,11 +1029,6 @@ export function CaseManagementApp({
       throw new Error(pick("Could not open the current workspace", "暂时无法打开当前工作区"));
     }
   };
-
-  const displayName = useMemo(
-    () => account.display_name.slice(0, 1).toUpperCase(),
-    [account.display_name],
-  );
 
   const openCollection = (collectionId: string) => {
     if (extension?.libraryHome && typeof page === "object") lastLibraryView.current = page.segments;
@@ -1351,14 +1327,7 @@ export function CaseManagementApp({
         </nav>
         <div className="management-nav__footer">
           <LanguageSwitcher compact />
-          <button
-            type="button"
-            className="management-avatar"
-            title={account.display_name}
-            aria-label={pick(`Current user: ${account.display_name}`, `当前用户：${account.display_name}`)}
-          >
-            {displayName}
-          </button>
+          <AccessTokenSettings key={`${account.id}:${activeSpaceId}`} displayName={account.display_name} space={space} />
           <button
             type="button"
             onClick={() => {
@@ -1548,7 +1517,7 @@ export function CaseManagementApp({
             onCollectionsChanged={async id => { if (id) await refreshCollectionDecision(id); }}
             onWorkspaceScopeChanged={adoptConversationScope}
             onImportExcel={openCaseImport}
-            onOpenLibrary={() => void openLibraryWithFreshCases()}
+            onOpenLibrary={() => selectedCollectionId ? openCollection(selectedCollectionId) : openLibrary()}
             onNewConversation={() => {
               setLandingConversation(null);
               setPendingLandingMessage(null);

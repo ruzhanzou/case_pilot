@@ -32,6 +32,7 @@ for (const filter of ['search', 'focus'] as const) test(`${filter} limits parent
   else await map.locator('.planning-node').filter({ has: page.getByRole('button', { name: '验证码规则0', exact: true }) }).getByRole('button', { name: '聚焦分支' }).click();
   await map.getByRole('button', { name: '登录系统', exact: true }).click();
   await expect(map.getByRole('button', { name: '生成选中范围（1）', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '确认规划并生成用例', exact: true })).toHaveCount(0);
   await map.getByRole('button', { name: '生成选中范围（1）', exact: true }).click();
   await expect.poll(() => submissions.length).toBe(1);
   expect(submissions[0].selected_test_point_ids).toEqual(['P0']);

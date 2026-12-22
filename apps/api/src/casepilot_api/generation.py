@@ -243,6 +243,17 @@ def start_generation(
     account: CurrentAccount,
     db: DbSession,
 ) -> GenerationJobView:
+    return create_generation_job(payload, account, db)
+
+
+def create_generation_job(
+    payload: GenerationStartRequest,
+    account: Account,
+    db: Session,
+    *,
+    space_id: UUID | None = None,
+    access_token_id: UUID | None = None,
+) -> GenerationJobView:
     if not settings.is_agent_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     collection = db.scalar(
@@ -251,7 +262,7 @@ def start_generation(
             CaseCollection.deleted_at.is_(None),
         )
     )
-    if collection is None:
+    if collection is None or (space_id is not None and collection.space_id != space_id):
         raise HTTPException(status_code=404, detail="collection_not_found")
     require_space_membership(db, account.id, collection.space_id)
     if payload.document_ids:
@@ -298,6 +309,7 @@ def start_generation(
             "use_space_knowledge": payload.use_space_knowledge,
             "answers": {},
             "persist_cases": False,
+            **({"open_access_token_id": str(access_token_id)} if access_token_id else {}),
         },
         output_payload={},
     )
@@ -336,13 +348,19 @@ def answer_generation_questions(
     db: DbSession,
 ) -> GenerationJobView:
     job = ensure_job_access(db, account, job_id)
+    return submit_generation_answers(
+        db, job, {item.question_id: item.answer.strip() for item in payload.answers}
+    )
+
+
+def submit_generation_answers(
+    db: Session, job: GenerationJob, answers: dict[str, str]
+) -> GenerationJobView:
     status = job.status.value if hasattr(job.status, "value") else str(job.status)
     if status != "awaiting_input":
         raise HTTPException(status_code=409, detail="generation_not_awaiting_input")
     input_payload = dict(job.input_payload)
-    answers = dict(input_payload.get("answers", {}))
-    answers.update({item.question_id: item.answer.strip() for item in payload.answers})
-    input_payload["answers"] = answers
+    input_payload["answers"] = {**input_payload.get("answers", {}), **answers}
     job.input_payload = input_payload
     job.status = "queued"
     job.stage = "requirement.analyzed"

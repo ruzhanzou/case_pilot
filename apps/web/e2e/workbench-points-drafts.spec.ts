@@ -71,7 +71,7 @@ test("规划先生成可审阅的测试点，确认后才生成关联草稿", as
   const clarify = page.getByRole("button", { name: "生成用例", exact: true });
   await expect(picker.or(clarify).first()).toBeVisible();
   if (await clarify.isVisible()) await clarify.click();
-  await picker.getByRole("textbox").fill(collectionName);
+  await picker.getByPlaceholder("或输入新集合名称").fill(collectionName);
   await show("确认新建用例集合", 1100);
   await picker.getByRole("button", { name: "确认并进入工作台" }).click();
   await expect(page.locator(".principle-canvas h1")).toContainText(collectionName);

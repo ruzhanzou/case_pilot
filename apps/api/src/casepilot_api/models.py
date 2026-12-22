@@ -134,6 +134,23 @@ class SpaceMembership(TimestampMixin, Base):
     role: Mapped[str] = mapped_column(String(24), nullable=False, default="owner")
 
 
+class AssetAccessToken(TimestampMixin, Base):
+    __tablename__ = "asset_access_tokens"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    membership_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("space_memberships.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class CaseCollection(TimestampMixin, Base):
     __tablename__ = "case_collections"
 

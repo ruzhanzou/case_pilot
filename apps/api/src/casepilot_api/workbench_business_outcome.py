@@ -64,6 +64,44 @@ def present_final(result, outcome):
     return result.final.model_dump(mode="json") if result.final is not None else None
 
 
+def catalog_query_metadata(result, sections, collection_id, requested_action):
+    """Only project this segment's successful inventory reads in an unbound chat.
+
+    Catalog summaries are separate from versioned case matches and carry no
+    authority to select sources or complete a scoped domain plan.
+    """
+    final = result.final
+    if (collection_id is not None or requested_action is not None
+            or result.status != "completed" or not final or final.effect != "read"
+            or final.kind not in {"answer", "action"}):
+        return None
+    verified = {
+        action["receipt_id"] for action in sections["actions"]
+        if action["tool"] == "query_space_catalog" and action["state"] == "read_completed"
+    }
+    if not verified:
+        return None
+    # A later page or refined search supersedes an earlier page in the same tab.
+    pages = {}
+    for item in result.tool_results:
+        receipt = item.get("receipt")
+        if item["tool"] != "query_space_catalog":
+            # Do not promote incidental reads on a write attempt, even if rejected.
+            if not receipt or receipt["effect"] not in {"read", "plan"}:
+                return None
+            continue
+        if (receipt and receipt["id"] in verified and receipt["effect"] == "read"
+                and receipt["tool"] == item["tool"]):
+            page = item["result"]
+            pages[page["kind"]] = (page, receipt["id"])
+    if not pages:
+        return None
+    return {
+        "space_catalog": [page for page, _ in pages.values()],
+        "space_catalog_receipt_ids": [ref for _, ref in pages.values()],
+    }
+
+
 def case_query_metadata(result, sections, collection_id, requested_action):
     """Pin a pure lookup to this message's verified reads, never to a prior search."""
     final = result.final

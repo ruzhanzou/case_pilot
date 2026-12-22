@@ -11,8 +11,8 @@ export const conversationExamples = [
     prompt: "一个完整的支付退款功能通常需要覆盖哪些测试维度？",
   },
   {
-    title: "局部修改用例",
-    description: "进入工作台后选择节点再改写",
-    prompt: "把选中的登录用例补充弱网恢复检查，并保持其他字段不变。",
+    title: "查空间资产",
+    description: "查询用例、集合、Playlist 和执行任务",
+    prompt: "查询所有用例资产、用例集、Playlist 和执行任务",
   },
 ] as const;

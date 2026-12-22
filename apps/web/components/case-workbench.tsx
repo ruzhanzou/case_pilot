@@ -14,7 +14,9 @@ import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { filterWorkbenchCases, workbenchPlaylistCases } from "@/lib/workbench-case-list";
 import { workspaceAdoptions, candidateStage, formalCaseStage, filterCaseTags, type CaseTagFilter } from "@/lib/workspace-case-tags";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
+import { AdoptionActions } from "@/components/adoption-actions";
 import { CandidateReviewNotice } from "@/components/candidate-review-notice";
+import { adoptionReceipt, type CandidateAdoption } from "@/lib/candidate-adoption";
 
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
@@ -374,6 +376,7 @@ export function CaseWorkbench({
   onContinueInNewConversation,
   onCancelOperation,
   onOpenHistory,
+  onOpenLibrary,
   onDirtyChange,
 }: CaseWorkbenchProps) {
   const { locale, pick } = useI18n();
@@ -459,6 +462,12 @@ export function CaseWorkbench({
   const [liveStages, setLiveStages] = useState<GenerationStage[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [adoptionCheck, setAdoptionCheck] = useState<{
+    request: CandidateAdoption; status: "checking" | "unknown" | "verified";
+  } | null>(null);
+  const currentCheck = adoptionCheck && adoptionCheck.request.conversationId === workspace?.id &&
+    adoptionCheck.request.collectionId === workspace?.collection_id ? adoptionCheck : null;
+  const adoptionPending = Boolean(currentCheck && currentCheck.status !== "verified");
   const [appliedReviewId, setAppliedReviewId] = useState("");
   const [selectedBriefVersion, setSelectedBriefVersion] = useState(0);
   const [planningFocusPointId, setPlanningFocusPointId] = useState("");
@@ -530,6 +539,9 @@ export function CaseWorkbench({
     workspace?.test_briefs.find(
       (item) => item.version === selectedBriefVersion,
     ) ?? latestBrief;
+  const generateLabel = activeBrief?.status === "confirmed"
+    ? (activeBrief.content.planning?.reuse ? pick("Create candidates again", "按当前选择再次生成候选") : pick("Generate again", "重新生成用例"))
+    : (activeBrief?.content.planning?.reuse ? pick("Confirm choices and create candidates", "确认选择并生成候选") : pick("Confirm plan and generate", "确认规划并生成用例"));
   const blockingQuestions =
     activeBrief?.content.open_questions.filter((item) => item.blocking) ?? [];
   const candidates = useMemo(
@@ -593,7 +605,8 @@ export function CaseWorkbench({
   const hiddenSelectionCount = selectedIds.size - filteredCases.filter(row => selectedIds.has(row.id)).length;
   const includedCandidates = candidates.filter(row => row.included);
   const visibleIds = new Set(filteredCases.map(row => row.id));
-  const hiddenIncluded = includedCandidates.filter(row => !visibleIds.has(row.id)).length;
+  const visibleIncluded = includedCandidates.filter(row => visibleIds.has(row.id));
+  const hiddenIncluded = viewMode === "list" ? includedCandidates.length - visibleIncluded.length : 0;
   const acknowledgedSelection = canonicalSelection(workspace?.context.workbench_selection);
   const playlistCases = workbenchPlaylistCases(acknowledgedSelection, selectedCollection?.id ?? "", cases);
   const playlistScope = JSON.stringify([workspace?.id, workspace?.collection_id,
@@ -764,6 +777,7 @@ export function CaseWorkbench({
   const pendingCandidateRefs = [...new Set([activeChangeSet, historicalChangeSet].flatMap(change =>
     change?.status === "ready" && workspace?.operation_history?.some(op => op.related_change_set_id === change.id && op.status === "awaiting_confirmation" && op.result.scope_stale !== true)
       ? change.items.filter(item => item.target_type === "candidate" && !["applied", "rejected"].includes(item.status ?? "")).map(item => item.ref) : []))];
+  const commitBlocked = conversationRunning || adoptionPending || candidateHasUnsavedChanges || candidateSaving;
   const selectedCandidatesNeedReview = candidates.some(candidate => candidate.included && pendingCandidateRefs.includes(candidate.ref));
   const selectedScopeChanged = taskScopeChanged(selectedTask, cases);
   useEffect(() => {
@@ -2398,21 +2412,72 @@ export function CaseWorkbench({
     }
   };
 
+  const checkAdoption = useCallback(async (request: CandidateAdoption, cause?: unknown) => {
+    const navigation = refreshNavigation.current;
+    setAdoptionCheck({ request, status: "checking" });
+    setError("");
+    // This path only reads. The server may have committed just before the
+    // connection dropped. Never resubmit an approval to find out.
+    const latest = await refreshWorkspace().catch(() => null);
+    if (!navigation.active) return;
+    if (!latest) {
+      setAdoptionCheck({ request, status: "unknown" });
+      return;
+    }
+    const receipt = adoptionReceipt(request, latest);
+    if (!receipt) {
+      setAdoptionCheck(null);
+      setError(cause instanceof Error && !(cause instanceof TypeError || cause instanceof SyntaxError)
+        ? cause.message : pick("No matching receipt found. Check the refreshed drafts and collection before proceeding.",
+          "未查到本次入库回执，已刷新候选。请先核对候选和正式集合。"));
+      return;
+    }
+    setAdoptionCheck({ request, status: "verified" });
+    setSelectedCaseId(receipt.target_case_ids[0]);
+    setArtifactOpen(false);
+    setViewMode(latest.context.active_mutation_task_id ? "plan" : "list");
+    setCaseSearch(previous => (previous.tag === "generate" || previous.tag === "reuse") && !latest.candidates.length
+      ? { ...previous, tag: "all" } : previous);
+    await onCasesChanged().catch(() => {
+      if (navigation.active) setError(pick("Adoption verified. Refresh to see the latest collection.",
+        "已核实入库，请刷新以查看最新集合。"));
+    });
+  }, [refreshWorkspace, onCasesChanged, pick]);
+
+  useEffect(() => {
+    if (currentCheck?.status !== "unknown" || conversationRunning || candidateHasUnsavedChanges) return;
+    const reconcile = () => void checkAdoption(currentCheck.request);
+    window.addEventListener("online", reconcile, { once: true });
+    return () => window.removeEventListener("online", reconcile);
+  }, [checkAdoption, currentCheck, conversationRunning, candidateHasUnsavedChanges]);
+
   const commitCandidates = async (candidateIds?: string[]) => {
-    if (!workspace || candidateIds?.length === 0 || conversationRunning) return;
+    if (!workspace?.collection_id || candidateIds?.length === 0 || conversationRunning || adoptionPending) return;
     if (candidateHasUnsavedChanges) {
       setError(pick("Save the draft before adoption.", "请先保存候选修改，再确认入库。"));
       return;
     }
     const ids = candidateIds ?? candidates.filter(candidate => candidate.included).map(candidate => candidate.id);
-    const versions = Object.fromEntries(ids.map(id => [id, candidates.find(candidate => candidate.id === id)?.version]));
-    if (!ids.length || Object.values(versions).some(version => version === undefined)) return;
+    const included = new Set(ids);
+    const versions = Object.fromEntries(candidates.filter(item => included.has(item.id) && item.included)
+      .map(item => [item.id, item.version]));
+    if (!ids.length || Object.keys(versions).length !== ids.length) return;
+    const request = { conversationId: workspace.id, collectionId: workspace.collection_id, versions };
+    const navigation = refreshNavigation.current;
+    setError("");
+    setAdoptionCheck(null);
     setBusy(true);
     let committedCount: number | undefined;
+    let submitted = false;
     try {
-      const committed = await commitWorkspaceCandidates(workspace.id, ids, versions as Record<string, number>);
+      await ensureTargetSelectionSaved();
+      if (!navigation.active) return;
+      submitted = true;
+      const committed = await commitWorkspaceCandidates(workspace.id, ids, versions);
+      if (!navigation.active) return;
       committedCount = committed.length;
       await onCasesChanged();
+      if (!navigation.active) return;
       setSelectedCaseId(committed[0]?.id ?? "");
       setSelectedTargets([]);
       await updateWorkspaceState(workspace.id, {
@@ -2428,15 +2493,18 @@ export function CaseWorkbench({
       setViewMode(refreshed?.context.active_mutation_task_id ? "plan" : "list");
       await continueTaskQueue(refreshed);
     } catch (caught) {
+      if (!navigation.active) return;
       if (committedCount !== undefined) {
         await refreshWorkspace().catch(() => undefined);
         setNotice(pick(`${committedCount} candidates adopted. Refresh if the latest view is missing.`,
           `已采纳 ${committedCount} 条候选；如未显示最新结果，请刷新。`));
+      } else if (submitted) {
+        await checkAdoption(request, caught);
       } else {
         setError(caught instanceof Error ? caught.message : pick("Failed to add candidates", "候选纳入失败"));
       }
     } finally {
-      setBusy(false);
+      if (navigation.active) setBusy(false);
     }
   };
 
@@ -2841,6 +2909,9 @@ export function CaseWorkbench({
             const conversationTask = tasks.find((task) => task.messageIds.includes(message.id));
             const querySnapshots = message.intent === "CASE_QUERY" && conversationTask?.message.id === message.id ? conversationTask.operation?.result.query_cases as TestCaseDto[] | undefined : undefined;
             const artifactVersion = Number(message.metadata.brief_version ?? 0);
+            const reviewingPlan = artifactOpen && !planningPreview && selectedBrief?.version === artifactVersion;
+            const isAdoptionReceipt = message.role === "assistant" && message.metadata.action === "candidates_committed"
+              && message.metadata.collection_id === selectedCollection.id;
             const analysisCount = Number(
               message.metadata.target_count ?? message.metadata.checked_case_count ?? 0,
             );
@@ -3099,28 +3170,33 @@ export function CaseWorkbench({
                     {pick("Structured test brief", "结构化测试说明")} V{artifactVersion}.md
                   </button>
                 )}
-                {workspace && activeBrief?.content.planning && activeBrief.status === "draft" && artifactVersion === activeBrief.version && message.metadata.artifact_type === "test_brief" &&
+                {!reviewingPlan && workspace && activeBrief?.content.planning && activeBrief.status === "draft" && artifactVersion === activeBrief.version && message.metadata.artifact_type === "test_brief" &&
                   <PlanningReviewPanel key={`${workspace.id}:${activeBrief.version}`} workspaceId={workspace.id} version={activeBrief.version}
                     planning={activeBrief.content.planning} onApplied={() => void refreshWorkspace()} />}
-                {conversationTask && message.role === "assistant" && !["KNOWLEDGE_QA", "UNRESOLVED"].includes(message.intent ?? "") && !hasAnalysisReport && !querySnapshots && !message.metadata.case_query && message.metadata.artifact_type !== "test_brief" && !message.metadata.workstation_task_id && (
+                {isAdoptionReceipt && <AdoptionActions message={message} collection={selectedCollection} onOpenLibrary={onOpenLibrary} />}
+                {conversationTask && !isAdoptionReceipt && !message.metadata.space_catalog && message.role === "assistant" && !["KNOWLEDGE_QA", "UNRESOLVED"].includes(message.intent ?? "") && !hasAnalysisReport && !querySnapshots && !message.metadata.case_query && message.metadata.artifact_type !== "test_brief" && !message.metadata.workstation_task_id && (
                   <button type="button" className="principle-artifact-link" onClick={() => navigateToReview(message.id)}>
                     <Sparkles size={14} />{pick("View case result", "查看用例结果")}
                   </button>
                 )}
                 {Boolean(message.metadata.workstation_task_id) && <button type="button" className="principle-artifact-link" onClick={() => navigateToReview(String(message.metadata.workstation_task_id))}>{pick("Go to workstation review", "前往工作区审阅")}</button>}
-                {message.role === "assistant" && message.metadata.artifact_type === "test_brief" && artifactVersion === activeBrief?.version && activeBrief.status === "draft" && <div className="conversation-plan-approval">
-                  <strong>{pick(`Test plan V${artifactVersion}`, `测试规划 V${artifactVersion}`)}</strong>
-                  <p>{activeBrief.content.test_object}</p>
-                  <small>{pick("Confirm this version to prepare candidates, not save formal cases.", "确认此版本后准备候选，不会直接保存正式用例。")}</small>
-                  <div><button type="button" onClick={() => selectBriefVersion(artifactVersion)}>{pick("Inspect plan & selections", "查看规划与选择")}</button><button type="button" disabled={conversationRunning || Boolean(assetSelection) || blockingQuestions.length > 0 || Boolean(activeBrief.content.planning?.reuse && !consumptionSummary(activeBrief.content.planning).included)} onClick={() => void confirmBriefAndGenerate([], undefined, artifactVersion)}>{pick(`Confirm V${artifactVersion} & generate`, `确认 V${artifactVersion} 并生成候选`)}</button></div>
-                </div>}
+                {!reviewingPlan && message.role === "assistant" && message.metadata.artifact_type === "test_brief"
+                  && artifactVersion === activeBrief?.version && activeBrief.status === "draft"
+                  && !assetSelection && !blockingQuestions.length && activeBrief.content.generation_strategy !== "select"
+                  && <div className="conversation-plan-approval">
+                    <small>{pick("Review candidates before saving them to the collection.", "生成后可逐条审阅候选，确认纳入后才会写入正式集合。")}</small>
+                    <div><button type="button"
+                      disabled={conversationRunning || Boolean(activeBrief.content.planning?.reuse && !consumptionSummary(activeBrief.content.planning).included)}
+                      onClick={() => void confirmBriefAndGenerate([], undefined, artifactVersion)}
+                    >{pick(`Confirm V${artifactVersion} & generate`, `确认 V${artifactVersion} 并生成候选`)}</button></div>
+                  </div>}
                 {conversationTask?.message.id === message.id && !result && !message.metadata.workbench_agent && <ConversationTaskFlow tasks={[conversationTask]} labels={localizedIntentLabels} statusLabels={localizedOperationStatusLabels} busy={conversationRunning} onResume={(task) => void resumeTask(task)} onResult={navigateToReview} />}
                 {conversationTask?.message.id === message.id && conversationTask.id === selectedTask?.id && selectedTaskChangeSet && !historicalVersion && !staleReviewScope && !selectedScopeChanged && <ConversationReview changeSet={selectedTaskChangeSet} selection={acceptedFields} busy={conversationRunning} onApply={applySelectedReview} onInspect={() => navigateToReview(conversationTask.id)} />}
                 {conversationTask?.message.id === message.id && !message.metadata.codex_work && !["failed", "cancelled", "superseded", "not_applied"].includes(conversationTask.status) && <ConversationCandidates conversation={workspace}
                   candidates={candidatesForTask(conversationTask, workspace).flatMap(item => {
                     const current = candidates.find(candidate => candidate.id === item.id);
                     return current?.included && !pendingCandidateRefs.includes(current.ref) ? [current] : [];
-                  })} busy={conversationRunning} onCommit={ids => void commitCandidates(ids)} onInspect={() => navigateToReview(conversationTask.id)} />}
+                  })} busy={conversationRunning || adoptionPending} onCommit={ids => void commitCandidates(ids)} onInspect={() => navigateToReview(conversationTask.id)} />}
                 {message.role === "assistant" && workspace && parseCollectionProposal(message.metadata.workbench_collection_proposal)?.id === parseCollectionProposal(workspace.context.workbench_collection_proposal)?.id && <CollectionProposalConfirmation
                   key={parseCollectionProposal(workspace.context.workbench_collection_proposal)?.id} value={workspace.context.workbench_collection_proposal} conversationId={workspace.id} busy={conversationRunning} onResolved={async () => { const refreshed = await refreshWorkspace(); if (refreshed) await onCollectionsChanged(refreshed.id); }} />}
                 {message.role === "assistant" && workspace && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id
@@ -3194,7 +3270,7 @@ export function CaseWorkbench({
                   readyMode={readyMode}
                   quickAction={codexEnabled && !effectivePendingOperationId && !contextEnabled && !selectedIds.size &&
                     !excelCount && pendingFiles.some(file => !isVideoAttachment(file)) ? "generate" : undefined}
-                  included={selectedCandidatesNeedReview ? 0 : includedCandidates.length}
+                  included={selectedCandidatesNeedReview || adoptionPending ? 0 : includedCandidates.length}
                   disabled={workflowDisabled}
                   selectionVersion={acknowledgedSelection?.version ?? 0}
                   pending={proposal?.status === "pending"} onAction={(action, content) => void runWorkflowAction(action, content)}
@@ -3556,6 +3632,23 @@ export function CaseWorkbench({
         </header>
 
 
+        {currentCheck && <div className={`principle-banner ${currentCheck.status === "verified" ? "is-success" : currentCheck.status === "unknown" ? "is-error" : ""}`} role="status">
+          {currentCheck.status === "checking" ? <>
+            <LoaderCircle className="auth-spinner" size={17} />
+            <span>{pick("Checking the adoption receipt…", "正在核对入库结果…")}</span>
+          </> : currentCheck.status === "unknown" ? <>
+            <CircleAlert size={17} />
+            <span>{pick("Could not verify the receipt. Check again before submitting more drafts.", "暂时无法确认入库结果，请先核对回执。")}</span>
+            <button type="button" disabled={conversationRunning} onClick={() => void checkAdoption(currentCheck.request)}>
+              {pick("Check receipt", "核对入库结果")}
+            </button>
+          </> : <>
+            <Check size={17} />
+            <span>{pick(`Verified adoption of ${Object.keys(currentCheck.request.versions).length} drafts.`,
+              `已核实 ${Object.keys(currentCheck.request.versions).length} 条候选入库。`)}</span>
+            <button type="button" aria-label={pick("Dismiss notification", "关闭提示")} onClick={() => setAdoptionCheck(null)}><X size={16} /></button>
+          </>}
+        </div>}
         {error && (
           <div className="principle-banner is-error" role="alert">
             <CircleAlert size={17} />
@@ -3651,19 +3744,20 @@ export function CaseWorkbench({
                   <button
                     type="button"
                     className="is-primary"
-                    onClick={() => void confirmBriefAndGenerate()}
-                    disabled={busy || Boolean(assetSelection) || blockingQuestions.length > 0 || Boolean(activeBrief.content.planning?.reuse && !consumptionSummary(activeBrief.content.planning).included)}
+                    aria-label={busy ? pick("Starting generation…", "正在启动生成…") : generateLabel}
+                    onClick={() => void confirmBriefAndGenerate([], undefined, selectedBrief.version)}
+                    disabled={conversationRunning || Boolean(assetSelection) || blockingQuestions.length > 0 || Boolean(activeBrief.content.planning?.reuse && !consumptionSummary(activeBrief.content.planning).included)}
                   >
                     {busy ? (
                       <LoaderCircle className="auth-spinner" size={16} />
                     ) : (
                       <Check size={16} />
                     )}
-                    {busy
-                      ? pick("Starting generation…", "正在启动生成…")
-                      : activeBrief.status === "confirmed"
-                        ? (activeBrief.content.planning?.reuse ? pick("Create candidates again", "按当前选择再次生成候选") : pick("Generate again", "重新生成用例"))
-                        : (activeBrief.content.planning?.reuse ? pick("Confirm choices and create candidates", "确认选择并生成候选") : pick("Confirm plan and generate", "确认规划并生成用例"))}
+                    {busy ? pick("Starting generation…", "正在启动生成…") : <>
+                      <span className="planning-generate-label">{generateLabel}</span>
+                      <span className="planning-generate-compact">{activeBrief.status === "confirmed"
+                        ? pick("Regenerate", "再次生成") : pick("Generate", "生成候选")}</span>
+                    </>}
                   </button>
                 )}
             </header>
@@ -3721,7 +3815,7 @@ export function CaseWorkbench({
               }}
               title={selectedBrief.content.test_object.length > 120 ? selectedCollection.name : selectedBrief.content.test_object}
               busy={busy}
-              editable={selectedBrief.version === activeBrief?.version && !conversationRunning && blockingQuestions.length === 0}
+              editable={selectedBrief.version === activeBrief?.version && !assetSelection && !conversationRunning && blockingQuestions.length === 0}
               onGenerate={(ids) => void confirmBriefAndGenerate(ids)}
               onChooseReuse={async (pointId, choice) => {
                 if (!workspace || !selectedBrief.content.planning?.reuse) return;
@@ -3862,19 +3956,19 @@ export function CaseWorkbench({
                     `${visibleCases.length} test ${visibleCases.length === 1 ? "case" : "cases"} · ${moduleCount} ${moduleCount === 1 ? "module" : "modules"}`,
                     `${visibleCases.length} 条用例 · ${moduleCount} 个模块`,
                   )}</span>
-                  {phase === "candidate_review" && (
-                    <button
-                      type="button"
-                      className="is-primary"
-                      onClick={() => void commitCandidates()}
-                      disabled={!candidates.some((item) => item.included) || selectedCandidatesNeedReview || busy || candidateHasUnsavedChanges}
-                    >
-                      <Save size={16} /> {pick(
-                        `Adopt ${includedCandidates.length} ${includedCandidates.length === 1 ? "draft" : "drafts"}`,
-                        `采纳入库 ${includedCandidates.length} 条`,
-                      )}
+                  {phase === "candidate_review" && <>
+                    {hiddenIncluded > 0 && <button type="button" className="is-primary"
+                      disabled={commitBlocked || !visibleIncluded.length || visibleIncluded.some(item => pendingCandidateRefs.includes(item.ref))}
+                      onClick={() => void commitCandidates(visibleIncluded.map(item => item.id))}>
+                      {pick(`Add checked matches only (${visibleIncluded.length})`, `仅纳入筛选内勾选项（${visibleIncluded.length}）`)}
+                    </button>}
+                    <button type="button" className={hiddenIncluded ? "adopt-all" : "is-primary"}
+                      onClick={() => void commitCandidates()} disabled={commitBlocked || !includedCandidates.length || selectedCandidatesNeedReview}>
+                      <Save size={16} /> {hiddenIncluded
+                        ? pick(`Add all checked to collection (${includedCandidates.length})`, `纳入全部勾选（${includedCandidates.length}）`)
+                        : pick(`Adopt ${includedCandidates.length} ${includedCandidates.length === 1 ? "draft" : "drafts"}`, `采纳入库 ${includedCandidates.length} 条`)}
                     </button>
-                  )}
+                  </>}
                 </span>
               </div>}
             </div>
@@ -3915,7 +4009,7 @@ export function CaseWorkbench({
                   ? pick(` · ${selectedIds.size} to revise or use as examples`, ` · 已选 ${selectedIds.size} 条用于改写或参考`)
                   : pick(` · ${selectedIds.size} selected`, ` · 已选 ${selectedIds.size} 条`))}
                 {hiddenSelectionCount > 0 && pick(` (${hiddenSelectionCount} hidden by filters)`, `（${hiddenSelectionCount} 条不在当前结果）`)}
-                {phase === "candidate_review" && hiddenIncluded > 0 && pick(` · Includes ${hiddenIncluded} hidden drafts`, ` · 另有 ${hiddenIncluded} 条筛选外候选会一并纳入`)}
+                {phase === "candidate_review" && hiddenIncluded > 0 && pick(` · ${hiddenIncluded} checked drafts outside the filter`, ` · 筛选外另有 ${hiddenIncluded} 条勾选项`)}
               </span>}
               {selectedIds.size > 0 && <button type="button" disabled={conversationRunning}
                 aria-label={phase === "candidate_review" ? pick("Clear drafts selected for revision or reference", "清空改写和参考选择") : undefined}
@@ -4054,7 +4148,7 @@ export function CaseWorkbench({
               readOnly={resultReadOnly}
               onQuality={() => chooseTab("quality")} hasErrors={reviewNotes.some(item => item.severity === "error")}
               generationProgress={!historicalVersion && resultVersion.operation?.related_job_id === currentJobId ? progress : null}
-              task={resultVersion} conversation={workspace} cases={cases} busy={conversationRunning || candidateSaving} pendingCandidateRefs={pendingCandidateRefs} onReviewChanges={openPendingCandidateReview}
+              task={resultVersion} conversation={workspace} cases={cases} busy={conversationRunning || candidateSaving || adoptionPending} pendingCandidateRefs={pendingCandidateRefs} onReviewChanges={openPendingCandidateReview}
               selectedIds={selectedIds} adoptions={byCandidate} draftNumbers={draftNumbers}
               candidateDraft={candidateDraft} candidateHasUnsavedChanges={candidateHasUnsavedChanges}
               onDraftChange={changeDraft} onSaveCandidate={persistCandidate}

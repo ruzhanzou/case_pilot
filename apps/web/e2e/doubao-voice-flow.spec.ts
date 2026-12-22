@@ -45,7 +45,7 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   const destination = `验收集合-${Date.now()}`;
   const picker = page.locator(".conversation-collection-picker");
   await expect(picker).toBeVisible();
-  await picker.getByRole("textbox").fill(destination);
+  await picker.getByPlaceholder("或输入新集合名称").fill(destination);
   await picker.getByRole("button", { name: "确认并进入工作台" }).click();
   await expect(page.locator(".principle-canvas h1")).toHaveText(destination);
   const selection = page.getByRole("button", { name: "确认选择并生成候选", exact: true });

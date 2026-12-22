@@ -1,0 +1,65 @@
+.catalog {
+  min-width: 0;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #dbe4ef;
+  border-radius: 12px;
+  color: #254365;
+  background: #fff;
+  font-size: 13px;
+  line-height: 1.45;
+}
+:global(.new-conversation__message) > div:has(> .catalog) { flex: 1; max-width: 100%; }
+.catalog :is(header, form, footer), .kinds, .catalog button, .catalog a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.catalog :is(header, footer) { font-size: 12px; color: #58708d; }
+.catalog :is(header, footer) > span { margin-right: auto; }
+.catalog button {
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  font: inherit;
+  padding: 5px 7px;
+  color: #33547a;
+  cursor: pointer;
+}
+.catalog button:disabled { opacity: .45; cursor: default; }
+.catalog button:hover:enabled, .catalog button[aria-pressed="true"] { color: #184ac6; background: #eaf1ff; }
+.kinds { flex-wrap: wrap; padding: 4px 0; }
+.catalog form { margin-top: 4px; }
+.catalog input {
+  min-width: 0;
+  flex: 1;
+  border-radius: 7px;
+  border: 1px solid #d7e0ed;
+  padding: 5px 10px;
+  font: inherit;
+}
+.catalog ul { list-style: none; padding: 0; margin: 6px 0; }
+.catalog li + li, .catalog footer { border-top: 1px solid #ecf0f6; }
+.catalog a { padding: 6px 2px; justify-content: space-between; color: #19375b; text-decoration: none; }
+.catalog a:hover { color: #1957d8; }
+.catalog svg { flex-shrink: 0; }
+.catalog a span { min-width: 0; }
+.catalog small, .catalog strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.catalog small { color: #627694; font-size: 12px; }
+.catalog footer { padding-top: 6px; }
+.catalog [role="alert"] { color: #ac3023; }
+@media (min-width: 760px) and (max-height: 820px) {
+  .catalog { padding: 6px 10px; }
+  .catalog form { margin-top: 0; }
+  .catalog ul { margin: 3px 0; }
+  .catalog a { padding: 7px 2px; }
+  .catalog a span { display: flex; align-items: baseline; gap: 12px; }
+  .catalog strong { flex: 0 1 auto; max-width: 56%; }
+  .catalog small { min-width: 0; }
+  .catalog footer { padding-top: 3px; }
+}
+@media (max-width: 600px) {
+  .catalog { padding: 8px; }
+  .catalog strong, .catalog small { white-space: normal; overflow-wrap: anywhere; }
+  .catalog input { font-size: 16px; }
+}

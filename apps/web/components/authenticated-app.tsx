@@ -3,7 +3,9 @@
 import { CaseManagementApp } from "@/components/case-management-app";
 import {
   getCurrentAccount,
+  getLoginOptions,
   loginAccount,
+  loginDemoAccount,
   logoutAccount,
   registerAccount,
   type Account,
@@ -21,12 +23,6 @@ import { useEffect, useState } from "react";
 
 type AuthMode = "login" | "register";
 
-const demoCredentials = {
-  display_name: "体验用户",
-  email: "demo@casepilot.local",
-  password: "CasePilot123!",
-};
-
 export function AuthenticatedApp({ route }: { route: CasePilotRoute }) {
   return (
     <I18nProvider>
@@ -40,6 +36,7 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [demoEnabled, setDemoEnabled] = useState(false);
   const [mode, setMode] = useState<AuthMode>("login");
   const [error, setError] = useState("");
 
@@ -54,23 +51,43 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
     };
   }, []);
 
-  const submit = async (formData: FormData) => {
+  useEffect(() => {
+    if (loading || account) return;
+    const controller = new AbortController();
+    void getLoginOptions(controller.signal)
+      .then((options) => {
+        if (!controller.signal.aborted) setDemoEnabled(options.demo_enabled === true);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDemoEnabled(false);
+      });
+    return () => controller.abort();
+  }, [loading, account]);
+
+  const submit = async (formData?: FormData) => {
     setSubmitting(true);
     setError("");
-    const email = String(formData.get("email") ?? "");
-    const password = String(formData.get("password") ?? "");
     try {
-      const result =
-        mode === "login"
-          ? await loginAccount({ email, password })
-          : await registerAccount({
-              display_name: String(formData.get("display_name") ?? ""),
-              email,
-              password,
-            });
-      setAccount(result);
+      if (!formData) {
+        setAccount(await loginDemoAccount());
+        return;
+      }
+      const email = String(formData.get("email") ?? "");
+      const password = String(formData.get("password") ?? "");
+      setAccount(mode === "login"
+        ? await loginAccount({ email, password })
+        : await registerAccount({
+            display_name: String(formData.get("display_name") ?? ""),
+            email,
+            password,
+          }));
     } catch (caught) {
       const code = caught instanceof Error ? caught.message : "";
+      if (!formData) {
+        setDemoEnabled(false);
+        setError(t("auth.error.demo"));
+        return;
+      }
       setError(
         code === "invalid_credentials"
           ? t("auth.error.invalid")
@@ -85,6 +102,7 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
 
   const logout = async () => {
     await logoutAccount().catch(() => undefined);
+    setDemoEnabled(false);
     setAccount(null);
     setMode("login");
   };
@@ -135,13 +153,17 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
               <h2 id="auth-title">{mode === "login" ? t("auth.welcome") : t("auth.createAccount")}</h2>
               <p>{mode === "login" ? t("auth.loginHint") : t("auth.registerHint")}</p>
             </div>
-            <form action={submit} className="auth-form">
+            <form className="auth-form" onSubmit={(event) => {
+              event.preventDefault();
+              void submit(new FormData(event.currentTarget));
+            }}>
               {mode === "register" && (
                 <label>
                   {t("auth.displayName")}
                   <input
                     name="display_name"
-                    defaultValue={demoCredentials.display_name}
+                    minLength={2}
+                    maxLength={120}
                     autoComplete="name"
                     required
                   />
@@ -152,7 +174,7 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
                 <input
                   name="email"
                   type="email"
-                  defaultValue={demoCredentials.email}
+                  maxLength={320}
                   autoComplete="email"
                   required
                 />
@@ -162,9 +184,10 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
                 <input
                   name="password"
                   type="password"
-                  defaultValue={demoCredentials.password}
                   autoComplete={mode === "login" ? "current-password" : "new-password"}
-                  minLength={10}
+                  placeholder={mode === "register" ? t("auth.passwordHint") : undefined}
+                  minLength={mode === "register" ? 10 : 1}
+                  maxLength={128}
                   required
                 />
               </label>
@@ -178,6 +201,7 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
             <button
               className="auth-switch"
               type="button"
+              disabled={submitting}
               onClick={() => {
                 setMode(mode === "login" ? "register" : "login");
                 setError("");
@@ -185,10 +209,14 @@ function AuthenticatedAppContent({ route }: { route: CasePilotRoute }) {
             >
               {mode === "login" ? t("auth.createPrompt") : t("auth.loginPrompt")}
             </button>
-            <div className="auth-demo-note">
-              <strong>{t("auth.demo")}</strong>
-              <span>{demoCredentials.email} · {demoCredentials.password}</span>
-            </div>
+            {mode === "login" && demoEnabled && (
+              <div className="auth-demo-note">
+                <button type="button" disabled={submitting} onClick={() => void submit()}>
+                  {t("auth.demo")}
+                </button>
+                <span>{t("auth.demoHint")}</span>
+              </div>
+            )}
           </motion.div>
         </AnimatePresence>
       </section>

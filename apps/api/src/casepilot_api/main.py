@@ -24,6 +24,9 @@ from casepilot_api.extensions import install_extensions
 from casepilot_api.generation import router as generation_router
 from casepilot_api.integrations import router as integrations_router
 from casepilot_api.knowledge import router as knowledge_router
+from casepilot_api.open_access import router as open_access_router
+from casepilot_api.open_assets import router as open_assets_router
+from casepilot_api.open_generation import router as open_generation_router
 from casepilot_api.planning_review import router as planning_review_router
 from casepilot_api.workbench_events import router as workbench_events_router
 
@@ -53,6 +56,9 @@ app.include_router(candidate_router)
 app.include_router(conversation_router)
 app.include_router(workbench_events_router)
 app.include_router(integrations_router)
+app.include_router(open_access_router)
+app.include_router(open_assets_router)
+app.include_router(open_generation_router)
 app.include_router(planning_review_router)
 install_extensions(app)
 

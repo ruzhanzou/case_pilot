@@ -11,6 +11,7 @@ export function agentToolLabels(pick: (english: string, chinese: string) => stri
     stage_case_drafts: pick("Prepare case drafts", "准备待审草稿"),
     generate_case_drafts: pick("Generate case drafts", "生成待审用例"),
     query_playlists: pick("Find playlists", "查询 Playlist"),
+    query_space_catalog: pick("Search workspace", "查询空间资产"),
     prepare_playlist: pick("Prepare playlist", "准备 Playlist"),
     prepare_execute_task: pick("Prepare execution task", "准备执行任务"),
     load_workbench_skill: pick("Load chosen skill", "加载所选 Skill"),

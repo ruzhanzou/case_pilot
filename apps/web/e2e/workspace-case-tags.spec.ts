@@ -129,6 +129,46 @@ test("a laptop fits eight full rows in case review and the list, even while edit
   expect(writes).toEqual([]);
 });
 
+test("the case list submits only the checked matches with their versions", async ({ page }) => {
+  await openBatch(page, "en");
+  const submitted: unknown[] = [];
+  await page.route("**/workspaces/thread/candidates/commit", route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "candidate_version_conflict" } });
+  });
+  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  const search = page.locator(".workbench-case-filter").getByRole("searchbox");
+  await search.fill("no such draft");
+  await expect(page.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
+  await search.fill("Cancel an active reservation");
+  await expect(page.getByRole("button", { name: "Add all checked to collection (5)" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add checked matches only (1)" }).click();
+  await expect.poll(() => submitted).toMatchObject([{ candidate_ids: ["draft-2"], candidate_versions: { "draft-2": 1 } }]);
+});
+
+test("only checked matches are committed by the filtered action, independently of AI selection", async ({ page }) => {
+  await openBatch(page, "en");
+  const batch = page.getByTestId("workspace-case-sources");
+  const submitted: unknown[] = [];
+  await page.route("**/workspaces/thread/candidates/commit", route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "candidate_version_conflict" } });
+  });
+  await batch.getByRole("button", { name: "Select codex-batch-2 for AI edits or reference" }).click();
+  const search = batch.getByRole("searchbox");
+  await search.fill("no such draft");
+  await expect(batch.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
+  await search.fill("Cancel an active reservation");
+  await expect(batch.getByRole("button", { name: "Add all checked to collection (5)" })).toBeEnabled();
+  await batch.getByRole("button", { name: "Add checked matches only (1)" }).click();
+  await expect.poll(() => submitted).toMatchObject([{ candidate_ids: ["draft-2"], candidate_versions: { "draft-2": 1 } }]);
+  await expect(batch.getByRole("button", { name: "Add all checked to collection (5)" })).toBeEnabled();
+  await batch.getByRole("checkbox", { name: "Include codex-batch-3" }).uncheck();
+  await expect(batch.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
+  await expect(batch.getByRole("button", { name: "Add all checked to collection (4)" })).toBeEnabled();
+  expect(submitted).toHaveLength(1);
+});
+
 test("Generate, Adopted and Reuse filter the batch independently of selection and adoption", async ({ page }, info) => {
   await page.setViewportSize({ width: 1560, height: 950 });
   const { changes, writes } = await openBatch(page, "en");

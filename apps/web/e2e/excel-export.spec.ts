@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const api = process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000";
-const artifacts = path.resolve("../../artifacts/excel-export-e2e");
+const artifacts = path.resolve(process.env.CASEPILOT_EXPORT_ARTIFACTS_DIR ?? "../../artifacts/excel-export-e2e");
 test.use({ viewport: { width: 1600, height: 1000 } });
 
 async function post(request: APIRequestContext, endpoint: string, data: unknown) {
@@ -12,9 +12,9 @@ async function post(request: APIRequestContext, endpoint: string, data: unknown)
   expect(response.ok(), `${endpoint}: ${await response.text()}`).toBeTruthy();
   return response.json();
 }
-async function download(page: Page, file: string) {
+async function download(page: Page, file: string, button = "导出 Excel") {
   const pending = page.waitForEvent("download");
-  await page.getByRole("button", { name: "导出 Excel", exact: true }).click();
+  await page.getByRole("button", { name: button, exact: true }).click();
   const result = await pending;
   expect(result.suggestedFilename()).toMatch(/\.xlsx$/);
   expect(await result.failure()).toBeNull();
@@ -66,7 +66,8 @@ test("真实接口：用例资产和执行任务下载 Excel、分页完整性�
   await expect(page.getByRole("heading", { name: "今天想测试什么？" })).toBeVisible();
   await page.goto(`/cases/${collection.id}`);
   await expect(page.locator(".case-table tbody tr")).toHaveCount(20);
-  const assetBook = await download(page, "用例资产.xlsx");
+  const exportAll = "导出全部 Excel（25）";
+  const assetBook = await download(page, "用例资产.xlsx", exportAll);
   const assetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(assetBook.Sheets["用例资产"]);
   expect(assetRows).toHaveLength(25);
   expect(assetRows[24].Test_Case_Name).toBe(cases[24].title);
@@ -74,15 +75,20 @@ test("真实接口：用例资产和执行任务下载 Excel、分页完整性�
   await page.screenshot({ path: path.join(artifacts, "01-case-assets.png"), fullPage: true });
   await page.getByLabel("搜索用例资产").fill(cases[0].case_key);
   await expect(page.locator(".case-table tbody tr")).toHaveCount(1);
-  const filteredBook = await download(page, "资产搜索后仍导出全部.xlsx");
-  expect(XLSX.utils.sheet_to_json(filteredBook.Sheets["用例资产"])).toHaveLength(25);
+  const filteredBook = await download(page, "资产搜索仅导出命中.xlsx", "导出筛选结果（1）");
+  expect(XLSX.utils.sheet_to_json(filteredBook.Sheets["用例资产"])).toEqual([assetRows[0]]);
+  const allBook = await download(page, "资产搜索后导出全部.xlsx", exportAll);
+  expect(XLSX.utils.sheet_to_json(allBook.Sheets["用例资产"])).toHaveLength(25);
+  await page.getByLabel("搜索用例资产").fill("无匹配标题");
+  await expect(page.getByRole("button", { name: "导出筛选结果（0）" })).toBeDisabled();
+  await page.getByLabel("搜索用例资产").clear();
   // Only the failure branch is injected; successful downloads use the real API.
   const endpoint = `${api}/api/v1/collections/${collection.id}/test-cases`;
   await page.route(endpoint, route => route.abort(), { times: 1 });
-  await page.getByRole("button", { name: "导出 Excel", exact: true }).click();
+  await page.getByRole("button", { name: exportAll, exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText("导出失败，请重试。");
   await page.screenshot({ path: path.join(artifacts, "04-export-error.png"), fullPage: true });
-  await download(page, "失败后重试.xlsx");
+  await download(page, "失败后重试.xlsx", exportAll);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   await page.goto("/executions");
@@ -115,7 +121,7 @@ test("真实接口：用例资产和执行任务下载 Excel、分页完整性�
   await writeFile(path.join(artifacts, "result.json"), JSON.stringify({
     result: "passed", collectionId: collection.id, runId: run.id,
     assetRows: assetRows.length, executionRows: results.length,
-    checks: ["真实注册与登录", "跨页完整导出25条", "资产搜索不截断导出", "中文与多步骤", "失败提示及重试", "任务汇总", "全部执行状态与缺陷", "未保存修改禁用导出", "保存后导出最新结果"],
+    checks: ["真实注册与登录", "跨页完整导出25条", "分别导出命中项与全部资产", "中文与多步骤", "失败提示及重试", "任务汇总", "全部执行状态与缺陷", "未保存修改禁用导出", "保存后导出最新结果"],
     browserErrors: errors, serverErrors: failures,
   }, null, 2));
 });

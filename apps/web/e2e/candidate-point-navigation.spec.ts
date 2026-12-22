@@ -138,8 +138,9 @@ test('Codex candidates show their own test points, notes and source while review
   await expect(rows.first().locator('.principle-case-row__key')).toHaveText('候选 3');
   await expect(rows.first().getByRole('checkbox', { name: '纳入集合' })).toBeChecked();
   await expect(rows.first().getByRole('checkbox', { name: '改写或参考 · 重新加载' })).not.toBeChecked();
-  await expect(page.getByRole('button', { name: '采纳入库 4 条' })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: '另有 3 条筛选外候选会一并纳入' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '仅纳入筛选内勾选项（1）' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '纳入全部勾选（4）' })).toBeEnabled();
+  await expect(page.getByRole('status').filter({ hasText: '筛选外另有 3 条勾选项' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 840 });
   await page.getByRole('button', { name: '结果与审阅', exact: true }).click();
   await expect(rows.first()).toBeVisible();

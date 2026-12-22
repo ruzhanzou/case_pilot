@@ -236,8 +236,8 @@ def register(
             SpaceMembership(space_id=space.id, account_id=account.id, role="owner"),
             CaseCollection(
                 space_id=space.id,
-                name="账号登录验收用例集",
-                description="用于验收用例管理、版本修订和 QA 执行状态记录",
+                name="我的用例集",
+                description="",
             ),
         ]
     )
@@ -248,6 +248,16 @@ def register(
         db.rollback()
         raise HTTPException(status_code=409, detail="email_already_registered") from error
     return account_view(db, account)
+
+
+def _demo_enabled() -> bool:
+    return settings.seed_demo_data and settings.env != "production"
+
+
+@router.get("/options")
+def login_options(response: Response) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"demo_enabled": _demo_enabled()}
 
 
 @router.post("/login", response_model=AccountView)
@@ -264,6 +274,13 @@ def login(
     create_session(db, response, account)
     db.commit()
     return account_view(db, account)
+
+
+@router.post("/demo", response_model=AccountView)
+def login_demo(response: Response, db: DbSession) -> AccountView:
+    if not _demo_enabled():
+        raise HTTPException(status_code=404, detail="demo_unavailable")
+    return login(AccountLogin(email=DEMO_EMAIL, password=DEMO_PASSWORD), response, db)
 
 
 CurrentAccount = Annotated[Account, Depends(require_account)]

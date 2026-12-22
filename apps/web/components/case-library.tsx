@@ -2,7 +2,7 @@
 
 import { ExcelExportButton } from "@/components/excel-export-button";
 import { extensions } from "@/extensions/installed";
-import { createCaseWorkbook, downloadExcel } from "@/lib/excel-export";
+import { createCaseWorkbook, downloadExcel, resolveExportCases } from "@/lib/excel-export";
 import { listTestCases } from "@/lib/casepilot-api";
 import { CaseMindMap } from "@/components/case-mind-map";
 import {
@@ -124,6 +124,15 @@ export function CaseLibrary({
     return cases.filter(item => matchesCaseSearch(item, query) &&
       (viewMode !== "list" || matchesCaseFilters(item, filters)));
   }, [cases, query, filters, viewMode]);
+  const hasFilters = Boolean(query.trim()) || (viewMode === "list" && filters.conditions.some(row => row.value.trim()));
+  const exportCases = async (scope: "all" | "filtered") => {
+    if (!selectedCollection) return;
+    const displayed = scope === "filtered" ? filteredCases : cases;
+    const items = resolveExportCases(displayed, await listTestCases(selectedCollection.id), scope);
+    if (!items) return pick("Cases changed. Refresh before exporting.", "用例有变动，请刷新后重新导出。");
+    const suffix = scope === "filtered" ? pick(" - filtered", " - 筛选结果") : "";
+    await downloadExcel(await createCaseWorkbook(items, extensions.caseImportFields), selectedCollection.name + suffix);
+  };
   const filteredCollections = useMemo(
     () =>
       collections.filter((collection) =>
@@ -302,17 +311,25 @@ export function CaseLibrary({
               </div>
             )}
           </div>
+          {selectedCollection && <>
+            {hasFilters && <ExcelExportButton
+              key={selectedCollection.id + "-filtered"}
+              disabled={loading || !filteredCases.length || importingCollectionId === selectedCollection.id}
+              title={pick("Export matching cases across all pages", "导出所有分页中符合筛选条件的用例")}
+              label={pick(`Export matches (${filteredCases.length})`, `导出筛选结果（${filteredCases.length}）`)}
+              onExport={() => exportCases("filtered")}
+            />}
+            <ExcelExportButton
+              key={selectedCollection.id + "-all"}
+              disabled={loading || !cases.length || importingCollectionId === selectedCollection.id}
+              title={pick("Export all cases in this collection, across all pages", "导出当前集合的全部用例（包含所有分页）")}
+              label={pick(`Export all to Excel (${cases.length})`, `导出全部 Excel（${cases.length}）`)}
+              onExport={() => exportCases("all")}
+            />
+          </>}
           <div className="case-library__header-actions">
             {selectedCollection && (
               <>
-                <ExcelExportButton
-                  disabled={loading || !cases.length || importingCollectionId === selectedCollection.id}
-                  title={pick("Export all cases in this collection, across all pages", "导出当前集合的全部用例（包含所有分页）")}
-                  onExport={async () => {
-                    const items = await listTestCases(selectedCollection.id);
-                    await downloadExcel(await createCaseWorkbook(items, extensions.caseImportFields), selectedCollection.name);
-                  }}
-                />
                 <button
                   className="management-button management-button--ai"
                   type="button"
@@ -369,7 +386,7 @@ export function CaseLibrary({
                   setQuery(event.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder={pick("Search ID, title, target, or creator", "搜索编号、标题、test_target、创建人等")}
+                placeholder={pick("Search ID, title, target, or creator", "搜索编号、标题、测试目标或创建人")}
                 aria-label={pick("Search test cases", "搜索用例资产")}
               />
             </label>

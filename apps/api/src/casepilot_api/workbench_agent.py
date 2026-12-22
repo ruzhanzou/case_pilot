@@ -527,6 +527,7 @@ class WorkbenchAgent:
                 # Do not turn their legitimate standalone flow into a write request.
                 goal_required = (any(item["receipt"] and item["tool"] in {
                     "query_assets", "query_candidates", "query_uploaded_cases", "query_collections",
+                    "query_space_catalog",
                 } for item in results) and not any(item["receipt"] and item["tool"] in {
                     "select_assets", "select_collection", "preview_uploaded_cases",
                 } for item in results))

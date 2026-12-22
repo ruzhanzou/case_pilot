@@ -59,6 +59,23 @@ export function createCaseWorkbook(cases: TestCaseDto[], extraColumns: readonly 
   return workbookFromSheets([{ name: "用例资产", rows: cases.map((item) => caseRow(item, extraColumns)) }]);
 }
 
+/** Resolve the displayed scope against a fresh, permission-checked collection read. */
+export function resolveExportCases(
+  displayed: readonly Pick<TestCaseDto, "id" | "current_revision_id">[],
+  latest: readonly TestCaseDto[],
+  scope: "all" | "filtered",
+) {
+  if (!displayed.length || (scope === "all" && latest.length !== displayed.length)) return null;
+  const current = new Map(latest.map(item => [item.id, item]));
+  const rows: TestCaseDto[] = [];
+  for (const item of displayed) {
+    const row = current.get(item.id);
+    if (!row || row.current_revision_id !== item.current_revision_id) return null;
+    rows.push(row);
+  }
+  return rows;
+}
+
 const statuses: Record<string, string> = {
   active: "执行中", completed: "已完成", aborted: "已终止",
   not_run: "未执行", passed: "通过", failed: "不通过", skipped: "跳过", blocked: "堵塞",

@@ -135,6 +135,13 @@ from casepilot_api.schemas import (
     WorkspaceStateUpdate,
     WorkspaceTestBriefView,
 )
+from casepilot_api.space_catalog import LABELS as CATALOG_LABELS
+from casepilot_api.space_catalog import (
+    CatalogQuery,
+    catalog_available,
+    catalog_request,
+    read_catalog,
+)
 from casepilot_api.submissions import SubmissionTransaction, after_commit
 from casepilot_api.task_outbox import enqueue_task
 
@@ -697,7 +704,11 @@ def small_talk_response(content: str) -> str:
     if any(term in normalized for term in CAPABILITY_TERMS) or any(
         term in normalized for term in ("你是谁", "叫什么")
     ):
-        return "我是 CasePilot，可以帮你生成、修改、删除和查询测试用例，也可以回答测试与工程问题。"
+        return (
+            "我是 CasePilot，可以帮你生成、修改、删除和查询测试用例，也可以回答测试与工程问题。"
+            "在新对话里，你可以直接查当前空间的正式用例、用例集、Playlist 和执行任务。"
+            "例如，试试“查询登录相关的 P0 用例”。生成的候选需要你确认后才会纳入正式集合。"
+        )
     return "你好！我是 CasePilot。你可以直接告诉我想生成、修改、删除或查询哪些测试用例。"
 
 
@@ -858,6 +869,39 @@ def _operation_scope_stale(conversation: Conversation, operation: ConversationOp
             return True
         raise
     return False
+
+
+def _independent_candidate_review(db, conversation, operation):
+    """Saved drafts survive changes to rewrite targets, unlike the original plan.
+
+    Only the active, completed generation in this collection is eligible. Do
+    not rebind the operation: retry, plan approval, and queued steps must keep
+    validating the original selection. Durable approvals have their own scope.
+    """
+    context = conversation.context
+    destination = str(conversation.collection_id)
+    if (
+        not conversation.collection_id
+        or context.get("phase") != "candidate_review"
+        or context.get("active_mutation_operation_id") != str(operation.id)
+        or operation.conversation_id != conversation.id
+        or operation.intent != "CASE_GENERATE"
+        or operation.status != "awaiting_confirmation"
+        or operation.related_change_set_id or not operation.related_job_id
+        or operation.payload.get("destination_collection_id") != destination
+        or (context.get("workbench_selection") or {}).get("active_collection_id") != destination
+    ):
+        return False
+    job = db.get(GenerationJob, operation.related_job_id)
+    return (
+        job is not None and job.operation == "generate" and job.status == "completed"
+        and job.account_id == conversation.account_id and job.space_id == conversation.space_id
+        and job.collection_id == conversation.collection_id
+        and job.input_payload.get("conversation_id") == str(conversation.id)
+        and job.input_payload.get("conversation_operation_id") == str(operation.id)
+        and not job.input_payload.get("workbench_run_id")
+        and job.input_payload.get("runtime") != "codex_app_server"
+    )
 
 
 def _operation_plan_view(
@@ -1252,6 +1296,7 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         operation_history=[
             view.model_copy(update={"result": {**view.result, "scope_stale": True}})
             if item.message_id in stale_turns
+            and not _independent_candidate_review(db, conversation, item)
             and item.status not in {"completed", "failed", "cancelled", "skipped"} else view
             for item in operation_history
             for view in [_operation_view(item)]
@@ -2694,7 +2739,9 @@ def _resolve_action_scope(
     ), None
 
 
-def _assert_workbench_selection(db, conversation, operation=None, *, account=None):
+def _assert_workbench_selection(
+    db, conversation, operation=None, *, account=None, explicit_adoption=False,
+):
     db.refresh(conversation, with_for_update=True)
     if operation is not None and account is not None:
         from casepilot_api.workbench_skills import assert_bindings
@@ -2719,6 +2766,12 @@ def _assert_workbench_selection(db, conversation, operation=None, *, account=Non
     if operation is None:
         operation_id = dict(conversation.context).get("active_mutation_operation_id")
         operation = db.get(ConversationOperation, UUID(str(operation_id))) if operation_id else None
+        if explicit_adoption and operation and _independent_candidate_review(
+            db, conversation, operation,
+        ):
+            # The commit endpoint validates every supplied ID/version, originating
+            # job and review before writing. Rewrite pins are not the adoption list.
+            return
     if operation is not None:
         assert_selection_binding(conversation, operation)
 
@@ -5557,7 +5610,10 @@ def commit_workspace_candidates(
 ) -> list[TestCaseView]:
     conversation = _ensure_conversation(db, account.id, conversation_id)
     db.refresh(conversation, with_for_update=True)
-    _assert_workbench_selection(db, conversation, account=account)
+    _assert_workbench_selection(
+        db, conversation, account=account,
+        explicit_adoption=bool(payload.candidate_ids and payload.candidate_versions),
+    )
     _require_idle_conversation(db, conversation)
     if conversation.collection_id is None:
         raise HTTPException(status_code=409, detail="conversation_collection_required")
@@ -5823,6 +5879,17 @@ def commit_workspace_candidates(
                     ConversationOperation.status == "queued",
                 ).values(status="cancelled", completed_at=datetime.now(UTC))
             )
+            if not pending and conversation.context.get("active_mutation_operation_id") == str(
+                operation.id
+            ):
+                # Close only this review. Older proposals in the task retain
+                # their original approval state and cannot be resumed.
+                operation.result = {**operation.result, "task_closed": True}
+                conversation.context = {
+                    **conversation.context,
+                    "active_mutation_task_id": None,
+                    "active_mutation_operation_id": None,
+                }
         elif not pending and not remaining:
             _finish_mutation_task(db, operation)
     if dict(conversation.context).get("workbench_selection") and current_source is not None:
@@ -6601,6 +6668,45 @@ def _retry_generation_from_text(
     )
 
 
+@router.get("/conversations/{conversation_id}/catalog")
+def get_conversation_catalog(
+    conversation_id: UUID, query: Annotated[CatalogQuery, Query()], account: CurrentAccount,
+    db: DbSession,
+):
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    return read_catalog(db, account, conversation, query)
+
+
+def _catalog_turn(db, account, conversation, payload, queries):
+    # A read in a new conversation never binds it or creates a proposal, target
+    # selection or job. Keep the bounded first page with the original message.
+    pages = [read_catalog(db, account, conversation, query) for query in queries]
+    user = ConversationMessage(
+        conversation_id=conversation.id, role="user", content=payload.content.strip(),
+        intent="CASE_QUERY", intent_confidence=1.0, status="completed", target_case_ids=[],
+        citations=[], message_metadata={"request": payload.model_dump(mode="json")},
+    )
+    db.add(user)
+    db.flush()
+    summary = "、".join(f"{CATALOG_LABELS[p['kind']]} {p['total']}" for p in pages)
+    assistant = _new_assistant_message(
+        conversation.id, content=f"当前空间匹配结果：{summary}。", intent="CASE_QUERY",
+        confidence=1.0, status="completed", target_case_ids=[],
+        metadata={"space_catalog": pages},
+    )
+    db.add(assistant)
+    if not conversation.context.get("title_initialized"):
+        conversation.title = summarize_conversation_title(payload.content)
+        conversation.context = {**conversation.context, "title_initialized": True}
+    conversation.updated_at = datetime.now(UTC)
+    db.commit()
+    return ConversationTurnView(
+        conversation_id=conversation.id, user_message=_message_view(user),
+        assistant_message=_message_view(assistant), intent="CASE_QUERY", intent_confidence=1,
+        action={"type": "space_catalog", "counts": {p["kind"]: p["total"] for p in pages}},
+    )
+
+
 def _send_message_with_model_error_handling(conversation_id, payload, account, db):
     from openai import APIConnectionError, InternalServerError, RateLimitError
 
@@ -6772,12 +6878,24 @@ def _send_message(
         settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
         and not _workbench_dispatch and not payload.intent_override
     )
+    # A clear inventory lookup takes precedence over the mock provider's
+    # inference that searching for cases also requests generation from them.
+    queries = (
+        catalog_request(payload.content)
+        if not _workbench_dispatch and phase == "idle" and catalog_available(conversation, payload)
+        and payload.intent_override in {None, "CASE_QUERY"}
+        and payload.generation_strategy in {None, "generate"}
+        and not payload.document_ids and not payload.knowledge_source_ids
+        and payload.context_pack_version is None and not payload.context_restart
+        and not payload.coverage_report_id and payload.context_mode == "requirement"
+        else []
+    )
     # Live generation selects its strategy in _start_action. Only brief review
     # needs it before routing to recognize confirmation; ordinary queries and
     # rewrites must not pay for an unrelated model round trip.
     generation_choice = (
         interpret_generation_choice(payload.content, settings)
-        if not _workbench_dispatch and not codex_freeform
+        if not queries and not _workbench_dispatch and not codex_freeform
         and (settings.agent_provider == "mock" or phase == "brief_review")
         else None
     )
@@ -6802,7 +6920,7 @@ def _send_message(
     _require_idle_conversation(db, conversation)
     retry_turn = (
         None
-        if _workbench_dispatch or codex_freeform
+        if queries or _workbench_dispatch or codex_freeform
         else _retry_generation_from_text(db, account, conversation, payload)
     )
     if retry_turn is not None:
@@ -6832,6 +6950,8 @@ def _send_message(
     payload = _resolve_turn_attachments(db, conversation, payload, codex=codex_freeform)
     if not codex_freeform and not settings.is_agent_model_allowed(payload.model_id):
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
+    if queries and not payload.document_ids and not payload.knowledge_source_ids:
+        return _catalog_turn(db, account, conversation, payload, queries)
     conversation.context = {
         **dict(conversation.context),
         "model_id": payload.model_id,

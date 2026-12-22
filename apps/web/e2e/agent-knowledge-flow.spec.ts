@@ -53,7 +53,7 @@ test("knowledge clarification candidate review and formal revision survive refre
   const destination = `验收集合-${Date.now()}`;
   const picker = page.locator(".conversation-collection-picker");
   await expect(picker).toBeVisible();
-  await picker.getByRole("textbox").fill(destination);
+  await picker.getByPlaceholder("或输入新集合名称").fill(destination);
   await picker.getByRole("button", { name: "确认并进入工作台" }).click();
   await expect(page.locator(".principle-canvas h1")).toHaveText(destination);
   const plan = page.getByRole("region", { name: "测试规划工作区" });
@@ -75,9 +75,8 @@ test("knowledge clarification candidate review and formal revision survive refre
   await demoPause(page);
   await commitButton.click();
   await expect(page.getByText(/已采纳 [1-9]\d* 条候选用例.*剩余 0 条待审阅/)).toBeVisible();
-  await page.getByRole("button", { name: "用例资产管理" }).click();
-  const collection = page.locator(".collection-item").filter({ hasText: destination });
-  await collection.click();
+  await page.getByRole("button", { name: "查看正式集合" }).click();
+  await expect(page).toHaveURL(/\/cases\/[^/]+$/);
   const row = page.getByRole("row").filter({ hasText: title });
   await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
   await row.getByRole("button").click();
@@ -86,7 +85,7 @@ test("knowledge clarification candidate review and formal revision survive refre
   await demoPause(page);
 
   await page.reload();
-  await expect(collection).toHaveClass(/is-active/);
+  await expect(page).toHaveURL(/\/cases\/[^/]+\/[^/]+$/);
   await expect(row.getByRole("cell", { name: "V1", exact: true })).toBeVisible();
   const drawer = page.getByRole("complementary", { name: "用例详情" });
   await expect(drawer.getByRole("heading", { name: title, exact: true })).toBeVisible();

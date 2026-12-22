@@ -1,5 +1,33 @@
 import { expect, test } from "@playwright/test";
 
+test("switching spaces never follows the previous collection deep link", async ({ page }) => {
+  const spaces = ["first", "second"].map(id => ({ id, name: id, role: "owner" }));
+  const catalog = (space: string) => ({
+    id: space + "-collection", space_id: space, name: space + " collection",
+    case_count: 0, lifecycle_status: "maintenance",
+  });
+  const reads: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    reads.push(path);
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { id: "user", display_name: "QA", spaces } });
+    const space = path.match(/\/spaces\/(first|second)\/collections$/)?.[1];
+    if (space) return route.fulfill({ json: [catalog(space)] });
+    if (path.endsWith("/collections/first-collection")) return route.fulfill({ json: catalog("first") });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/cases/first-collection");
+  await expect(page.locator(".case-library__header")).toContainText("first collection");
+  reads.length = 0;
+  const switcher = page.getByLabel("Switch quality space");
+  await switcher.selectOption("second");
+  await expect(page).toHaveURL("/workbench");
+  await expect.poll(() => reads).toContain("/api/v1/collections/second-collection/test-cases");
+  await expect(switcher).toHaveValue("second");
+  expect(reads).not.toContain("/api/v1/collections/first-collection");
+  expect(reads).not.toContain("/api/v1/spaces/first/collections");
+});
+
 test("collection and case navigation preserves the authenticated workspace", async ({ page }, testInfo) => {
   const requests: string[] = [];
   const collections = ["alpha", "beta"].map((id) => ({

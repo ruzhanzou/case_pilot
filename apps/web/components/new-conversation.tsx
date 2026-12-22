@@ -11,6 +11,7 @@ import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
 import { KnowledgeSearchToggle } from "@/components/knowledge-search-toggle";
 import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
+import { SpaceCatalog } from "@/components/space-catalog";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
@@ -112,7 +113,7 @@ const coreIntentLabelKeys: Record<ConversationIntent, TranslationKey> = {
 const exampleKeys = [
   ["example.generate.title", "example.generate.description", "example.generate.prompt"],
   ["example.scope.title", "example.scope.description", "example.scope.prompt"],
-  ["example.modify.title", "example.modify.description", "example.modify.prompt"],
+  ["example.search.title", "example.search.description", "example.search.prompt"],
 ] as const;
 
 const coreIntents: ConversationIntent[] = [
@@ -145,7 +146,8 @@ export function NewConversation({
   onConfirmOperation,
 }: NewConversationProps) {
   const { t, pick, locale } = useI18n();
-  const knowledgeScope = `${spaceId ?? ""}:${conversation?.id ?? ""}`;
+  // Uploading the first file creates an empty conversation before the first send.
+  const knowledgeScope = `${spaceId ?? ""}:${conversation?.messages.length ? conversation.id : ""}`;
   const [enabledKnowledgeScope, setEnabledKnowledgeScope] = useState<string>();
   const [capabilities, setCapabilities] = useState<{
     spaceId: typeof spaceId; knowledge: boolean; agent?: boolean;
@@ -156,6 +158,13 @@ export function NewConversation({
   const useSpaceKnowledge = knowledgeAvailable === true && enabledKnowledgeScope === knowledgeScope;
   const [prompt, setPrompt] = useState("");
   const [generationStrategy, setGenerationStrategy] = useState<GenerationStrategy>("generate");
+  // The server requires an explicit instruction in the user message to search prior cases.
+  // Show the exact sentence we send, separate from the user's editable requirement.
+  const strategyInstruction = generationStrategy === "select"
+    ? pick("Select existing test cases for a new collection.", "只选用现有用例组成新集合。")
+    : generationStrategy === "select_and_generate"
+      ? pick("Reuse existing test cases and fill coverage gaps.", "复用已有用例，补齐缺少的场景。")
+      : "";
   const [sourceCollectionIds, setSourceCollectionIds] = useState<string[]>([]);
   const [previewId, setPreviewId] = useState("");
   const [sendingFiles, setSendingFiles] = useState(false);
@@ -170,8 +179,7 @@ export function NewConversation({
   const fileRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const uploading = attachments.some(file => file.status === "uploading" || file.status === "processing");
-  const [collectionChoice, setCollectionChoice] = useState("");
-  const [newCollectionName, setNewCollectionName] = useState("");
+  const [destination, setDestination] = useState<{ operationId: string; id: string; name: string }>();
   const [confirmingCollection, setConfirmingCollection] = useState(false);
   const [openingWorkbench, setOpeningWorkbench] = useState(false);
   const [collectionError, setCollectionError] = useState("");
@@ -188,16 +196,32 @@ export function NewConversation({
   const collectionFields = useCollectionFields(collectionOperation?.id);
   const collectionPrompt = [...(conversation?.messages ?? [])]
     .reverse()
-    .find((message) => message.status === "awaiting_collection");
-  const suggestedCollectionId = String(
-    collectionPrompt?.metadata.suggested_collection_id ?? "",
-  );
+    .find((message) => message.status === "awaiting_collection" &&
+      (!message.metadata.operation_id || message.metadata.operation_id === collectionOperation?.id));
+  const requireNew = Boolean(collectionPrompt?.metadata.require_new_collection);
+  const suggestedCollectionId = requireNew ? "" : collections.find(
+    (collection) => collection.id === collectionPrompt?.metadata.suggested_collection_id,
+  )?.id ?? "";
   const allowCreateCollection = Boolean(
     collectionPrompt?.metadata.allow_create_collection,
   );
-  const effectiveCollectionChoice = newCollectionName
-    ? ""
-    : collectionPrompt?.metadata.require_new_collection ? "" : collectionChoice || suggestedCollectionId;
+  const choice = destination?.operationId === collectionOperation?.id ? destination : undefined;
+  const effectiveCollectionChoice = requireNew ? "" : choice?.id ?? suggestedCollectionId;
+  const suggestedName = () => {
+    // A conversation title summarizes its first turn, which might have been a search.
+    const source = collectionOperation?.source_message_id ?? conversation?.operation_plan?.source_message_id;
+    const firstTurn = conversation?.messages.find(message => message.role === "user");
+    const title = source && source !== firstTurn?.id ? "" : conversation?.title.trim() ?? "";
+    const name = !title || /^(新对话|New conversation)$/i.test(title) || requireNew || title.endsWith("…")
+      ? pick("New test cases", "新用例集")
+      : title.replace(/用例设计$/, "用例集").slice(0, 150);
+    const taken = new Set(collections.map(item => item.name.trim().toLowerCase()));
+    let candidate = name;
+    for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} (${index})`;
+    return candidate;
+  };
+  const newCollectionName = allowCreateCollection && !effectiveCollectionChoice
+    ? choice?.name ?? suggestedName() : "";
 
   useEffect(() => {
     let current = true;
@@ -231,6 +255,11 @@ export function NewConversation({
         streamScrollTimerRef.current = null;
         messageEndRef.current?.scrollIntoView({ behavior: "auto" });
       }, 96);
+      return;
+    }
+    if (Array.isArray(conversation?.messages.at(-1)?.metadata.space_catalog)) {
+      // Begin at the tabs even when results are taller than the chat viewport.
+      messageEndRef.current?.previousElementSibling?.scrollIntoView({ block: "start" });
       return;
     }
     messageEndRef.current?.scrollIntoView({
@@ -290,10 +319,13 @@ export function NewConversation({
       }
       return;
     }
-    const content = prompt.trim();
+    const content = strategyInstruction ? `${strategyInstruction}\n${prompt.trim()}` : prompt.trim();
     setPrompt("");
-    void onSend({ observer: agentRun.createObserver(), content, modelId, useSpaceKnowledge, generationStrategy, sourceCollectionIds: generationStrategy === "generate" ? [] : sourceCollectionIds }).catch(() => {
-      setPrompt(content);
+    void onSend({ observer: agentRun.createObserver(), content, modelId, useSpaceKnowledge, generationStrategy, sourceCollectionIds: generationStrategy === "generate" ? [] : sourceCollectionIds }).then(() => {
+      setGenerationStrategy("generate");
+      setSourceCollectionIds([]);
+    }).catch(() => {
+      setPrompt(prompt);
     });
   };
 
@@ -389,16 +421,13 @@ export function NewConversation({
           {uploading ? pick("Preparing attachment…", "正在准备附件…") : saving ? t("conversation.processing") : t("conversation.autoIntent")}
         </span>
         <label className="new-conversation__strategy-picker">
-        <select aria-label={pick("Generation strategy", "用例生成策略")} value={generationStrategy} disabled={saving} onChange={event => {
-          const strategy = event.target.value as GenerationStrategy;
-          setGenerationStrategy(strategy);
-          setPrompt(current => `策略：${strategy}\n${current.replace(/^策略：[a-z_]+\n/, "")}`);
-        }}>
-          <option value="generate">{pick("Generate new cases", "直接生成")}</option>
+        <select aria-label={pick("Generation strategy", "用例生成策略")} value={generationStrategy} disabled={saving}
+          onChange={event => setGenerationStrategy(event.target.value as GenerationStrategy)}>
+          <option value="generate">{pick("Draft from requirements", "从需求新建")}</option>
           <option value="select">{pick("Select existing assets", "选择现有资产组成新集合")}</option>
           <option value="select_and_generate">{pick("Reuse, then generate missing coverage", "先复用，再补充生成")}</option>
         </select>
-          <span aria-hidden="true">{generationStrategy === "generate" ? pick("Generate", "直接生成") : generationStrategy === "select" ? pick("Select assets", "选用资产") : pick("Reuse + generate", "复用并生成")}<ChevronDown size={14} /></span>
+          <span aria-hidden="true">{generationStrategy === "generate" ? pick("New cases", "从需求新建") : generationStrategy === "select" ? pick("Select assets", "选用资产") : pick("Reuse + generate", "复用并生成")}<ChevronDown size={14} /></span>
         </label>
         <label className="new-conversation__model">
           <span className="sr-only">{t("conversation.model")}</span>
@@ -431,14 +460,13 @@ export function NewConversation({
       </footer>
       {generationStrategy !== "generate" && <fieldset className="new-conversation__sources" disabled={saving}>
         <legend>{pick("Source collections (multiple)", "来源用例集（可多选）")}</legend>
-        {generationStrategy === "select_and_generate" && <p>{pick("Leave empty to search by test object across the space.", "不选集合时，按测试对象检索空间内的用例资产。")}</p>}
+        <p>{strategyInstruction} {!sourceCollectionIds.length && pick("Leave empty to search by test object across this space.", "不选集合时，按测试对象检索当前空间的用例。")}</p>
         <div className="new-conversation__source-list">
         {collections.map(collection => <label key={collection.id}>
           <input type="checkbox" checked={sourceCollectionIds.includes(collection.id)} onChange={event => setSourceCollectionIds(current => event.target.checked ? [...current, collection.id] : current.filter(id => id !== collection.id))} />
           <span>{collection.name}<small>{pick(`${collection.case_count} cases`, `${collection.case_count} 条用例`)}</small></span>
         </label>)}
         </div>
-        {generationStrategy === "select" && !sourceCollectionIds.length && <p>{pick("Choose multiple source collections, or leave empty to search by test object.", "可选择多个来源集合；不选择时按测试对象检索。")}</p>}
       </fieldset>}
       {!hasConversation && (
         <div className="new-conversation__context">
@@ -446,7 +474,11 @@ export function NewConversation({
             <BookOpen size={17} />
             {spaceName}
           </span>
-          <span>{t("conversation.knowledgeEnabled")}</span>
+          <span role="status" data-enabled={useSpaceKnowledge}>
+            {knowledgeAvailable === undefined ? t("conversation.knowledgeChecking")
+              : !knowledgeAvailable ? t("conversation.knowledgeUnavailable")
+              : useSpaceKnowledge ? t("conversation.knowledgeEnabled") : t("conversation.knowledgeOff")}
+          </span>
           <button type="button" onClick={onOpenLibrary}>
             <Library size={16} />
             {t("nav.cases")}
@@ -516,40 +548,56 @@ export function NewConversation({
                 void submitCollectionChoice();
               }}
             >
-              <strong>{t("conversation.confirmCollection")}</strong>
-              <p>{t("conversation.collectionLocked")}</p>
-              <select
-                value={effectiveCollectionChoice}
-                disabled={saving || confirmingCollection || Boolean(collectionPrompt?.metadata.require_new_collection)}
-                onChange={(event) => {
-                  setCollectionChoice(event.target.value);
-                  setNewCollectionName("");
-                  collectionFields.reset();
-                }}
-              >
-                <option value="" disabled>{t("conversation.chooseCollection")}</option>
-                {collections.map((collection) => (
-                  <option key={collection.id} value={collection.id}>
-                    {collection.name}（{collection.case_count}）
-                  </option>
-                ))}
-              </select>
-              {allowCreateCollection && (
-                <input
-                  value={newCollectionName}
-                  placeholder={t("conversation.newCollection")}
-                  maxLength={160}
-                  disabled={saving || confirmingCollection}
-                  onChange={(event) => {
-                    setNewCollectionName(event.target.value);
-                    if (event.target.value) setCollectionChoice("");
-                    else collectionFields.reset();
-                  }}
-                />
-              )}
-              {allowCreateCollection && newCollectionName.trim() && (
-                <CollectionFields {...collectionFields.inputs} disabled={saving || confirmingCollection} />
-              )}
+              <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
+              <p>{allowCreateCollection
+                ? pick("This conversation will use one collection. Review and accept drafts before they are saved as official cases.", "此对话仅操作一个集合。生成的候选用例经你采纳后才会入库。")
+                : t("conversation.collectionLocked")}</p>
+              <div className="conversation-collection-picker__fields">
+                {!requireNew && collections.length > 0 && (
+                  <label className="collection-field">
+                    {pick("Destination", "目标集合")}
+                    <select
+                      aria-label={t("conversation.chooseCollection")}
+                      value={effectiveCollectionChoice}
+                      disabled={saving || confirmingCollection}
+                      onChange={(event) => {
+                        const id = event.target.value;
+                        setDestination({ operationId: collectionOperation.id, id, name: id ? "" : suggestedName() });
+                        collectionFields.reset();
+                      }}
+                    >
+                      <option value="" disabled={!allowCreateCollection}>{allowCreateCollection
+                        ? pick("Create a new collection", "新建用例集") : t("conversation.chooseCollection")}</option>
+                      {collections.map((collection) => (
+                        <option key={collection.id} value={collection.id}>
+                          {collection.name}（{collection.case_count}）
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {allowCreateCollection && (
+                  <label className="collection-field">
+                    {pick("New collection name", "新集合名称")}
+                    <input
+                      value={newCollectionName}
+                      placeholder={t("conversation.newCollection")}
+                      maxLength={160}
+                      disabled={saving || confirmingCollection}
+                      onChange={(event) => {
+                        setDestination({ operationId: collectionOperation.id, id: "", name: event.target.value });
+                        if (!event.target.value) collectionFields.reset();
+                      }}
+                    />
+                  </label>
+                )}
+                {allowCreateCollection && newCollectionName.trim() && (
+                  <CollectionFields {...collectionFields.inputs} disabled={saving || confirmingCollection} />
+                )}
+                {!allowCreateCollection && !collections.length && (
+                  <p role="status">{pick("No collections here yet. Create one in Test Cases first.", "此空间还没有集合，请先到用例资产中新建集合。")}</p>
+                )}
+              </div>
               <button
                 type="submit"
                 disabled={
@@ -588,7 +636,8 @@ export function NewConversation({
                     removableIds={activeAttachments.map(file => file.id)}
                     onRemove={id => { void onRemoveAttachment(id); }} />
                   {message.role === "assistant" && <WorkbenchAgentActivity value={message.metadata.workbench_agent} />}
-                  {message.status === "running" && !message.content ? (
+                  {message.role === "assistant" && Array.isArray(message.metadata.space_catalog) && !message.metadata.workbench_agent
+                    ? null : message.status === "running" && !message.content ? (
                     <span className="new-conversation__thinking">
                       <LoaderCircle className="auth-spinner" size={15} />
                       {t("conversation.thinking")}
@@ -608,6 +657,9 @@ export function NewConversation({
                     >
                       {message.content}
                     </Streamdown>
+                  )}
+                  {message.role === "assistant" && Array.isArray(message.metadata.space_catalog) && (
+                    <SpaceCatalog conversationId={conversation.id} pages={message.metadata.space_catalog} />
                   )}
                   {message.role === "assistant" && parseCollectionProposal(message.metadata.workbench_collection_proposal)?.id === parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id && <CollectionProposalConfirmation key={parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id} value={conversation.context.workbench_collection_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
                   {message.role === "assistant" && conversation && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id
@@ -718,7 +770,9 @@ export function NewConversation({
           </div>
           {composer}
           <p className="new-conversation__routing-note">
-            {t("conversation.routing")}
+            {currentCapabilities?.agent
+              ? pick("Review drafts before saving them as official cases. Search works without a collection.", "生成的候选用例经你采纳后才会入库。查询无需选择集合。")
+              : t("conversation.routing")}
           </p>
           <div className="new-conversation__examples">
             <span>{t("conversation.examples")}</span>
@@ -727,7 +781,11 @@ export function NewConversation({
                 <button
                   type="button"
                   key={example.title}
-                  onClick={() => setPrompt(t(exampleKeys[index][2]))}
+                  onClick={() => {
+                    setGenerationStrategy("generate");
+                    setSourceCollectionIds([]);
+                    setPrompt(t(exampleKeys[index][2]));
+                  }}
                 >
                   <strong>{t(exampleKeys[index][0])}</strong>
                   <small>{t(exampleKeys[index][1])}</small>

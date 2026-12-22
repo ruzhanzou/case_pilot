@@ -106,6 +106,12 @@ def generation_strategy_from_text(content: str) -> str:
         return "generate"
     if matches:
         return strategy
+    # The visible strategy sentence precedes the feature description. Verbs inside
+    # the feature (e.g. 修改密码) don't change an explicit select-only request.
+    if re.match(r"^只选用现有用例组成新集合(?:，|$)", text):
+        return "select"
+    if re.match(r"^reuse existing test cases and fill coverage gaps\.", text, re.I):
+        return "select_and_generate"
     # Quoted examples, capability questions and conditional plans are not commands.
     if not (_has_search_command(text) or conditional_operation) and re.search(
         r"(?:如果|假如|假设|若是|将来|以后再|支持|如何|怎么|是什么|什么意思|区别|解释|介绍)", text

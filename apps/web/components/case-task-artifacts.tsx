@@ -193,11 +193,13 @@ export function CaseTaskArtifacts({
       setSavingRow(null);
     }
   };
-  const included = drafts.filter(item => item.included);
-  const needsReview = included.some(item => pendingCandidateRefs.includes(item.ref));
-  const canCommit = canEdit && !needsReview && included.length > 0;
   const visibleIds = new Set(visibleCandidates.map(item => item.id));
-  const hiddenIncluded = included.filter(item => !visibleIds.has(item.id)).length;
+  const included = drafts.filter(item => item.included);
+  const visibleIncluded = included.filter(item => visibleIds.has(item.id));
+  const hiddenIncluded = included.length - visibleIncluded.length;
+  const pendingReview = (item: WorkspaceCandidateDto) => pendingCandidateRefs.includes(item.ref);
+  const needsReview = included.some(pendingReview);
+  const commitBlocked = busy || candidateHasUnsavedChanges || !!savingRow;
   const visibleTargets = new Set(visibleCandidates.map(targetId).filter(id => selectedIds.has(id)));
   const hiddenTargets = selectedIds.size - visibleTargets.size;
   const statusLabels: Record<string, string> = {
@@ -247,8 +249,16 @@ export function CaseTaskArtifacts({
             value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} />
         </CaseFilterBar>
         {canEdit && <div className="task-candidate-actions">
-          <button type="button" className="is-primary" disabled={busy || !canCommit} onClick={() => onCommit(included.map(item => item.id))}>
-            {pick(`Add to collection (${included.length})`, `纳入正式集合（${included.length}）`)}
+          {hiddenIncluded > 0 && <button type="button" className="is-primary"
+            disabled={commitBlocked || !visibleIncluded.length || visibleIncluded.some(pendingReview)}
+            onClick={() => onCommit(visibleIncluded.map(item => item.id))}>
+            {pick(`Add checked matches only (${visibleIncluded.length})`, `仅纳入筛选内勾选项（${visibleIncluded.length}）`)}
+          </button>}
+          <button type="button" className={hiddenIncluded ? undefined : "is-primary"}
+            disabled={commitBlocked || needsReview || !included.length} onClick={() => onCommit(included.map(item => item.id))}>
+            {hiddenIncluded
+              ? pick(`Add all checked to collection (${included.length})`, `纳入全部勾选（${included.length}）`)
+              : pick(`Add to collection (${included.length})`, `纳入正式集合（${included.length}）`)}
           </button>
         </div>}
       </header>
@@ -270,8 +280,8 @@ export function CaseTaskArtifacts({
         <button type="button" disabled={busy} onClick={onClearTargets}>{pick("Clear selection", "清空选择")}</button>
       </div>}
       {hiddenIncluded > 0 && canEdit && <p className="task-filter-note">{pick(
-        `The adoption includes ${hiddenIncluded} cases outside these results.`,
-        `本次入库范围包含筛选外的 ${hiddenIncluded} 条候选用例。`,
+        `${visibleIncluded.length} checked here and ${hiddenIncluded} cases outside these results.`,
+        `已勾选纳入 ${included.length} 条，其中筛选内 ${visibleIncluded.length} 条，筛选外 ${hiddenIncluded} 条。`,
       )}</p>}
       {!visibleCandidates.length && <p role="status">{pick("No matching candidates. Clear the filter to view all.", "没有匹配的候选用例，可清除筛选查看全部。")}</p>}
       {visibleCandidates.map(candidate => {
@@ -304,10 +314,10 @@ export function CaseTaskArtifacts({
           {interactive && (editable || formal) && <span className="task-row-actions">
             <button type="button" aria-pressed={isSelected} disabled={busy}
               title={formal ? pick(`Select case ${formal.case_key}`, `选择正式用例 ${formal.case_key}`) : pick("Select for revision or reference", "选中用于改写或参考")}
-              aria-label={pick(`Select ${candidate.ref}`, `选择 ${candidate.ref}`)}
+              aria-label={pick(`Select ${candidate.ref} for AI edits or reference`, `选择 ${candidate.ref} 用于 AI 改写或参考`)}
               onClick={() => formal ? onSelectTarget({ kind: "case", case_ids: [formal.id] }, formal.title)
                 : onSelectTarget({ kind: "case", candidate_refs: [candidate.ref] }, candidate.snapshot.title)}>
-              {isSelected ? <SquareCheck size={14} /> : <Square size={14} />}{pick("Select", "选择")}
+              {isSelected ? <SquareCheck size={14} /> : <Square size={14} />}{pick("AI edit or reuse", "AI 改写或参考")}
             </button>
             {editable && <>
               <button type="button" disabled={busy} aria-label={pick(`Edit ${identifier}`, `编辑 ${identifier}`)} title={pick("Edit", "编辑")}
@@ -316,7 +326,7 @@ export function CaseTaskArtifacts({
                 title={pick("Edit in chat", "对话修改")} onClick={() => onModify(candidate)}><MessageSquare size={13} /><span>{pick("Edit in chat", "对话修改")}</span></button>
               <label><input type="checkbox" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
                 checked={candidate.included} disabled={busy}
-                onChange={() => onToggleCandidate(candidate)} />{pick("Include", "纳入")}</label>
+                onChange={() => onToggleCandidate(candidate)} />{pick("Include", "纳入集合")}</label>
             </>}
           </span>}
           <ChevronRight size={15} aria-hidden="true" />

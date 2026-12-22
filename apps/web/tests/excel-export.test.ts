@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as XLSX from "xlsx";
 import type { ExecutionRunDto, ExecutionRunSummaryDto, TestCaseDto } from "../lib/casepilot-api";
-import { createCaseWorkbook, createExecutionWorkbook, createExecutionSummaryWorkbook, excelFileName } from "../lib/excel-export";
+import { createCaseWorkbook, createExecutionWorkbook, createExecutionSummaryWorkbook, excelFileName, resolveExportCases } from "../lib/excel-export";
 import { parseTestCaseExcel } from "../lib/test-case-excel";
 
 const testCase: TestCaseDto = {
@@ -28,6 +28,18 @@ const run: ExecutionRunDto = {
 function reopen(workbook: XLSX.WorkBook) {
   return XLSX.read(XLSX.write(workbook, { bookType: "xlsx", type: "buffer" }), { type: "buffer" });
 }
+
+test("filtered exports keep the displayed rows and order, rejecting stale or empty scopes", () => {
+  const other = { ...testCase, id: "other" };
+  const extra = { ...testCase, id: "extra" };
+  const latest = [other, extra, testCase];
+  assert.deepEqual(resolveExportCases([testCase, other], latest, "filtered"), [testCase, other]);
+  assert.equal(resolveExportCases([], latest, "filtered"), null);
+  assert.equal(resolveExportCases([testCase], [other], "filtered"), null);
+  assert.equal(resolveExportCases([testCase], [{ ...testCase, current_revision_id: "new" }], "filtered"), null);
+  assert.equal(resolveExportCases([testCase, other], latest, "all"), null);
+  assert.deepEqual(resolveExportCases(latest, latest, "all"), latest);
+});
 
 test("asset export preserves all 1001 cases and writes formula-like titles as text", async () => {
   const cases = Array.from({ length: 1001 }, (_, i) => ({ ...testCase, case_key: `TC-${i}`, title: i === 1000 ? '=HYPERLINK("https://example.test")' : testCase.title }));

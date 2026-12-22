@@ -145,7 +145,7 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       <button type="button" aria-label="返回全局" title="返回全局" onClick={() => { setFocused(null); setDepth(2); setSearch(""); setActionFilter("all"); }}><RotateCcw size={16} /></button>
       <button type="button" aria-label="切换全屏" title="切换全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void surface.current?.requestFullscreen(); }}><Maximize size={16} /></button>
       {selected.length > 0 && <button type="button" onClick={() => setSelected([])}>清除选择</button>}
-      {editable && <button type="button" className="planning-generate-selection" data-empty={!selected.length} disabled={busy || !selected.length || !summary.included} onClick={() => onGenerate(selected)}>生成选中范围（{selected.length}）</button>}
+      {editable && selected.length > 0 && <button type="button" className="planning-generate-selection" disabled={busy || !summary.included} onClick={() => onGenerate(selected)}>生成选中范围（{selected.length}）</button>}
     </div>
     {selected.length > 0 && (search.trim() || focused || actionFilter !== "all") && <p className="planning-filter-note">生成时也会纳入筛选或聚焦范围外的已选点。</p>}
     {editable && planning.reuse && onChooseMany && selected.length > 0 && <div className="test-planning-toolbar" aria-label="批量处理测试点">

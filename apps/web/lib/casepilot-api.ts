@@ -499,6 +499,38 @@ export type ConversationMessageDto = {
   created_at: string;
 };
 
+export type CatalogKind = "cases" | "collections" | "playlists" | "tasks";
+type CatalogItem = { id: string; title: string };
+export type CatalogPage = {
+  search: string;
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+} & (
+  | { kind: "cases"; items: (CatalogItem & {
+    collection_id: string; collection_name: string; case_key: string;
+    module: string; revision_number: number; priority: string;
+  })[] }
+  | { kind: "collections" | "playlists"; items: (CatalogItem & { case_count: number })[] }
+  | { kind: "tasks"; items: (CatalogItem & {
+    status: string; source_name: string; case_count: number; counts: Record<string, number>;
+  })[] }
+);
+
+export function getCatalogPage(
+  conversationId: string,
+  kind: CatalogKind,
+  search: string,
+  offset: number,
+  limit: number,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ kind, search, offset: String(offset), limit: String(limit) });
+  return apiRequest<CatalogPage>(`/api/v1/conversations/${conversationId}/catalog?${params}`,
+    { signal, cache: "no-store" });
+}
+
 export type PlanningCaseLinkDto = {
   brief_version: number; test_point_id: string; test_case_id: string; revision_id: string;
   case_key: string; title: string; origin: "manual" | "generated"; stale: boolean;
@@ -744,6 +776,7 @@ export type ConversationTurnDto = {
       | "knowledge_qa"
       | "change_set"
       | "case_query"
+      | "space_catalog"
       | "small_talk"
       | "clarification";
     status?: string;
@@ -995,6 +1028,42 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+export type AccessTokenScope = "assets:read" | "cases:generate";
+export type SpaceAccessToken = {
+  id: string;
+  name: string;
+  scopes: AccessTokenScope[];
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+};
+
+export function openApiOrigin() {
+  return new URL(apiBaseUrl, window.location.origin).origin;
+}
+
+const accessTokensPath = (spaceId: string) =>
+  `/api/v1/spaces/${encodeURIComponent(spaceId)}/access-tokens`;
+
+export function listAccessTokens(spaceId: string, signal: AbortSignal) {
+  return apiRequest<SpaceAccessToken[]>(accessTokensPath(spaceId), { signal, cache: "no-store" });
+}
+
+export function createAccessToken(
+  spaceId: string,
+  input: { name: string; scopes: AccessTokenScope[]; expires_in_days: number },
+) {
+  return apiRequest<SpaceAccessToken & { token: string }>(accessTokensPath(spaceId), {
+    method: "POST", cache: "no-store", body: JSON.stringify(input),
+  });
+}
+
+export function revokeAccessToken(spaceId: string, tokenId: string) {
+  return apiRequest<void>(`${accessTokensPath(spaceId)}/${encodeURIComponent(tokenId)}`, {
+    method: "DELETE", cache: "no-store",
+  });
 }
 
 /** Call an extension in the current space using the same session and errors as core APIs. */
@@ -2155,6 +2224,14 @@ async function authRequest(
 
 export function getCurrentAccount(): Promise<Account> {
   return authRequest("/me");
+}
+
+export function getLoginOptions(signal: AbortSignal): Promise<{ demo_enabled: boolean }> {
+  return apiRequest("/api/v1/auth/options", { signal, cache: "no-store" });
+}
+
+export function loginDemoAccount(): Promise<Account> {
+  return authRequest("/demo", { method: "POST" });
 }
 
 export function loginAccount(input: {

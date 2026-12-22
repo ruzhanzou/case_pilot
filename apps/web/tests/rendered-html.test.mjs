@@ -233,7 +233,7 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(apiClient, /conversation-operations/);
   assert.match(conversationExamples, /生成登录用例/);
   assert.match(conversationExamples, /梳理测试范围/);
-  assert.match(conversationExamples, /局部修改用例/);
+  assert.match(conversationExamples, /查空间资产/);
   assert.match(newConversation, /conversation\.history/);
   assert.match(conversationHistory, /listConversationHistory/);
   assert.match(conversationHistory, /role="dialog"/);

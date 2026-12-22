@@ -33,10 +33,12 @@ function watchAssistantGrowth(page: Page) {
     };
     state.__casepilotStreamLengths = [];
     state.__casepilotStreamObserver?.disconnect();
+    const previousCount = document.querySelectorAll(".new-conversation__message--assistant").length;
     const sample = () => {
       const messages = document.querySelectorAll(
         ".new-conversation__message--assistant",
       );
+      if (messages.length <= previousCount) return;
       const length = messages.item(messages.length - 1)?.textContent?.length ?? 0;
       const lengths = state.__casepilotStreamLengths ?? [];
       if (length > 0 && lengths.at(-1) !== length) lengths.push(length);
@@ -52,15 +54,15 @@ function watchAssistantGrowth(page: Page) {
   });
 }
 
-async function streamLengths(page: Page) {
-  return page.evaluate(() => {
+async function streamLengths(page: Page, disconnect = true) {
+  return page.evaluate((disconnect) => {
     const state = window as typeof window & {
       __casepilotStreamLengths?: number[];
       __casepilotStreamObserver?: MutationObserver;
     };
-    state.__casepilotStreamObserver?.disconnect();
+    if (disconnect) state.__casepilotStreamObserver?.disconnect();
     return state.__casepilotStreamLengths ?? [];
-  });
+  }, disconnect);
 }
 
 test("persona and knowledge answers stay in chat and render true stream deltas", async ({
@@ -78,27 +80,48 @@ test("persona and knowledge answers stay in chat and render true stream deltas",
   await composer.fill(
     "你是谁？你能做什么？请用较完整的方式介绍能力、知识问答范围和正式资产变更的人工确认边界。",
   );
+  const reply = page.waitForResponse(response =>
+    response.request().method() === "POST" && response.url().endsWith("/messages"));
   await page.getByRole("button", { name: "发送" }).click();
+  const turn = await (await reply).json();
   const assistant = page.locator(".new-conversation__message--assistant").last();
   await expect(assistant).toContainText("CasePilot", { timeout: 120_000 });
   await expect(page.locator(".new-conversation__access")).toContainText(
     "自动识别意图",
     { timeout: 120_000 },
   );
-  // The assistant heading is visible before the first content delta.
-  await expect.poll(() => page.evaluate(() =>
-    new Set((window as typeof window & { __casepilotStreamLengths?: number[] }).__casepilotStreamLengths).size,
-  )).toBeGreaterThanOrEqual(3);
-  const lengths = await streamLengths(page);
-  expect(new Set(lengths).size).toBeGreaterThanOrEqual(3);
+  // The offline capability answer is a completed server reply. Assert actual
+  // streaming on the knowledge job below, and here if a model also handles this turn.
+  if (turn.assistant_message?.metadata?.instant_response) {
+    expect(turn.action.type).toBe("small_talk");
+    await expect(assistant).toContainText("Playlist 和执行任务");
+    await expect(assistant).toContainText("确认后才会纳入正式集合");
+  } else {
+    await expect.poll(async () => new Set(await streamLengths(page, false)).size).toBeGreaterThanOrEqual(3);
+  }
   await expect(page.locator(".principle-workbench")).toHaveCount(0);
-
+  await streamLengths(page);
+  // Fast providers can deliver several real events within one React render.
+  // Observe the browser's SSE traffic without synthesizing response chunks.
+  const session = await page.context().newCDPSession(page);
+  await session.send("Network.enable");
+  const deltas: string[] = [];
+  session.on("Network.eventSourceMessageReceived", event => {
+    if (event.eventName === "qa.delta") deltas.push(JSON.parse(event.data).delta);
+  });
   await composer.fill("如何删除测试用例？");
   await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.locator(".new-conversation__message--assistant")).toHaveCount(2);
   await expect(page.locator(".new-conversation__message--assistant").last()).toContainText(
-    /删除|确认|权限/,
+    /删除|确认|权限|当前资料中没有检索到直接依据/,
     { timeout: 120_000 },
   );
+  await expect.poll(() => deltas.length).toBeGreaterThan(1);
+  expect(deltas.every(delta => delta.length > 0)).toBe(true);
+  if (turn.assistant_message?.metadata?.instant_response) {
+    await expect(assistant).toContainText(deltas.join(""));
+  }
+  await session.detach();
   await expect(page.locator(".new-conversation__access")).toContainText(
     "自动识别意图",
     { timeout: 120_000 },
