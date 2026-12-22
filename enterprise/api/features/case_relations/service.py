@@ -15,6 +15,7 @@ from sqlalchemy import Text, and_, case, cast, func, join, or_, select, true
 from sqlalchemy.orm import Session
 
 RelationTab = Literal["fr", "other"]
+CollectionTab = Literal["all", "fr", "other"]
 
 
 class CollectionLink(BaseModel):
@@ -53,7 +54,7 @@ def _number(column):
     return func.nullif(func.btrim(column, " \t\r\n\v\f\u00a0\u3000"), "")
 
 
-def _relations(space_id: UUID, tab: RelationTab, q: str, *, by_collection: bool):
+def _relations(space_id: UUID, tab: CollectionTab, q: str, *, by_collection: bool):
     # Join each live membership to its own case and revision before the outer join.
     # Empty collections survive, but deleted or foreign cases add neither data nor time.
     current_cases = join(
@@ -107,21 +108,17 @@ def _relations(space_id: UUID, tab: RelationTab, q: str, *, by_collection: bool)
             CaseCollection.space_id == space_id,
             CaseCollection.deleted_at.is_(None),
         )
-        .having(func.count(number) > 0 if tab == "fr" else func.count(number) == 0)
     )
+    if tab != "all":
+        query = query.having(func.count(number) > 0 if tab == "fr" else func.count(number) == 0)
     if q:
         # Search after grouping to keep all links and the full case count.
         matches = [
             func.bool_or(CaseCollection.name.icontains(q, autoescape=True)),
             func.bool_or(number.icontains(q, autoescape=True)),
+            func.bool_or(TestCase.case_key.icontains(q, autoescape=True)),
+            func.bool_or(TestCaseRevision.title.icontains(q, autoescape=True)),
         ]
-        if not by_collection:
-            matches.extend(
-                [
-                    TestCase.case_key.icontains(q, autoescape=True),
-                    TestCaseRevision.title.icontains(q, autoescape=True),
-                ]
-            )
         query = query.having(or_(*matches))
     return query
 
@@ -137,7 +134,13 @@ def _page(db: Session, query, offset: int, limit: int):
 
 
 def list_collection_relations(
-    db: Session, space_id: UUID, tab: RelationTab, q: str, offset: int, limit: int
+    db: Session,
+    space_id: UUID,
+    tab: CollectionTab,
+    q: str,
+    offset: int,
+    limit: int,
+    collection_ids: list[UUID] | None = None,
 ) -> CollectionPage:
     # Collection edits are recorded in the audit log, not on the collection row.
     last_edit = (
@@ -168,6 +171,8 @@ def list_collection_relations(
         .group_by(CaseCollection.id)
         .order_by(updated_at.desc(), CaseCollection.id.desc())
     )
+    if collection_ids is not None:
+        query = query.where(CaseCollection.id.in_(collection_ids))
     rows, total = _page(db, query, offset, limit)
     return CollectionPage(
         total=total,

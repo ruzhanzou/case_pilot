@@ -4,14 +4,16 @@
 
 ## 用例资产与 FR 关系
 
-点击侧栏第三项叠层图标进入「用例资产」。页面默认打开 `/cases` 的 FR 页签，Other 页签地址为 `/cases/views/other`。旧书签 `/case-relations` 和 `/case-relations/other` 仍可打开相应页签。侧栏不再单列「用例关系」，Playlist 和执行任务各自保留独立入口。
+点击侧栏第三项叠层图标进入「用例资产」。`/cases` 默认显示「全部」，按最近更新时间倒序排列。FR 和 Other 分类可分别通过 `/cases/views/fr` 和 `/cases/views/other` 访问。旧书签 `/case-relations` 和 `/case-relations/other` 仍可打开相应分类。侧栏保留独立的 Playlist 和执行任务入口。
 
-列表每行是一个用例集，空集合也会列出。支持按集合名或 FR 编号搜索，显示用例数、创建时间和更新时间。更新时间取创建、集合编辑、现有用例加入及当前版本修订记录中的最新时间，按时间倒序排列。点击整行进入 `/cases/<collectionId>`，点击具体用例进入 `/cases/<collectionId>/<caseId>`。「返回用例资产」回到进入集合前的页签。
+列表每行是一个用例集，空集合也会列出。在任一页签输入集合名、FR 编号、用例标题或编号，都会搜索当前空间下的全部分类。清空搜索后回到当前分类。用例数始终显示集合内的正式用例总数。更新时间取创建、集合编辑、现有用例加入及当前版本修订记录中的最新时间。点击整行进入 `/cases/<collectionId>`，点击具体用例进入 `/cases/<collectionId>/<caseId>`。「返回用例资产」回到进入集合前的页签。
+
+「全部」首页显示最近从此列表打开的三个集合。本浏览器按账号和空间分别保存集合 ID，每次展示前向服务端重新查询。已删除或在当前空间无权查看的集合不会显示。
 
 - **集合编号** 在「创建用例集合」或「编辑集合」中选填一个 FR 编号。也可在对话确认新建、确认创建提案或从 Excel 新建集合时填写。保存后可按编号搜索集合。集合内已有和后续加入的用例都会关联该编号，清空时仅解除这一来源的关联。
 - **导入编号** Excel 识别 `FR number`、`FR`、`FR No.`、`FR ID` 和 `FR 编号` 列。在预览窗口补填的编号只用于空白行，和新建集合的编号分开保存。编号按文本保存，建议将长编号列设置为文本。
 - **分类规则** 汇总该集合的编号、成员用例的导入编号、所属项目的 FR 目标和已关联 FR。任一来源有编号就归入 FR，重复编号只显示一次。其余集合归入 Other。共享用例不会带入其他集合的项目或集合编号。
-- **接口** [Web 注册](web/register.tsx) 声明首页和字段，[API 注册](api/register.py) 提供集合列表 `GET /api/v1/spaces/{space_id}/extensions/case-relations/collections`，保留按用例查询的 `GET /api/v1/spaces/{space_id}/extensions/case-relations`。两者只读取当前空间的本地关系。
+- **接口** [Web 注册](web/register.tsx) 声明首页、旧书签和字段，[API 注册](api/register.py) 提供集合列表 `GET /api/v1/spaces/{space_id}/extensions/case-relations/collections`。集合列表可传 `tab=all`，省略时保留原有 `fr` 默认值。`collection_ids` 可重复传至多三个 ID。按用例查询的 `GET /api/v1/spaces/{space_id}/extensions/case-relations` 仍只支持 `fr` 和 `other`。两者只读取当前空间的本地关系。
 
 升级已有数据库时，先在仓库根目录运行 `.venv/bin/alembic -c apps/api/alembic.ini upgrade head`，再重启 Web、API 和工作台 worker。迁移 `20261217_0044` 给旧集合设置空字段，保留原有项目和导入关联。
 

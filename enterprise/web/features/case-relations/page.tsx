@@ -1,38 +1,54 @@
 import {
-  ArrowDown, ChevronLeft, ChevronRight, Folder, FolderOpen, FolderPlus, Link2, LoaderCircle, Search,
+  ArrowDown, ChevronLeft, ChevronRight, Clock, Folder, FolderOpen, FolderPlus, Layers, Link2, LoaderCircle, Search,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ExtensionPageProps } from "@/extensions/sdk";
-import { loadCollectionRelations, pageSize, type RelationPage, type RelationTab } from "./client";
-import { collectionPath, slug } from "./navigation";
+import { loadCollectionRelations, pageSize, type CollectionRelation, type RelationPage, type RelationTab } from "./client";
+import { collectionPath, recentCollections, rememberCollection, slug } from "./navigation";
 import styles from "./page.module.css";
 
+const tabs = ["all", "fr", "other"] as const;
+
+export function LegacyRelationsPage(props: ExtensionPageProps) {
+  return <CaseRelationsPage {...props} segments={props.segments.length ? props.segments : ["fr"]} />;
+}
+
 export function CaseRelationsPage({
-  spaceId, segments, locale, openPage, openCollection, onCreateCollection,
+  accountId, spaceId, segments, locale, openPage, openCollection, onCreateCollection,
 }: ExtensionPageProps) {
   const zh = locale === "zh-CN";
-  const tab = segments[0] === "other" ? "other" : "fr";
+  const tab = tabs.find(value => value === segments[0]) ?? "all";
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
-  const placeholder = tab === "fr"
-    ? (zh ? "搜索用例集名称或 FR 编号" : "Search collection name or FR number")
-    : (zh ? "搜索用例集名称" : "Search collection name");
+  const query = search.trim();
+  const placeholder = zh ? "搜索全部集合、FR 编号、用例标题或编号" : "Search all collections, FR numbers, case titles or IDs";
+  const visit = (id: string) => {
+    rememberCollection(accountId, spaceId, id);
+    openCollection(id);
+  };
 
   return (
     <section className={styles.page} aria-label={zh ? "用例集列表" : "Case collections"}>
       <header className={styles.toolbar}>
         <div role="tablist" aria-label={zh ? "用例集分类" : "Collection groups"} className={styles.tabs}>
-          {(["fr", "other"] as const).map(value => (
+          {tabs.map((value, index) => (
             <button key={value} type="button" role="tab" id={`assets-${value}`}
               aria-selected={value === tab} aria-controls="assets-panel" tabIndex={value === tab ? 0 : -1}
               onKeyDown={event => {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                 event.preventDefault();
-                const first = event.key === "Home" || (event.key !== "End" && value === "other");
-                document.getElementById(first ? "assets-fr" : "assets-other")?.focus();
+                const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+                  : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                document.getElementById(`assets-${tabs[next]}`)?.focus();
               }}
-              onClick={() => value === "fr" ? openPage(slug) : openPage(slug, "other")}>
-              {value === "fr" ? <><Link2 size={16} />FR</> : <><Folder size={16} />Other</>}
+              onClick={() => {
+                setSearch("");
+                setOffset(0);
+                if (value === "all") openPage(slug);
+                else openPage(slug, value);
+              }}>
+              {value === "all" ? <><Layers size={16} />{zh ? "全部" : "All"}</>
+                : value === "fr" ? <><Link2 size={16} />FR</> : <><Folder size={16} />Other</>}
             </button>
           ))}
         </div>
@@ -46,11 +62,37 @@ export function CaseRelationsPage({
         </button>
       </header>
       <div id="assets-panel" role="tabpanel" aria-labelledby={`assets-${tab}`} className={styles.panel}>
-        <Results key={JSON.stringify([spaceId, tab, search.trim(), offset])}
-          {...{ zh, spaceId, tab, offset, setOffset, openCollection }} search={search.trim()} />
+        {tab === "all" && !query && offset === 0 && <RecentCollections {...{ zh, accountId, spaceId }} openCollection={visit} />}
+        {query && tab !== "all" && <p className={styles.searchScope}>
+          {zh ? "搜索结果包含 FR 和 Other 中的所有匹配集合" : "Searching both FR and Other collections"}
+        </p>}
+        <Results key={JSON.stringify([spaceId, tab, query, offset])}
+          {...{ zh, spaceId, offset, setOffset }} tab={query ? "all" : tab} openCollection={visit} search={query} />
       </div>
     </section>
   );
+}
+
+function RecentCollections({ zh, accountId, spaceId, openCollection }:
+  Pick<ExtensionPageProps, "accountId" | "spaceId" | "openCollection"> & { zh: boolean }) {
+  const [items, setItems] = useState<CollectionRelation[]>([]);
+  useEffect(() => {
+    const ids = recentCollections(accountId, spaceId);
+    if (!ids.length) return;
+    const controller = new AbortController();
+    // Only display names returned by a fresh, space-scoped read.
+    void loadCollectionRelations(spaceId, "all", "", 0, controller.signal, ids).then(page => {
+      if (!controller.signal.aborted) setItems(page.items.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)));
+    }).catch(() => { /* The normal collection list has its own retry action. */ });
+    return () => controller.abort();
+  }, [accountId, spaceId]);
+  if (!items.length) return null;
+  const label = zh ? "最近打开" : "Recently opened";
+  return <div className={styles.recent} role="group" aria-label={label}>
+    <span><Clock size={14} />{label}</span>
+    {items.map(item => <button type="button" key={item.id} title={item.name}
+      onClick={() => openCollection(item.id)}>{item.name}</button>)}
+  </div>;
 }
 
 const timestamp = new Intl.DateTimeFormat("sv-SE", {
@@ -64,7 +106,7 @@ function Results({ zh, spaceId, tab, search, offset, setOffset, openCollection }
 }) {
   const [result, setResult] = useState<RelationPage | "error">();
   const [retry, setRetry] = useState(0);
-  const fr = tab === "fr";
+  const showNumbers = tab !== "other";
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
@@ -95,9 +137,10 @@ function Results({ zh, spaceId, tab, search, offset, setOffset, openCollection }
     <div className="management-empty" role="status">
       {search ? <Search size={28} /> : <FolderOpen size={28} />}
       <strong>{search ? (zh ? "没有匹配的用例集" : "No matching collections")
-        : fr ? (zh ? "暂无关联 FR 的用例集" : "No collections linked to an FR")
+        : tab === "all" ? (zh ? "暂无用例集" : "No collections yet")
+        : tab === "fr" ? (zh ? "暂无关联 FR 的用例集" : "No collections linked to an FR")
           : (zh ? "暂无未关联 FR 的用例集" : "No collections without an FR")}</strong>
-      {fr && !search && <p>{zh ? "创建集合时可填写 FR 编号，未关联的集合在 Other 中查看。" : "Enter an FR number when creating a collection. Find unlinked collections under Other."}</p>}
+      {tab === "fr" && !search && <p>{zh ? "创建集合时可填写 FR 编号，未关联的集合在 Other 中查看。" : "Enter an FR number when creating a collection. Find unlinked collections under Other."}</p>}
     </div>
   );
 
@@ -115,7 +158,7 @@ function Results({ zh, spaceId, tab, search, offset, setOffset, openCollection }
         <table className={styles.table} aria-label={zh ? "用例集列表" : "Case collections"}>
           <thead><tr>
             <th scope="col">{labels.name}</th>
-            {fr && <th scope="col" className={styles.fr}>{labels.number}</th>}
+            {showNumbers && <th scope="col" className={styles.fr}>{labels.number}</th>}
             <th scope="col" className={styles.count}>{labels.count}</th>
             <th scope="col" className={styles.time}>{labels.created}</th>
             <th scope="col" className={styles.time} aria-sort="descending">{labels.updated} <ArrowDown size={13} /></th>
@@ -133,8 +176,9 @@ function Results({ zh, spaceId, tab, search, offset, setOffset, openCollection }
                   <Folder size={17} />{item.name}
                 </a>
               </td>
-              {fr && <td data-label={labels.number}>
-                <div className={styles.numbers}>{item.fr_numbers.map(number => <span key={number}>{number}</span>)}</div>
+              {showNumbers && <td data-label={labels.number}>
+                <div className={styles.numbers}>{item.fr_numbers.length
+                  ? item.fr_numbers.map(number => <span key={number}>{number}</span>) : "—"}</div>
               </td>}
               <td data-label={labels.count}>{item.case_count}</td>
               <td data-label={labels.created}>

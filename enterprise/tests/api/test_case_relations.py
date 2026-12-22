@@ -77,8 +77,10 @@ async def test_relations_require_current_membership_and_valid_query(db, client, 
         assert (await other.get(url)).status_code == 401
         await register(other)
         assert (await other.get(url)).status_code == 403
-    for invalid in ({"tab": "all"}, {"offset": -1}, {"limit": 101}, {"q": "x" * 201}):
+    for invalid in ({"tab": "unknown"}, {"offset": -1}, {"limit": 101}, {"q": "x" * 201}):
         assert (await client.get(url, params=invalid)).status_code == 422
+    if not suffix:
+        assert (await client.get(url, params={"tab": "all"})).status_code == 422
     membership = db.scalar(select(SpaceMembership).where(SpaceMembership.space_id == space_id))
     membership.role = "member"
     db.flush()
@@ -86,6 +88,45 @@ async def test_relations_require_current_membership_and_valid_query(db, client, 
     db.delete(membership)
     db.flush()
     assert (await client.get(url)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_all_collections_search_and_recent_ids_are_scoped(db, client):
+    _, space_id = await register(client)
+    url = f"/api/v1/spaces/{space_id}/extensions/case-relations/collections"
+    initial = db.scalar(select(CaseCollection).where(CaseCollection.space_id == space_id))
+    [first, _] = await import_cases(client, initial.id, [("Login %_", {}), ("Other", {})])
+    other = Space(name="Different space")
+    db.add(other)
+    db.flush()
+    linked = CaseCollection(
+        space_id=space_id, name="Login suite", custom_fields={"fr_number": "007"}
+    )
+    foreign = CaseCollection(space_id=other.id, name="Login foreign")
+    removed = CaseCollection(space_id=space_id, name="Login old", deleted_at=datetime.now(UTC))
+    db.add_all([linked, foreign, removed])
+    db.flush()
+
+    async def rows(**params):
+        response = await client.get(url, params={"tab": "all", **params})
+        assert response.status_code == 200, response.text
+        return response.json()["items"]
+
+    all_items = await rows(q=" login ")
+    assert [(item["id"], item["case_count"]) for item in all_items] == [
+        (str(linked.id), 0),
+        (str(initial.id), 2),
+    ]
+    assert await rows(q=first["case_key"]) == all_items[1:]
+    assert await rows(q="%_") == all_items[1:]
+    assert await rows(q="007") == all_items[:1]
+    assert await rows(tab="fr", q="login") == all_items[:1]
+    assert await rows(tab="other", q="login") == all_items[1:]
+    assert await rows(limit=1, offset=1) == all_items[1:]
+    assert await rows(collection_ids=[initial.id, foreign.id, removed.id]) == all_items[1:]
+    assert await rows(collection_ids=[foreign.id]) == []
+    for invalid in ([""], [uuid4() for _ in range(4)]):
+        assert (await client.get(url, params={"collection_ids": invalid})).status_code == 422
 
 
 @pytest.mark.asyncio

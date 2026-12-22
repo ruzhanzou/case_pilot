@@ -14,10 +14,11 @@ async function register(client: APIRequestContext, name: string) {
   return { id: (await registration.json()).spaces[0].id as string, email };
 }
 
-function waitForFRList(page: Page, spaceId: string, query = "") {
+function waitForAllCollections(page: Page, spaceId: string, query = "") {
   return page.waitForResponse(response => {
     const url = new URL(response.url());
-    return response.request().method() === "GET" && url.searchParams.get("tab") === "fr"
+    return response.request().method() === "GET" && url.searchParams.get("tab") === "all"
+      && !url.searchParams.has("collection_ids")
       && url.pathname === `/api/v1/spaces/${spaceId}/extensions/case-relations/collections`
       && (url.searchParams.get("q") ?? "") === query;
   });
@@ -39,8 +40,8 @@ test("the case asset entry lists collections by FR and opens their cases", async
   await expect(sidebar.getByRole("button", { name: "用例关系" })).toHaveCount(0);
   await assets.click();
   await expect(page).toHaveURL("/cases");
-  await expect(fr).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab")).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: "全部" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab")).toHaveCount(3);
   await expect(other).toBeVisible();
 
   const collection = "图书预约验收";
@@ -68,7 +69,7 @@ test("the case asset entry lists collections by FR and opens their cases", async
   await expect(page.locator(".case-library__header")).toContainText(number);
   await button("返回用例资产").click();
   await expect(page).toHaveURL("/cases");
-  const search = waitForFRList(page, space.id, number);
+  const search = waitForAllCollections(page, space.id, number);
   await page.getByRole("searchbox").fill(number);
   expect((await search).status()).toBe(200);
   const link = page.getByRole("link", { name: collection });
@@ -91,7 +92,19 @@ test("the case asset entry lists collections by FR and opens their cases", async
   await button("保存修改").click();
   await expect(dialog).toHaveCount(0);
   await button("返回用例资产").click();
+  await expect(page.getByRole("group", { name: "最近打开" }).getByRole("button", { name: collection })).toBeVisible();
+  await expect(link).toBeVisible();
+  await fr.click();
+  await expect(page).toHaveURL("/cases/views/fr");
   await expect(page.getByText("暂无关联 FR 的用例集")).toBeVisible();
+  const crossTab = waitForAllCollections(page, space.id, "取消预约");
+  await page.getByRole("searchbox").fill("取消预约");
+  expect((await crossTab).status()).toBe(200);
+  await expect(link).toBeVisible();
+  await expect(row.getByRole("cell", { name: "2", exact: true })).toBeVisible();
+  await expect(page.getByText("搜索结果包含 FR 和 Other 中的所有匹配集合")).toBeVisible();
+  await page.getByRole("searchbox").clear();
+  await expect(link).toHaveCount(0);
   await other.click();
   await expect(page).toHaveURL("/cases/views/other");
   await page.reload();
@@ -157,13 +170,14 @@ test("switching spaces drops the previous collection scope", async ({ page, requ
   await expect(page.getByRole("link", { name: "First collection" })).toBeVisible();
   await page.getByLabel("Switch quality space").selectOption(second.id);
   await expect(page).toHaveURL("/workbench");
-  const loaded = waitForFRList(page, second.id);
+  await expect(page.getByLabel("Switch quality space")).toHaveValue(second.id);
+  const loaded = waitForAllCollections(page, second.id);
   await page.getByRole("button", { name: "Test Case Management" }).click();
   expect((await loaded).status()).toBe(200);
   await expect(page.getByRole("link", { name: "First collection" })).toHaveCount(0);
   await page.getByRole("tab", { name: "Other" }).click();
   await expect(page).toHaveURL("/cases/views/other");
   await page.goBack();
-  await expect(page.getByRole("tab", { name: "FR" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("Switch quality space")).toHaveValue(second.id);
 });

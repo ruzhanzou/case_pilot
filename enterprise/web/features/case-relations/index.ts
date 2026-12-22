@@ -33,4 +33,9 @@ export const caseRelations = {
     libraryHome: true,
     component: lazy(async () => ({ default: (await import("./page")).CaseRelationsPage })),
   },
+  legacyRoute: {
+    slug: "case-relations",
+    title,
+    component: lazy(async () => ({ default: (await import("./page")).LegacyRelationsPage })),
+  },
 };
