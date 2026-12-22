@@ -1510,6 +1510,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
     from casepilot_api.workbench_business_outcome import (
         answer_sections,
         business_outcome,
+        case_query_metadata,
         present_final,
     )
 
@@ -1625,6 +1626,17 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                    f"其中 {gaps} 个可补充。尚未生成新用例。")
         if report["partial_search"]:
             content += "检索范围不完整，请核对未读结果。"
+    elif result.status == "failed" and result.error_code in {
+        "agent_tool_budget_exhausted", "agent_turn_budget_exhausted",
+        "agent_cumulative_budget_exhausted",
+    }:
+        if result.error_code == "agent_tool_budget_exhausted":
+            limit = f"工具调用已达上限（{settings.workbench_agent_max_tool_calls} 次）"
+        elif result.error_code == "agent_turn_budget_exhausted":
+            limit = f"模型交互已达上限（{settings.workbench_agent_max_turns} 轮）"
+        else:
+            limit = "此任务已达累计调用上限"
+        content = f"{limit}，本次未提交修改。请缩小操作范围或分批重试。"
     elif mismatch := next((
         row["result"] for row in reversed(result.tool_results)
         if row["result"].get("error_code") == "requested_case_count_mismatch"
@@ -1699,15 +1711,25 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         content = "本轮未保存任何变更。请核对选中范围、当前版本和待确认事项后重试。"
     else:
         content = final["message"] if final else "请补充测试目标或需要修改的范围。"
+    query = None
+    if (settings.workbench_agent_runtime == "codex_app_server"
+            and not bridge.collection_proposal and not codex_action):
+        query = case_query_metadata(
+            result, state["answer_sections"], conversation.collection_id, payload.workbench_action
+        )
+        if query:
+            codex_action = {"type": "case_query", "count": query["result_count"]}
+    intent = "CASE_QUERY" if query else "KNOWLEDGE_QA"
     user_message = root_message
     assistant = service._new_assistant_message(
         conversation.id,
         content=content,
-        intent="KNOWLEDGE_QA",
+        intent=intent,
         confidence=1.0,
         status="completed",
         target_case_ids=[],
         metadata={
+            **(query or {}),
             "workbench_agent": state,
             "workbench_collection_proposal": bridge.collection_proposal,
             **({"codex_execution_proposal": codex_action}
@@ -1728,7 +1750,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         conversation_id=conversation.id,
         user_message=service._message_view(user_message),
         assistant_message=service._message_view(assistant),
-        intent="KNOWLEDGE_QA",
+        intent=intent,
         intent_confidence=1.0,
         requires_intent_confirmation=False,
         action=(

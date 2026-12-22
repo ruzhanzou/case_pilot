@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.skip(process.env.CASEPILOT_WORKBENCH_MVP_ACCEPTANCE !== "1", "Requires isolated API, Postgres and worker");
 test.use({ video: "off" });
@@ -49,7 +50,7 @@ test("filters and reviews the selected cases, then creates a pinned playlist wit
     const match = state.operation_history?.find((row: { intent: string }) => row.intent === "CASE_REVIEW");
     return { status: match?.status, targets: match?.target.case_ids?.sort() };
   }, { timeout: 55_000 }).toEqual({ status: "completed", targets: [a.id, b.id].sort() });
-  await page.getByRole("button", { name: /用例列表|Test case list/ }).click();
+  await openCaseView(page, "list");
   await expect(page.getByRole("button", { name: /创建 Playlist|Create playlist/ })).toBeEnabled();
   await page.getByRole("button", { name: /创建 Playlist|Create playlist/ }).click();
   const panel = page.getByRole("region", { name: /Playlist 工作区|Playlist workspace/ });

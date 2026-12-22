@@ -35,7 +35,7 @@ TOOLS = {
     "create_collection", "rename_collection", "delete_collection", "prepare_reuse",
     "list_attachments", "read_attachment", "search_evidence", "update_selection",
     "query_uploaded_cases", "preview_uploaded_cases", "stage_case_drafts",
-    "load_voice_design_skill", "search_case_assets", "get_case_asset",
+    "load_voice_design_skill", "search_case_assets", "get_case_asset", "inspect_screenshot",
     "search_internal_knowledge", "generate_case_drafts",
     "query_playlists", "prepare_playlist", "prepare_execute_task",
 }

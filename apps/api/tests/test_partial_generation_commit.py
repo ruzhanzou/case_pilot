@@ -85,11 +85,26 @@ async def test_confirmed_branches_keep_their_original_job_and_share_one_review(m
             batches = [[first], [last]]
 
         created = []
-        for batch in batches:
+        for index, batch in enumerate(batches, start=1):
             result = await commit(batch)
             assert result.status_code == 200, result.text
             created.extend(item["id"] for item in result.json())
             data = await state()
+            receipts = [
+                message["metadata"] for message in data["messages"]
+                if message["metadata"].get("action") == "candidates_committed"
+            ]
+            assert len(receipts) == index
+            receipt = receipts[-1]
+            assert receipt["collection_id"] == collection["id"]
+            candidates = {row["id"]: row for row in batch}
+            assert {item["candidate_id"] for item in receipt["adopted"]} == set(candidates)
+            for item, case in zip(receipt["adopted"], result.json(), strict=True):
+                candidate = candidates[item["candidate_id"]]
+                assert item["version"] == candidate["version"]
+                assert item["case_id"] == case["id"]
+                assert item["revision_id"] == case["current_revision_id"]
+                assert item["title"] == candidate["snapshot"]["title"] == case["title"]
             operation = data["operation_history"][-1]
             assert operation["status"] == (
                 "awaiting_confirmation" if len(created) == 1 else "completed"

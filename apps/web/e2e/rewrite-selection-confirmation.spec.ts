@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 async function setup(page: Page, count = 2, previousTask = false, unresolvedCurrent = false, failSelectionSave = false) {
@@ -82,7 +83,7 @@ test('more than one selection batch survives a clarification reply and reload', 
   await expect.poll(() => s.calls.length).toBe(1);
   await expect(page.locator('.principle-composer textarea')).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+  await openCaseView(page, 'list');
   await expect(page.locator('.principle-case-row input:checked')).toHaveCount(101);
 });
 
@@ -93,7 +94,7 @@ test('a resumed task does not inherit the earlier completed operation scope', as
   await expect.poll(() => s.calls.length).toBe(1);
   await expect(page.locator('.principle-composer textarea')).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+  await openCaseView(page, 'list');
   await expect(page.locator('.principle-case-row input:checked')).toHaveCount(2);
 });
 test('an unresolved task does not inherit the earlier completed operation scope', async ({ page }) => {
@@ -103,7 +104,7 @@ test('an unresolved task does not inherit the earlier completed operation scope'
   await expect.poll(() => s.calls.length).toBe(1);
   await expect(page.locator('.principle-composer textarea')).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+  await openCaseView(page, 'list');
   await expect(page.locator('.principle-case-row input:checked')).toHaveCount(2);
 });
 
@@ -149,13 +150,20 @@ test('model outage preserves correction and selection through reload and retry',
 });
 
 
-test('restored target labels use current case titles and confirmation retains the same scope', async ({ page }) => {
+test('restored selections show current titles in the workspace and confirm the same scope', async ({ page }) => {
   const s = await setup(page, 1);
-  await expect(page.locator('.principle-target-context button')).toHaveText('Case 0');
+  const row = page.locator('.principle-case-row');
+  const composer = page.getByRole('textbox', { name: 'Conversation message', exact: true });
+  await expect(row).toContainText('Case 0');
+  await expect(row.getByRole('checkbox', { name: 'Select TC-0', exact: true })).toBeChecked();
+  await expect(page.locator('.principle-target-context')).toHaveCount(0);
   s.cases[0].title = 'Renamed after adoption';
   await page.reload();
-  await expect(page.locator('.principle-target-context button')).toHaveText('Renamed after adoption');
-  await expect(page.locator('.principle-composer textarea')).toHaveAttribute('placeholder', 'Describe how you want to modify “Renamed after adoption”…');
+  await expect(row).toContainText('Renamed after adoption');
+  await expect(row.getByRole('checkbox', { name: 'Select TC-0', exact: true })).toBeChecked();
+  await expect(page.locator('.principle-target-context')).toHaveCount(0);
+  await expect(composer).toBeEnabled();
+  await expect(composer).not.toHaveAttribute('placeholder', /Renamed after adoption/);
   await expect(page.locator('.principle-case-row input:checked')).toHaveCount(1);
   const confirming = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/conversation-operations/operation/resume'));
   await s.confirm.click();

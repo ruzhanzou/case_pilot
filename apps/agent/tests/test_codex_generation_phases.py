@@ -80,6 +80,21 @@ def test_unrecognized_context_evidence_stops_the_pipeline():
     assert len(server.calls) == 1
 
 
+def test_review_sees_late_expectations_and_keeps_their_original_evidence(monkeypatch):
+    steps = [
+        {"action": action, "expected": "", "evidence_ids": []}
+        for action in ("打开录音", "选择主题", "开启提醒", "开始记录")
+    ] + CASE["steps"]
+    monkeypatch.setitem(CASE, "steps", steps)
+    server = Server()
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    result = generate_with_phases(server, build_generation_request("命中主题时提醒"), skills)
+    assert server.calls[-1][1]["cases"]["cases"][0]["steps"] == steps
+    assert len(result.drafts.cases[0].steps) == 5
+    assert result.drafts.step_evidence_ids == (((), (), (), (), ("REQ-1",)),)
+    assert result.review.blocking
+
+
 def test_voice_methods_reach_design_writer_and_blind_reviewer_only():
     server = Server()
     skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")

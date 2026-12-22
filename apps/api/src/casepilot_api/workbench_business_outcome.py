@@ -64,6 +64,45 @@ def present_final(result, outcome):
     return result.final.model_dump(mode="json") if result.final is not None else None
 
 
+def case_query_metadata(result, sections, collection_id, requested_action):
+    """Pin a pure lookup to this message's verified reads, never to a prior search."""
+    final = result.final
+    if (result.status != "completed" or requested_action not in {None, "search"}
+            or not final or final.effect != "read"
+            or not (final.kind == "action" or requested_action == "search"
+                    and final.kind == "answer")):
+        return None
+    # A lookup made while preparing a change (even a rejected one) is incidental.
+    if any(item["tool"] not in {
+        "query_assets", "query_candidates", "search_case_assets", "get_case_asset",
+        "get_workspace_context", "outline_work", "load_workbench_skill",
+    } for item in result.tool_results):
+        return None
+    reads = sections["read_results"]
+    if not reads:
+        return None
+    matches = {}
+    partial = False
+    for read in reads:
+        partial |= read["has_more"] or read["truncated"]
+        for row in read["rows"]:
+            snapshot = row.get("snapshot") or row
+            matches[row["ref"]] = {
+                "ref": row["ref"], "version": str(row["version"]), "title": snapshot["title"],
+                **({"case_key": row["case_key"]} if row.get("case_key") else {}),
+                **{key: snapshot[key] for key in ("module", "priority") if snapshot.get(key)},
+            }
+    return {
+        "result_count": len(matches),
+        "case_query": {
+            "collection_id": str(collection_id) if collection_id else None,
+            "matches": list(matches.values())[:100],
+            "partial": partial or len(matches) > 100,
+            "receipt_ids": [read["receipt_id"] for read in reads],
+        },
+    }
+
+
 def answer_sections(run_id, tool_results, status, *, receipt_namespace=None):
     """Server-only projection. Model prose/claimed receipts cannot create actions.
 

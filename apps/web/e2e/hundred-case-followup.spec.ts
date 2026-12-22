@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 test.skip(process.env.CASEPILOT_REAL_ACCEPTANCE !== '1', 'Live model opt-in');
@@ -47,9 +48,10 @@ test('100-case collection query, no match, cancel modification, history and refr
   expect(await readCases()).toEqual(baseline);
   await page.getByRole('button', {name:'用例工作区',exact:true}).click();
   await expect(page.locator('.case-task-history > button')).toHaveCount(initialTaskCount + 3);
+  await page.getByRole('button', {name:/历史结果/}).click();
   await page.locator('.case-task-history > button').last().click();
-  await expect(page.locator('.task-result-cases')).toContainText('100 条候选用例');
-  await page.getByRole('button', {name:'用例脑图',exact:true}).click();
+  await expect(page.locator('.task-result-cases summary[data-review-item]')).toHaveCount(100);
+  await openCaseView(page, 'map');
   await expect(page.locator('.react-flow')).toBeVisible();
   await page.screenshot({ path: `${dir}/10-hundred-mind-map.png`, fullPage:true });
   await page.reload(); await expect(composer).toBeEnabled(); expect(await readCases()).toEqual(baseline);

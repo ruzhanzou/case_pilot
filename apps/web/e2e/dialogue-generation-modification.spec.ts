@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Live regression keeps API snapshots as evidence. */
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { writeFileSync } from 'node:fs';
 
 test.skip(process.env.CASEPILOT_REAL_ACCEPTANCE !== '1', 'Requires real API, worker and model');
@@ -85,9 +86,9 @@ test('new dialogue generates cases, regenerates one point, then modifies adopted
     expect((await state()).candidates.map((c: any) => c.id)).toEqual([unchanged.id]);
     journal.stages.push('task_adoption_does_not_commit_hidden_candidates'); save();
     await page.reload();
-    await page.getByRole('button', { name: '用例列表', exact: true }).click();
-    await expect(page.getByRole('button', { name: '采纳所选', exact: true })).toBeVisible();
-    const remaining = await postClick('/candidates/commit', () => page.getByRole('button', { name: '采纳所选', exact: true }).click());
+    await openCaseView(page, 'list');
+    await expect(page.getByRole('button', { name: '采纳入库 1 条', exact: true })).toBeVisible();
+    const remaining = await postClick('/candidates/commit', () => page.getByRole('button', { name: '采纳入库 1 条', exact: true }).click());
     expect(remaining).toHaveLength(1);
     const original = await formal();
     expect(original).toHaveLength(2);

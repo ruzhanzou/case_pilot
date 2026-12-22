@@ -48,8 +48,33 @@ export function scopeReferenceText(instruction: string): string {
     .replace(/(?:标题|名称|描述|标签|前置条件|步骤|预期结果|预期)(?:中|里|内)?(?:不包含|不含|包含|含有|含)\s*(?:「[^」]+」|“[^”]+”|"[^"]+"|[^，,。；;\n「」“”"]+?(?=的?(?:正式|候选|测试)?用例))/g, "");
 }
 
-export function workspaceTasks(conversation: ConversationDto | null): WorkspaceTask[] {
+// Codex batches belong to a collection, but messages and candidate history span the conversation.
+function codexBatchStatuses(conversation: ConversationDto, adoptedIds: Iterable<string>) {
+  const statuses = new Map<string, "completed" | "awaiting_confirmation">();
+  const collection = conversation.collection_id;
+  if (!collection || !conversation.messages.some(message => message.metadata.codex_work)) return statuses;
+
+  const flows = conversation.context.codex_flows as Record<string, {
+    batch_id?: string; adopted?: { candidate_id: string }[];
+  }> | undefined;
+  const flow = flows?.[collection];
+  const adopted = new Set(adoptedIds);
+  for (const row of flow?.adopted ?? []) adopted.add(row.candidate_id);
+  for (const item of conversation.candidate_history ?? []) {
+    const batch = item.generation_job_id;
+    if (batch && item.status === "incorporated" && (batch === flow?.batch_id || adopted.has(item.id))) {
+      statuses.set(batch, "completed");
+    }
+  }
+  for (const item of conversation.candidates) {
+    if (item.generation_job_id && item.status === "candidate") statuses.set(item.generation_job_id, "awaiting_confirmation");
+  }
+  return statuses;
+}
+
+export function workspaceTasks(conversation: ConversationDto | null, adoptedCandidateIds: Iterable<string> = []): WorkspaceTask[] {
   if (!conversation) return [];
+  const batches = codexBatchStatuses(conversation, adoptedCandidateIds);
   const operations = conversation.operation_history ?? conversation.operation_plan?.operations ?? [];
   const tasks: WorkspaceTask[] = operations.filter((op) => op.intent !== "SMALL_TALK").map((operation) => {
     const groupId = operation.source_message_id ?? conversation.operation_plan?.source_message_id ?? undefined;
@@ -67,9 +92,17 @@ export function workspaceTasks(conversation: ConversationDto | null): WorkspaceT
     };
   });
   let request: ConversationMessageDto | undefined;
-  for (const message of conversation.messages) {
+  for (let message of conversation.messages) {
     if (message.role === "user") { request = message; continue; }
     if (!message.intent || message.intent === "SMALL_TALK") continue;
+    // A Codex adoption is a receipt for one or more batches, not a new generation task.
+    if (message.metadata.action === "candidates_committed" && Array.isArray(message.metadata.adopted) &&
+        !message.metadata.operation_id && !message.related_job_id) continue;
+    const work = message.metadata.codex_work as { type?: string; batch_id?: string; mode?: string } | undefined;
+    const batch = message.intent === "KNOWLEDGE_QA" && message.status === "completed" &&
+      work?.type === "generation" && work.mode !== "rewrite" && work.mode !== "regenerate" ? work.batch_id : undefined;
+    const batchStatus = batch && batches.get(batch);
+    if (batch && batchStatus) message = { ...message, intent: "CASE_GENERATE", related_job_id: batch };
     const workflow = conversation.workflow_runs.find((run) => run.message_id === message.id);
     const brief = conversation.test_briefs.find((item) => item.version === Number(message.metadata.brief_version));
     const operationId = message.metadata.operation_id ?? brief?.source_operation_id;
@@ -78,7 +111,7 @@ export function workspaceTasks(conversation: ConversationDto | null): WorkspaceT
       (message.metadata.change_set_id && (task.operation?.related_change_set_id === message.metadata.change_set_id || task.message.metadata.change_set_id === message.metadata.change_set_id)) ||
       (message.related_job_id && (task.operation?.related_job_id === message.related_job_id || task.message.related_job_id === message.related_job_id)) ||
       (operationId && task.message.metadata.operation_id === operationId));
-    const status = message.status.startsWith("awaiting_") ? message.status : workflow?.status ?? message.status;
+    const status = batchStatus || (message.status.startsWith("awaiting_") ? message.status : workflow?.status ?? message.status);
     if (existing) {
       existing.messageIds.push(message.id);
       existing.message = { ...message, metadata: { ...existing.message.metadata, ...message.metadata } };
@@ -177,11 +210,20 @@ export function taskScopeChanged(task: WorkspaceTask | undefined, cases: TestCas
     !(deletedByTask.has(id) && !current.has(id)) && current.get(id) !== version);
 }
 
+export function draftRevisionIds(work: unknown): string[] {
+  if (!work || typeof work !== "object") return [];
+  const { type, mode, candidate_ids } = work as Record<string, unknown>;
+  return type === "generation" && (mode === "rewrite" || mode === "regenerate") && Array.isArray(candidate_ids)
+    ? candidate_ids.filter((id): id is string => typeof id === "string") : [];
+}
+
 export function candidatesForTask(task: WorkspaceTask | undefined, conversation: ConversationDto | null): WorkspaceCandidateDto[] {
   if (!task || !conversation) return [];
   const generation = task.message.intent === "CASE_GENERATE" ? task : task.versions?.findLast(round => round.operation?.intent === "CASE_GENERATE");
   if (!generation) return [];
-  const candidates = conversation.candidate_history ?? conversation.candidates;
+  const candidates = generation.message.metadata.codex_work
+    ? [...conversation.candidates, ...(conversation.candidate_history ?? []).filter(item => item.status === "incorporated")]
+    : conversation.candidate_history ?? conversation.candidates;
   const ids = new Set(generation.operation?.result.candidate_ids as string[] ?? []);
   const messageIds = new Set(generation.messageIds);
   const jobIds = new Set([

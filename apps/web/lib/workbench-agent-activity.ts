@@ -1,6 +1,9 @@
 import { parseDurableRun, type DurableRun } from "./workbench-durable-run";
-import { type PlanStep, progressFields } from "./workbench-progress";
-export type AgentEvent = { plan?: PlanStep[]; skill_id?: string; sequence: number; type: string; tool?: string };
+import { type PlanStep, publicAgentEvent } from "./workbench-progress";
+export type AgentEvent = {
+  plan?: PlanStep[]; skill_id?: string; sequence: number; type: string; tool?: string;
+  returned_count?: number; truncated?: boolean; has_more?: boolean;
+};
 export type AgentReceipt = { id: string; tool: string; effect: "read" | "plan" | "prepare" };
 export type BusinessOutcome = { plan_coverage?: "not_planned" | "pending_steps" | "steps_verified"; activity: "not_executed" | "context_observed" | "read_completed" | "workspace_updated" | "planned" | "preparation_verified"; run_id: string; receipt_ids: string[]; authority: "server_tool_records" };
 export type ExecutionSection = { receipt_id: string; tool: string; effect: "read" | "plan" | "prepare"; state: string };
@@ -10,10 +13,7 @@ export function parseAgentActivity(value: unknown): AgentActivity | null {
   if (!value || typeof value !== "object") return null;
   const input = value as Record<string, unknown>;
   if (typeof input.status !== "string" || !Array.isArray(input.events)) return null;
-  const events = input.events.flatMap((raw): AgentEvent[] => {
-    if (!raw || typeof raw !== "object" || !Number.isSafeInteger(raw.sequence) || typeof raw.type !== "string") return [];
-    return [{ sequence: raw.sequence, type: raw.type, ...progressFields(raw), ...(typeof raw.tool === "string" ? {tool: raw.tool.slice(0, 80)} : {}) }];
-  }).slice(0, 256);
+  const events = input.events.map(publicAgentEvent).filter(event => event !== null).slice(-1000);
   const receipts: AgentReceipt[] = Array.isArray(input.receipts) ? input.receipts.flatMap(raw => {
     if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || typeof raw.tool !== "string" || !["read", "plan", "prepare"].includes(raw.effect)) return [];
     return [{ id: raw.id, tool: raw.tool, effect: raw.effect }];

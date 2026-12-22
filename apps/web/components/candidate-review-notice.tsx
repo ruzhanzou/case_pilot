@@ -6,7 +6,8 @@ import { CandidateAIReview, type CandidateAIReviewProps } from "@/components/can
 import { useI18n } from "@/lib/i18n";
 
 /** Adoption notes keep their own scope, independent of the optional AI review. */
-export function CandidateReviewNotice({ conversation, candidates, aiReview }: {
+export function CandidateReviewNotice({ conversation, candidates, aiReview, expanded = false }: {
+  expanded?: boolean;
   conversation: Pick<ConversationDto, "generation_reviews" | "messages">;
   candidates: WorkspaceCandidateDto[];
   aiReview?: CandidateAIReviewProps;
@@ -17,7 +18,7 @@ export function CandidateReviewNotice({ conversation, candidates, aiReview }: {
   if (!groups.length && !targets.length) return null;
   const noteCount = groups.reduce((count, group) => count + group.notes.length, 0);
   return <aside role="note" className="task-generation-notes" data-testid="candidate-review-notice">
-    {groups.length > 0 && <details open={groups.some(group => group.notes.some(note => note.severity === "error"))}>
+    {groups.length > 0 && <details open={expanded || groups.some(group => group.notes.some(note => note.severity === "error"))}>
     <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {targets.length > 0 && aiReview?.scope === "all"
       ? pick(`${candidates.length} selected`, `已勾选 ${candidates.length} 条`)
       : pick(`${candidates.length} candidates`, `${candidates.length} 条候选`)}

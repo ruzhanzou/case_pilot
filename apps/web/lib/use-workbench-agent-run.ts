@@ -17,7 +17,10 @@ export function useWorkbenchAgentRun(
   const owner = useRef<object | null>(null);
   useEffect(() => {
     if (previousConversation.current && active.current && active.current.conversationId !== conversationId) {
-      active.current.close(); active.current = null; owner.current = null;
+      const previous = active.current;
+      previous.close();
+      releaseAgentRun(active, previous, () => setView(null));
+      owner.current = null;
     }
     if (previousConversation.current && previousConversation.current !== conversationId && !active.current) owner.current = null;
     previousConversation.current = conversationId;
@@ -42,8 +45,10 @@ export function useWorkbenchAgentRun(
         setView(current => current?.requestId === requestId && current.conversationId === id ? change(current) : current);
       };
       run.close = watchAgentStream({ url: workbenchAgentEventsUrl(id, requestId),
-        onEvent: event => update(current => ({ ...current, events: [...current.events, event].slice(-256) })),
-        onState: connection => update(current => ({ ...current, connection })),
+        // The stream parser bounds the monotonically increasing sequence at
+        // 1000. Keep the full trace so a long run doesn't lose its first plan.
+        onEvent: event => update(current => ({ ...current, events: [...current.events, event] })),
+        onState: connection => update(current => current.connection === connection ? current : { ...current, connection }),
         onTerminal: () => { if (active.current === run) void refresh(id).catch(() => undefined); },
       });
       return { owner: run, cleanup };

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.skip(process.env.CASEPILOT_CODEX_WORKFLOW_ACCEPTANCE !== "1", "Requires a Codex App Server stack");
 test.use({ video: "off", viewport: { width: 1440, height: 920 } });
@@ -25,24 +26,43 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   const click = (name: RegExp) => flow.getByRole("button", { name }).click();
   await expect(page.locator(".principle-chat .codex-flow")).toBeVisible();
   await expect(page.locator(".principle-case-area .codex-flow")).toHaveCount(0);
-  const prompt = page.locator(".principle-composer textarea");
+  const prompt = page.getByRole("textbox", { name: "对话消息", exact: true });
+  const matches = page.locator(".principle-case-area .workspace-matches");
+  const selectMatch = matches.getByRole("button", { name: "只选此条", exact: true });
   await click(/用例工作流/);
   await prompt.fill("在当前集合查找现场发言用例");
   await click(/^检索已有/);
-  await expect(flow).toContainText("现场发言");
+  await expect(matches).toContainText("现场发言");
+  await expect(selectMatch).toBeVisible();
+  await expect(flow.getByRole("button", { name: /^只选此条/ })).toHaveCount(0);
   await prompt.fill("现场发言提醒一次，播放录音不提醒，分析这两个测试点");
   await click(/^分析覆盖/);
   await expect(flow).toContainText("已覆盖");
   await expect(flow).toContainText("缺失");
+  await expect(page.getByRole("tab", { name: "测试计划" })).toHaveAttribute("aria-selected", "true");
   await click(/^补充生成/);
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await openCaseView(page, "list");
   const choice = page.locator(".draft-choice");
   await expect(choice).toHaveCount(1);
   await choice.getByLabel(/改写或参考/).check();
-  for (const [index, change] of ["标题注明回放", "标题改为短句", "步骤改为连续播放两次，不触发提醒"].entries()) {
+  await expect(flow.getByRole("button", { name: /^(改写所选|重新生成)/ })).toHaveCount(0);
+  const changes = [
+    "只修改所选草稿的标题，注明回放，保留其他字段。",
+    "将所选草稿标题改为短句，其他字段保持不变。",
+    "原位重新生成所选草稿，步骤改为连续播放两次，不触发提醒。",
+  ];
+  for (const [index, change] of changes.entries()) {
     await prompt.fill(change);
-    await click(index === 2 ? /^重新生成/ : /^改写所选/);
+    const submitted = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/conversations/" + session.id + "/messages"));
+    await prompt.press("Enter");
+    const body = (await submitted).postDataJSON();
+    expect(body.content).toBe(change);
+    expect(body).not.toHaveProperty("workbench_action");
+    expect(body.targets).toMatchObject([{ kind: "case", candidate_refs: [expect.any(String)] }]);
     await expect(choice).toContainText("v" + (index + 2));
   }
+  await click(/用例工作流/);
   await click(/核对入库/);
   await click(/^确认入库/);
   await click(/^用上次入库/);
@@ -65,7 +85,13 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   await page.goto(url);
   await click(/用例工作流/);
   await click(/找用例/);
-  await click(/^只选此条/);
+  await click(/^在工作区查看检索结果/);
+  await selectMatch.click();
+  await expect(prompt).toBeFocused();
+  if (await flow.getByRole("button", { name: "用例工作流" }).getAttribute("aria-expanded") !== "true") {
+    await click(/用例工作流/);
+  }
+  await click(/找用例/);
   await prompt.fill("参考所选用例，生成播放背景音乐不提醒的候选");
   await click(/^参考生成/);
   await expect(choice).toHaveCount(1);

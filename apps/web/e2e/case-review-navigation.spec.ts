@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1560, height: 910 } });
 
@@ -30,7 +31,7 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
   const workspace = {
     id: "workspace", space_id: "space", collection_id: "alpha", status: "active", title: collection.name,
     context: { phase: candidates.length ? "candidate_review" : "maintenance", active_view: mode === "list" ? "list" : "plan" },
-    test_briefs: [], candidates, workflow_runs: [],
+    test_briefs: [], candidates, candidate_history: candidates, workflow_runs: [],
     messages: mode === "list" ? [] : [{ id: "answer", role: "assistant", intent, status: "awaiting_confirmation", content: "待审阅",
       metadata: { operation_id: "op", change_set_id: operation.related_change_set_id, analysis_report: report }, citations: [], target_case_ids: [] }],
     operation_plan: mode === "list" ? null : { operations: [operation] },
@@ -47,6 +48,14 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
     else if (path.endsWith("/collections/alpha")) data = collection;
     else if (path.endsWith("/test-cases")) data = cases;
     else if (path.endsWith("/case-change-sets/change")) data = change;
+    else if (path.includes("/workspace-candidates/") && route.request().method() === "PATCH") {
+      const row = candidates.find(item => item.id === path.split("/").at(-1))!;
+      const { base_version, snapshot, included } = route.request().postDataJSON();
+      expect(base_version).toBe(row.version);
+      if (snapshot) { row.snapshot = snapshot; row.version++; }
+      if (included !== undefined) row.included = included;
+      data = row;
+    }
     else if (path.endsWith("/workspace") || /\/(workspaces|conversations)\//.test(path)) data = workspace;
     await route.fulfill({ json: data });
   });
@@ -111,7 +120,7 @@ for (const mode of ["candidates", "changes"] as const) {
     await filters.getByLabel("条件 1 值").fill("账号");
     const summaries = result.locator("[data-review-item]");
     await expect(summaries).toHaveCount(3);
-    await expect(result).toContainText("已选范围包含筛选外的 1 条");
+    await expect(result).toContainText(mode === "candidates" ? "本次入库范围包含筛选外的 1 条" : "已选范围包含筛选外的 1 条");
     const drawer = page.getByRole("dialog", { name: "用例详情" });
     if (mode === "candidates") {
       await summaries.first().getByRole("checkbox").press("ArrowDown");
@@ -155,9 +164,17 @@ for (const mode of ["candidates", "changes"] as const) {
       await expect(drawer.locator("h2")).toHaveText("验证码登录");
       await page.keyboard.press("ArrowUp");
       await expect(drawer.locator("h2")).toHaveText("手机号登录");
-      await result.getByRole("button", { name: "编辑候选", exact: true }).click();
+      await expect(drawer.getByRole("button", { name: "对话修改", exact: true })).toBeEnabled();
+      await page.keyboard.press("Escape");
+      await openCaseView(page, "list");
+      await page.getByRole("button", { name: "编辑 手机号登录", exact: true }).click();
       const editor = page.locator(".principle-candidate-editor");
       await editor.locator("input").first().fill("未保存的标题");
+      const input = page.getByRole("textbox", { name: "对话消息" });
+      await input.fill("更新用例预期");
+      await input.press("Enter");
+      await expect(input).toHaveValue("更新用例预期");
+      await expect(page.getByText("请先保存正在编辑的候选。")).toBeVisible();
       await page.locator(".principle-inspector").press("ArrowDown");
       await expect(editor.locator("input").first()).toHaveValue("未保存的标题");
       await expect(editor).toContainText("请先保存候选修改");
@@ -180,6 +197,61 @@ for (const mode of ["candidates", "changes"] as const) {
     expect(writes).toEqual([]);
   });
 }
+
+test("candidate edits survive closing and failed saves, then advance within the filtered batch", async ({ page }, info) => {
+  const writes = await openWorkspace(page, "candidates");
+  const result = page.getByRole("region", { name: "候选结果" });
+  const search = result.getByRole("searchbox", { name: "搜索候选结果" });
+  await search.fill("登录");
+  const rows = result.locator("[data-review-item]");
+  await expect(rows).toHaveCount(3);
+  await rows.first().getByRole("button", { name: "编辑 TC-00" }).click();
+  const drawer = page.getByRole("dialog", { name: "用例详情" });
+  const title = drawer.getByLabel("标题", { exact: true });
+  const next = drawer.getByRole("button", { name: "保存并下一条" });
+  await expect(title).toBeFocused();
+  await title.fill("使用手机号验证身份");
+  await title.dispatchEvent("keydown", { key: "s", ctrlKey: true, isComposing: true });
+  await title.press("ArrowDown");
+  await expect(title).toHaveValue("使用手机号验证身份");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await result.getByRole("button", { name: "继续编辑" }).click();
+  await expect(title).toHaveValue("使用手机号验证身份");
+  expect(writes).toEqual([]);
+
+  await page.route("**/workspace-candidates/case-0", route => route.fulfill({
+    status: 503, json: { detail: "请重试" },
+  }), { times: 1 });
+  await next.click();
+  await expect(drawer.getByRole("alert")).toContainText("请重试");
+  await expect(title).toHaveValue("使用手机号验证身份");
+  await next.click();
+  await expect(title).toHaveValue("验证码登录");
+  await expect(search).toHaveValue("登录");
+  await expect(rows).toHaveCount(2);
+  const steps = drawer.getByLabel("操作步骤（每行一项）");
+  await steps.fill("输入验证码\n确认提交");
+  await page.screenshot({ path: info.outputPath("candidate-editor.png"), animations: "disabled" });
+  await steps.press("Control+s");
+  await expect(drawer).toContainText("确认提交");
+  await expect(drawer).toContainText("V2");
+  await expect(drawer.locator(".case-drawer-body")).toBeFocused();
+  await drawer.getByRole("button", { name: "编辑", exact: true }).click();
+  await title.fill("使用短信验证码登录");
+  await title.press("Meta+s");
+  await expect(drawer).toContainText("V3");
+  await expect(drawer).toContainText("确认提交");
+  await drawer.getByRole("button", { name: "编辑", exact: true }).click();
+  await title.fill("取消这次编辑");
+  await drawer.getByRole("button", { name: "取消编辑" }).click();
+  await expect(drawer.locator("h2")).toHaveText("使用短信验证码登录");
+  await expect(drawer.locator(".case-drawer-body")).toBeFocused();
+  await drawer.getByLabel("关闭用例详情").click();
+  await search.clear();
+  await expect(rows.first()).toContainText("使用手机号验证身份");
+  expect(writes).toEqual(["case-0", "case-2", "case-2"].map(id => `/api/v1/workspace-candidates/${id}`));
+});
 
 test("review findings navigate case links and ignore hidden findings", async ({ page }) => {
   const writes = await openWorkspace(page, "findings");
@@ -224,13 +296,52 @@ test("narrow review drawer fits the viewport and returns to the current case", a
   const drawer = page.getByRole("dialog", { name: "用例详情" });
   await drawer.getByLabel("下一条用例").click();
   await expect(drawer.locator("h2")).toHaveText("解绑设备");
-  await expect(drawer.getByRole("button", { name: "编辑候选" })).toBeInViewport();
+  await expect(drawer.getByRole("button", { name: "对话修改" })).toBeInViewport();
   await expect.poll(async () => {
     const bounds = await drawer.boundingBox();
     return bounds && Math.round(bounds.y + bounds.height);
   }).toBe(844);
   expect(await drawer.locator(".case-drawer-body").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("mobile-drawer.png"), animations: "disabled" });
+  await drawer.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect(drawer.getByRole("button", { name: "保存并下一条" })).toBeInViewport();
+  expect(await drawer.locator(".case-drawer-body").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("mobile-candidate-editor.png"), animations: "disabled" });
   await drawer.getByLabel("关闭用例详情").click();
   await expect(rows.nth(1)).toBeFocused();
+});
+
+test("candidate map edits target the opened node and survive inclusion changes", async ({ page }) => {
+  const writes = await openWorkspace(page, "candidates");
+  await openCaseView(page, "map");
+  await page.getByRole("button", { name: "打开解绑设备的完整编辑器" }).click();
+  const editor = page.locator(".principle-inspector fieldset.principle-candidate-editor");
+  const title = editor.getByLabel("标题", { exact: true });
+  await expect(title).toHaveValue("解绑设备");
+  await title.fill("解除绑定后设备下线");
+  await openCaseView(page, "list");
+  const other = page.locator('[data-case-id="case-0"]');
+  await other.getByRole("checkbox", { name: "纳入", exact: true }).uncheck();
+  await expect(editor.getByRole("button", { name: "保存候选修改" })).toBeEnabled();
+  await expect(title).toHaveValue("解除绑定后设备下线");
+  await editor.getByRole("button", { name: "保存并下一条" }).click();
+  await expect(title).toHaveValue("验证码登录");
+  await expect(other).toContainText("手机号登录");
+  await expect(page.locator('[data-case-id="case-1"]')).toContainText("解除绑定后设备下线");
+  expect(writes).toEqual(["/api/v1/workspace-candidates/case-0", "/api/v1/workspace-candidates/case-1"]);
+});
+
+test("review keeps checkbox choices on reload and submits only checked cases", async ({ page }) => {
+  await openWorkspace(page, "changes");
+  const review = page.locator(".collection-changes__review");
+  const search = review.getByLabel("按编号、标题或模块查找变更");
+  await review.getByRole("button", { name: "取消匹配项的全部变更" }).click();
+  await search.fill("解绑设备");
+  await review.getByRole("button", { name: "选中匹配项的全部变更" }).click();
+  await page.reload();
+  await expect(review).toContainText("已选 1/4 条用例");
+  const apply = page.waitForRequest("**/case-change-sets/change/apply");
+  await page.route("**/case-change-sets/change/apply", route => route.fulfill({ status: 409, json: { detail: "conflict" } }));
+  await review.getByRole("button", { name: "应用已选修改" }).click();
+  expect((await apply).postDataJSON()).toEqual({ review_refs: ["case-1"], accepted_fields: { "case-1": ["title"] } });
 });

@@ -1,0 +1,304 @@
+"""Ordinary messages through Codex with real selection, proposal, and review checks."""
+
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from test_codex_candidate_sync import sandbox  # noqa: F401
+from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
+
+from casepilot_api import codex_workbench_entry as entry
+from casepilot_api import codex_workbench_runtime as runtime
+
+
+@pytest.fixture
+async def workspace(sandbox, monkeypatch):  # noqa: F811
+    client, post, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    official = f"/collections/{cid}/test-cases"
+    asset = await post(
+        official,
+        {
+            "title": "登录成功",
+            "case_key": "LOG-1",
+            "module": "登录",
+            "priority": "P1",
+            "steps": [{"action": "提交正确密码", "expected": "显示首页"}],
+        },
+    )
+
+    async def state():
+        return (await client.get(path)).json()
+
+    async def send(content, script, *, kind="action", effect="read"):
+        class Server(ScriptedCodex):
+            def run_turn(self, thread_id, text, *, on_tool, **_):
+                assert content in text
+
+                def call(tool, **args):
+                    return on_tool(dict(tool=tool, arguments=args, callId=str(uuid4())))
+
+                script(call)
+                return SimpleNamespace(
+                    text=json.dumps(
+                        dict(
+                            kind=kind,
+                            effect=effect,
+                            message="本轮结果",
+                            receipt_ids=["invented"],
+                        )
+                    )
+                )
+
+        monkeypatch.setattr(
+            entry,
+            "run_codex_workbench",
+            lambda **kw: runtime.run_codex_workbench(make_server=Server, **kw),
+        )
+        selection = (await state())["context"].get("workbench_selection") or {}
+        return await post(
+            path + "/messages",
+            dict(
+                content=content,
+                selection_version=selection.get("version", 0),
+                targets=[],
+            ),
+        )
+
+    return SimpleNamespace(
+        client=client,
+        post=post,
+        path=path,
+        official=official,
+        cid=cid,
+        asset=asset,
+        state=state,
+        send=send,
+    )
+
+
+def select(call, row, base_version=0):
+    source = {"ref": row["ref"], "version": row["version"]}
+    selected = call("select_assets", base_version=base_version, sources=[source])
+    assert selected["status"] == "completed", selected
+    return source
+
+
+@pytest.mark.asyncio
+async def test_lookup_is_pinned_to_this_messages_receipts_and_queries_do_not_select(workspace):
+    w = workspace
+    await w.post(w.path + "/messages", {"content": REQUIREMENT})
+
+    def lookup(call):
+        (row,) = call("search_case_assets", query="登录")["cases"]
+        call("get_case_asset", case_id=row["source_ref"]["case_id"], revision_id=row["version"])
+        call("query_candidates", limit=1)
+
+    turn = await w.send("列出登录用例和第一条候选", lookup)
+    assert turn["action"] == {"type": "case_query", "count": 2}
+    message = turn["assistant_message"]
+    assert message["intent"] == turn["intent"] == "CASE_QUERY"
+    metadata = message["metadata"]
+    assert metadata["result_count"] == 2
+    query = metadata["case_query"]
+    assert query["partial"] and query["collection_id"] == w.cid
+    assert query["receipt_ids"] == [r["id"] for r in metadata["workbench_agent"]["receipts"]]
+    case, draft = query["matches"]
+    assert case == {
+        "ref": "asset:" + w.asset["id"],
+        "version": w.asset["current_revision_id"],
+        "case_key": "LOG-1",
+        "title": "登录成功",
+        "module": "登录",
+        "priority": "P1",
+    }
+    state = await w.state()
+    assert not state["context"].get("workbench_selection", {}).get("items")
+    assert draft["ref"] == "candidate:" + state["candidates"][0]["ref"]
+    assert draft["version"] == "1"
+    empty = await w.send("只查询支付用例", lambda call: call("query_assets", search="支付"))
+    assert empty["action"] == {"type": "case_query", "count": 0}
+    assert empty["assistant_message"]["metadata"]["case_query"]["matches"] == []
+    for kind in ("answer", "clarify"):
+        answer = await w.send("登录步骤有何风险？", lookup, kind=kind)
+        assert answer["action"]["type"] == "workbench_agent"
+        assert "case_query" not in answer["assistant_message"]["metadata"]
+
+    def rejected_proposal(call):
+        call("query_assets")
+        assert not call("prepare_delete", base_version=0, sources=[])["_receipt"]
+
+    rejected = await w.send("删除不需要的用例。", rejected_proposal)
+    assert "case_query" not in rejected["assistant_message"]["metadata"]
+    previous = next(m for m in (await w.state())["messages"] if m["id"] == message["id"])
+    assert previous["metadata"]["case_query"] == query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate", [False, True])
+async def test_named_delete_requires_exact_review_and_human_confirmation(workspace, candidate):
+    w = workspace
+    if candidate:
+        await w.post(w.path + "/messages", {"content": REQUIREMENT})
+    before = (await w.state())["candidates"]
+    title = "只有外置音箱重放时不提醒" if candidate else "登录成功"
+
+    def delete(call):
+        tool = "query_candidates" if candidate else "query_assets"
+        (row,) = call(tool, search=title)["cases"]
+        source = select(call, row)
+        plan = dict(steps=["准备删除审阅"], plan_actions=["CASE_DELETE"])
+        stale = {**source, "version": "99" if candidate else str(uuid4())}
+        denied = call("prepare_delete", base_version=1, sources=[stale], plan=plan)
+        assert denied["applied"] is False and not denied["_receipt"]
+        prepared = call("prepare_delete", base_version=1, sources=[source], plan=plan)
+        assert prepared.get("_receipt"), prepared
+
+    turn = await w.send(f"只删除「{title}」这条用例，先审阅。", delete, effect="prepare")
+    assert turn["action"]["type"] == "change_set"
+    assert turn["assistant_message"]["metadata"]["operation"] == "delete"
+    path = "/case-change-sets/" + turn["action"]["change_set_id"]
+    (item,) = (await w.client.get(path)).json()["items"]
+    assert item["operation"] == "delete"
+    assert (await w.state())["candidates"] == before
+    assert (await w.client.get(w.official)).json() == [w.asset]
+    if candidate:
+        target = next(row for row in before if title in row["snapshot"]["title"])
+        assert item["ref"] == target["ref"] and item["base_version"] == target["version"]
+    else:
+        assert (
+            item["ref"] == w.asset["id"]
+            and item["base_revision_id"] == w.asset["current_revision_id"]
+        )
+    await w.post(path + "/apply", {})
+    assert (await w.client.get(w.official)).json() == ([w.asset] if candidate else [])
+    after = await w.state()
+    assert after["candidates"] == [row for row in before if title not in row["snapshot"]["title"]]
+    assert not after["context"]["workbench_selection"]["items"]
+
+
+@pytest.mark.asyncio
+async def test_draft_discard_cannot_reuse_a_search_from_an_earlier_turn(workspace):
+    w = workspace
+    await w.post(w.path + "/messages", {"content": REQUIREMENT})
+    before = (await w.state())["candidates"]
+    selected = {}
+
+    def choose(call):
+        (row,) = call("query_candidates", search="外置音箱")["cases"]
+        selected.update(select(call, row))
+
+    await w.send("选中外置音箱那条候选", choose, effect="prepare")
+
+    def discard(call):
+        rejected = call(
+            "prepare_delete",
+            base_version=1,
+            sources=[selected],
+            plan=dict(steps=["准备丢弃"], plan_actions=["CASE_DELETE"]),
+        )
+        assert rejected["error_code"] == "query_and_select_exact_candidates"
+        assert not rejected["_receipt"]
+
+    turn = await w.send("丢弃所选候选。", discard, effect="prepare")
+    assert turn["action"]["type"] == "workbench_agent"
+    assert (await w.state())["candidates"] == before
+
+
+@pytest.mark.asyncio
+async def test_delete_cannot_take_a_subset_of_a_mixed_selection(workspace):
+    w = workspace
+    await w.post(w.path + "/messages", {"content": REQUIREMENT})
+    before = (await w.state())["candidates"]
+
+    def mixed(call):
+        sources = []
+        for tool in ("query_assets", "query_candidates"):
+            (row,) = call(tool, limit=1)["cases"]
+            sources.append({"ref": row["ref"], "version": row["version"]})
+        assert call("select_assets", base_version=0, sources=sources)["status"] == "completed"
+        for subset in (sources, sources[:1], sources[1:]):
+            denied = call(
+                "prepare_delete",
+                base_version=1,
+                sources=subset,
+                plan=dict(steps=["准备删除"], plan_actions=["CASE_DELETE"]),
+            )
+            assert denied["applied"] is False and not denied["_receipt"]
+
+    turn = await w.send("准备删除登录用例并丢弃第一条候选。", mixed, effect="prepare")
+    assert turn["action"]["type"] == "workbench_agent"
+    assert (await w.state())["candidates"] == before
+    assert (await w.client.get(w.official)).json() == [w.asset]
+
+
+@pytest.mark.asyncio
+async def test_named_regeneration_revises_only_the_observed_version_in_place(workspace):
+    w = workspace
+    await w.post(w.path + "/messages", {"content": REQUIREMENT})
+    before = (await w.state())["candidates"]
+    target = next(row for row in before if "外置音箱" in row["snapshot"]["title"])
+
+    def regenerate(call):
+        (row,) = call("query_candidates", search="外置音箱")["cases"]
+        select(call, row)
+        edit = dict(
+            ref=row["ref"],
+            version=int(row["version"]),
+            steps=[dict(action="连续播放两次", expected="不出现提醒", evidence_ids=["REQ-1"])],
+        )
+        result = call("revise_case_drafts", mode="regenerate", edits=[edit])
+        assert result["status"] == "staged"
+
+    turn = await w.send(
+        "原位重新生成外置音箱那条候选，连续播放两次，不出现提醒。", regenerate, effect="prepare"
+    )
+    assert turn["action"]["mode"] == "regenerate"
+    assert turn["action"]["candidate_ids"] == [target["id"]]
+    after = await w.state()
+    rows = {row["id"]: row for row in after["candidates"]}
+    assert set(rows) == {row["id"] for row in before}
+    for original in before:
+        current = rows[original["id"]]
+        if original == target:
+            assert current["version"] == 2
+            assert current["snapshot"]["steps"][0]["action"] == "连续播放两次"
+        else:
+            assert current == original
+    assert after["context"]["workbench_selection"]["items"][0]["version"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_named_reference_creates_a_separate_review_draft(workspace):
+    w = workspace
+
+    def generate(call):
+        (row,) = call("query_assets", search="登录成功")["cases"]
+        draft = dict(
+            title="错误密码不能登录",
+            module="登录",
+            case_type="功能",
+            priority="P1",
+            tags=[],
+            preconditions=[],
+            steps=[
+                dict(action="提交错误密码", expected="显示密码错误", evidence_ids=["REQ-1"]),
+            ],
+        )
+        args = dict(reference=True, cases=[draft], review_notes=[])
+        denied = call("stage_case_drafts", **args)
+        assert denied["error_code"] == "read_selected_references_first"
+        select(call, row)
+        assert call("stage_case_drafts", **args)["status"] == "staged"
+
+    turn = await w.send(
+        "参考登录成功，生成提交错误密码时显示密码错误的用例。", generate, effect="prepare"
+    )
+    assert turn["action"]["type"] == "generation"
+    assert turn["action"]["mode"] == "reference" and turn["action"]["requires_human_review"]
+    (draft,) = (await w.state())["candidates"]
+    (reference,) = draft["snapshot"]["reference_cases"]
+    assert reference["ref"] == "asset:" + w.asset["id"]
+    assert reference["version"] == w.asset["current_revision_id"]
+    assert (await w.client.get(w.official)).json() == [w.asset]

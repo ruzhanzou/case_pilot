@@ -1,4 +1,5 @@
 import {test, expect} from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import {writeFileSync} from 'node:fs';
 
 test.skip(process.env.CASEPILOT_REAL_ACCEPTANCE !== '1', 'Requires real services and model');
@@ -68,7 +69,7 @@ for (let actor=1;actor<=5;actor++) {
       rounds.push({round,completedAt:new Date().toISOString(),after});save();
       await page.reload();
     }
-    await page.getByRole('button',{name:'用例列表',exact:true}).click();
+    await openCaseView(page, 'list');
     await expect(page.getByRole('button',{name:`${initial.case_key} ${expectedTitle} 账号 P0`,exact:true})).toBeVisible();
     expect(errors).toEqual([]);save();
     await page.screenshot({path:info.outputPath('final-saved-cases.png'),fullPage:true});

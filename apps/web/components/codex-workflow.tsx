@@ -25,28 +25,61 @@ export function workspaceFlow(workspace: ConversationDto): Flow {
   return flows?.[workspace.collection_id ?? ""] ?? {};
 }
 
-export function CodexWorkflow({ contextControl, readyMode, quickAction, requestedCaseCount, onCaseCount, expanded, onToggle, instructions, workspace, disabled, selected, drafts, included, onAction, onSelect,
-  onCommit, onPlaylist, onTask, pending, onList, selectionVersion, hasExcel }: {
+type Report = NonNullable<Flow["coverage"]>;
+
+function useCoverage(report: Flow["coverage"], selectionVersion: number) {
+  const { pick } = useI18n();
+  const names = { covered: pick("Covered", "已覆盖"), partial: pick("Partial", "部分覆盖"),
+    missing: pick("Missing", "缺失"), unknown: pick("Clarify", "待确认") };
+  const count = report?.points.filter(p => p.status === "partial" || p.status === "missing").length ?? 0;
+  const stale = report && report.selection_version !== selectionVersion;
+  const warning = stale ? pick("Selection changed. Reanalyze coverage first.", "选择范围已变化，请先重新分析覆盖缺口。") : "";
+  const instruction = pick("Generate only for uncovered points", "只为报告中的缺口补充生成用例");
+  return { names, count, warning, instruction };
+}
+
+export function CoveragePlan({ report, selectionVersion, disabled, onGenerate }: {
+  report: Report; selectionVersion: number; disabled: boolean; onGenerate: (instruction: string) => void;
+}) {
+  const { pick } = useI18n();
+  const { names, count, warning, instruction } = useCoverage(report, selectionVersion);
+  const label = pick("Test points", "测试点");
+  return <section className="workspace-test-plan coverage-plan" aria-label={label}>
+    <header>
+      <h3>{label} · {report.points.length}</h3>
+      <span>{pick(`Compared with ${report.observed_count} cases`, `已比对 ${report.observed_count} 条用例`)}</span>
+      {count > 0 && <button type="button" disabled={disabled || !!warning} onClick={() => onGenerate(instruction)}>
+        {pick("Confirm and generate drafts", "确认并生成草稿")} · {count}
+      </button>}
+    </header>
+    {warning && <p role="status">{warning}</p>}
+    {report.partial_search && <p>{pick("Limited results. Only the cases read were compared.", "检索结果不完整，结论仅适用于已读用例。")}</p>}
+    <ol>{report.points.map(point => <li key={point.id}>
+      <strong>{point.point}</strong><span data-status={point.status}>{names[point.status]}</span>
+      <div>{point.reason}</div>
+    </li>)}</ol>
+  </section>;
+}
+
+export function CodexWorkflow({ contextControl, readyMode, quickAction, requestedCaseCount, onCaseCount, expanded, onToggle, instructions, workspace, disabled, selected, included, onAction,
+  onCommit, onPlaylist, onTask, pending, onList, onMatches, selectionVersion, hasExcel }: {
   contextControl?: ReactNode; readyMode?: ContextMode; hasExcel: boolean;
-  quickAction?: "rewrite" | "generate";
+  quickAction?: "generate";
   requestedCaseCount?: number; onCaseCount?: (count?: number) => void;
   expanded: boolean; onToggle: () => void;
-  instructions: string; workspace: ConversationDto; selectionVersion: number; disabled: boolean; selected: number; drafts: number; included: number;
+  instructions: string; workspace: ConversationDto; selectionVersion: number; disabled: boolean; selected: number; included: number;
   onAction: (action: WorkbenchAction, content: string) => void;
-  onSelect: (pins: Pin[]) => void; onCommit: () => void; onPlaylist: () => void;
-  onTask: (id: string, description: string) => void; pending: boolean; onList: () => void;
+  onCommit: () => void; onPlaylist: () => void;
+  onTask: (id: string, description: string) => void; pending: boolean; onList: () => void; onMatches: () => void;
 }) {
   const { pick } = useI18n();
   const flow = workspaceFlow(workspace);
   const events = flow.events ?? [];
   const report = flow.coverage;
   const last = events.at(-1)?.kind;
-  const gaps = report?.points.filter(p => ["partial", "missing"].includes(p.status)) ?? [];
-  const stale = report && report.selection_version !== selectionVersion;
+  const { names, count, warning, instruction } = useCoverage(report, selectionVersion);
   const fields: Record<string, string> = { title: "标题", steps: "步骤", priority: "优先级",
     module: "模块", case_type: "类型", preconditions: "前置条件", tags: "标签" };
-  const names = { covered: pick("Covered", "已覆盖"), partial: pick("Partial", "部分覆盖"),
-    missing: pick("Missing", "缺失"), unknown: pick("Clarify", "待确认") };
   // These are independent actions. Derive the active group from the last saved receipt.
   const groups = [
     { id: "draft", label: pick("Generate & find", "生成与找用例"), actions: ["search"] },
@@ -64,9 +97,6 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
   const run = (action: WorkbenchAction, prompt: string) => {
     onAction(action, [prompt, instructions.trim()].filter(Boolean).join("\n"));
   };
-  const rewrite = () => run("rewrite", instructions.trim()
-    ? pick("Update only the specified fields of the selected drafts", "只按以下要求改写所选候选，保留其他字段")
-    : pick("Refine selected drafts in place", "原位改写选中候选，明确操作和可验证的预期"));
   const playlist = flow.playlist;
   const task = flow.execute_task;
   const open = (id: string) => {
@@ -79,8 +109,6 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
       <button className="flow-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
         <Workflow size={16} />{pick("Case workflow", "用例工作流")}<ChevronDown size={14} />
       </button>
-      {!expanded && quickAction === "rewrite" && <button type="button" className="flow-pack"
-        disabled={disabled} onClick={rewrite}>{pick("Rewrite", "改写所选")} · {drafts}</button>}
       {!expanded && quickAction === "generate" && <button type="button" className="flow-pack" disabled={disabled}
         onClick={() => run("generate", pick("Draft cases using the attached requirements", "依据附件和以下需求生成待审用例"))}>
         {pick("From files", "用附件生成")}
@@ -113,9 +141,8 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
         </>}
         {group.id === "coverage" && <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>
           {report ? pick("Reanalyze", "重新分析") : pick("Analyze coverage", "分析覆盖缺口")}</button>}
-        {group.id === "coverage" && <button disabled={disabled || stale || !gaps.length} onClick={() =>
-          run("fill_gaps", pick("Generate only for uncovered points", "只为报告中的缺口补充生成用例"))}>
-          {pick("Fill gaps", "补充生成")} · {gaps.length}</button>}
+        {group.id === "coverage" && <button disabled={disabled || !!warning || !count} onClick={() => run("fill_gaps", instruction)}>
+          {pick("Fill gaps", "补充生成")} · {count}</button>}
         {hasExcel && group.id === "draft" && <button disabled={disabled}
           onClick={() => run("reference_excel", pick("Draft new cases from Excel examples", "参考 Excel 中的用例生成新候选，保留原始示例"))}>
           {pick("From Excel", "Excel 参考生成")}</button>}
@@ -123,8 +150,6 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
           onClick={() => run("reference", pick("Generate new drafts from selected examples", "参考选中用例生成新的候选，保留原用例"))}>
           {pick("Use as reference", "参考生成")} · {selected}</button>}
         {group.id === "review" && !confirming && workspace.candidates.length > 0 && <>
-          <button className="primary-action" disabled={disabled || !drafts} onClick={rewrite}>{pick("Rewrite", "改写所选")} · {drafts}</button>
-          <button disabled={disabled || !drafts} onClick={() => run("regenerate", pick("Regenerate selected drafts in place", "按原需求重新生成选中候选的步骤，原位替换草稿"))}>{pick("Regenerate", "重新生成")}</button>
           <button onClick={() => { setConfirming(true); onList(); }}>{pick("Review", "核对入库")}</button>
         </>}
         {group.id === "review" && confirming && workspace.candidates.length > 0 && <button disabled={disabled || !included} onClick={onCommit}>{pick("Confirm adoption", "确认入库")} · {included}</button>}
@@ -136,18 +161,17 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
           <button disabled={disabled} onClick={() => onTask(playlist.resource_id, text.trim() || playlist.label)}>{pick("Preview task", "预览执行任务")}</button>
         </>}
       </div>
-      {group.id === "draft" && !!flow.matches?.length && <details open><summary>{pick("Matches", "检索结果")} · {flow.matches.length}</summary>
-        {flow.matches.map(row => <div key={row.ref}><span>{row.title}</span>
-          <button disabled={disabled} onClick={() => onSelect([row])}>{pick("Select only", "只选此条")}</button></div>)}
-        <button disabled={disabled} onClick={() => onSelect(flow.matches ?? [])}>{pick("Select these results", "选中以上结果")}</button></details>}
+      {group.id === "draft" && !!flow.matches?.length && <button type="button" onClick={onMatches}>
+        {pick("View matches in workspace", "在工作区查看检索结果")} · {flow.matches.length}
+      </button>}
       {group.id === "draft" && flow.matches?.length === 0 && <small>{pick("No matches in scope", "当前范围内没有匹配用例")}</small>}
-      {group.id === "coverage" && stale && <small>{pick("Selection changed. Reanalyze coverage first.", "选择范围已变化，请先重新分析覆盖缺口。")}</small>}
+      {group.id === "coverage" && warning && <small>{warning}</small>}
       {group.id === "coverage" && report && <details open><summary>{pick("Compared", "已比对")} {report.observed_count} {pick("cases", "条用例")}
         {report.partial_search && pick(" · Limited results", " · 检索结果不完整，结论仅适用于已读用例")}</summary>
         {report.points.map(point => <div key={point.id}><b data-status={point.status}>{names[point.status]}</b>
           <span>{point.point} · {point.reason}<small>{report.sources.filter(row => point.refs.includes(row.ref)).map(row => row.title).join(" / ")}</small></span></div>)}</details>}
       {group.id === "review" && !workspace.candidates.length && <small>{pick("Generate drafts first.", "生成候选后即可审阅。")}</small>}
-      {group.id === "review" && !confirming && workspace.candidates.length > 0 && !drafts && <small>{pick("Select drafts in the list below.", "在列表勾选「改写或参考」，可连续修改同一份候选。")}</small>}
+      {group.id === "review" && !confirming && workspace.candidates.length > 0 && <small>{pick("Describe the draft and your changes in chat.", "直接在对话中说明要修改的候选和内容。")}</small>}
       {group.id === "review" && !confirming && flow.last_edits?.map((item, index) => <small key={index}>{item.title} · v{item.version} · {item.changed_fields.map(k => pick(k, fields[k] ?? k)).join(" / ")}</small>)}
       {group.id === "review" && confirming && (reviewRows.length ? <details open>
         <summary>{pick("Review selected versions before saving", "核对将要入库的版本与预期")}</summary>

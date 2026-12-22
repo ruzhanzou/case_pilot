@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Synthetic real-provider QA evidence. */
 import {expect,test} from '@playwright/test';
+import { expectExcelRewrite } from './expect-excel-rewrite';
 import * as XLSX from 'xlsx';
 import {writeFileSync} from 'node:fs';
 test.skip(process.env.CASEPILOT_REAL_ACCEPTANCE!=='1','Requires isolated real services');
@@ -65,7 +66,8 @@ test('late Excel reference preserves current rules and unrelated candidates',asy
   for(const c of state.candidates)expect(c.snapshot.test_point_ids).toEqual(before.find((b:any)=>b.id===c.id).snapshot.test_point_ids);
   expect((await get(`/collections/${collection.id}/test-cases`))).toHaveLength(0);await page.reload();await expect(page.getByText('正在恢复工作区',{exact:true})).toBeHidden();
   await page.getByRole('button',{name:'查看更新后的候选',exact:true}).click();
-  await expect(page.getByTestId('workspace-case-sources')).toContainText('旧版用例.xlsx');await expect(page.getByTestId('workspace-case-sources')).toContainText('参考改写');await expect(page.getByTestId('workspace-case-sources')).toContainText('OLD-001');await page.screenshot({path:info.outputPath('completed.png'),fullPage:true});
+  await expectExcelRewrite(page);
+  await page.screenshot({path:info.outputPath('completed.png'),fullPage:true});
   await post(`/workspaces/${cid}/candidates/commit`,{candidate_ids:state.candidates.map((c:any)=>c.id)});
   const final=await get(`/conversations/${cid}`);const cases=await get(`/collections/${collection.id}/test-cases`);
   expect(cases).toHaveLength(2);const points=before.flatMap((c:any)=>c.snapshot.test_point_ids);

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Persist real service contracts as acceptance evidence. */
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -94,7 +95,7 @@ test('full acceptance: reuse identity, effective rewrites and persisted test-poi
           expect(action.job_id).toBeUndefined();
           expect((await get(`/collections/${current.collection_id}/test-cases`)).map((item: any) => item.id)).toEqual([assets[0].id]);
           await page.reload();
-          await page.getByRole('button', { name: '用例列表', exact: true }).click();
+          await openCaseView(page, 'list');
           await expect(page.getByTestId('workspace-case-sources')).toContainText(origins[0].name);
           await expect(page.getByTestId('workspace-case-sources')).toContainText(assets[0].case_key);
           await page.screenshot({ path: path.join(output, `${mode}-sources.png`), fullPage: true });

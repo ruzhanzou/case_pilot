@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -67,7 +68,7 @@ test("maintenance task restores scope across reload, map/list and report navigat
   await page.reload();
   await expect.poll(() => eventConnections).toBeGreaterThan(1);
   await expect(page.locator(".principle-case-row.is-ai-running")).toHaveCount(2);
-  await page.getByRole("button", { name: /^(Mind map|用例脑图)$/ }).click();
+  await openCaseView(page, "map");
   await expect(page.locator(".case-map-node--case.is-ai-running")).toHaveCount(2);
   completed = true;
   await page.reload();

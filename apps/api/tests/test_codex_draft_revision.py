@@ -90,6 +90,50 @@ def test_misaligned_evidence_never_moves_to_a_different_check():
     edit = Edit(ref="candidate:a", version=3, step_updates=[dict(step_index=0, action="播放语音")])
     with pytest.raises(HTTPException, match="draft_step_evidence_misaligned"):
         tool._patch(original, edit)
+    assert revision.aligned_step_evidence(original, original["steps"]) == [[], []]
+
+
+@pytest.mark.asyncio
+async def test_manual_step_edits_allow_followup_without_moving_citations(sandbox):  # noqa: F811
+    client, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    await post(path + "/messages", {"content": REQUIREMENT})
+    draft = (await client.get(path)).json()["candidates"][0]
+    original = draft["snapshot"]
+    retained = original["steps"][0]
+    inserted = dict(action="停止播放", expected="提醒次数不再增加")
+    changed = {**retained, "expected": "播放器显示当前音量"}
+    tool, _ = fixture_draft()
+    for steps, citations in (
+        ([inserted, retained], [[], ["REQ-1"]]),
+        ([retained, inserted], [["REQ-1"], []]),
+        ([changed], [[]]),
+    ):
+        response = await client.patch(
+            f"/workspace-candidates/{draft['id']}",
+            json={
+                "base_version": draft["version"],
+                "snapshot": {
+                    **draft["snapshot"],
+                    "steps": steps,
+                    "step_evidence_ids": [["E-fabricated"]],
+                    "source_refs": [{"label": "伪造来源"}],
+                },
+            },
+        )
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        saved = draft["snapshot"]
+        assert saved["step_evidence_ids"] == citations
+        assert saved["source_refs"] == original["source_refs"]
+        followup = Edit(
+            ref=f"candidate:{draft['ref']}",
+            version=draft["version"],
+            step_updates=[dict(step_index=0, action="重复操作")],
+        )
+        revised, cited = tool._patch(saved, followup)
+        assert revised["steps"][0]["action"] == "重复操作"
+        assert revised["step_evidence_ids"] == citations and not cited
 
 
 @pytest.mark.parametrize(
@@ -293,4 +337,64 @@ async def test_multi_round_selected_drafts_retain_latest_edits_and_citations(
                 ["REQ-1"],
                 [citations[0] if version < 3 else citations[2]],
             ]
+    assert (await c.get(f"/collections/{cid}/test-cases")).json() == []
+
+
+@pytest.mark.asyncio
+async def test_named_draft_rewrite_without_manual_selection_syncs_workspace(
+    sandbox,  # noqa: F811
+    monkeypatch,
+):
+    c, post, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    await post(path + "/messages", {"content": REQUIREMENT})
+    drafts = (await c.get(path)).json()["candidates"]
+    target = next(row for row in drafts if "外置音箱" in row["snapshot"]["title"])
+    other = next(row for row in drafts if row["id"] != target["id"])
+    title = "外置音箱重放时不触发提醒"
+    instruction = f"只将外置音箱那条候选的标题改为「{title}」，不入库。"
+
+    class Server(ScriptedCodex):
+        def run_turn(self, thread_id, text, *, on_tool, **_):
+            assert instruction in text
+
+            def call(tool, **args):
+                return on_tool(dict(tool=tool, arguments=args, callId=str(uuid4())))
+
+            rows = call("query_candidates")["cases"]
+            chosen = next(row for row in rows if "外置音箱" in row["snapshot"]["title"])
+            source = dict(ref=chosen["ref"], version=chosen["version"])
+            edit = dict(ref=chosen["ref"], version=int(chosen["version"]), title=title)
+            rejected = call("revise_case_drafts", mode="rewrite", edits=[edit])
+            assert rejected["error_code"] == "query_and_select_exact_candidates"
+            selected = call("select_assets", base_version=0, sources=[source])
+            assert selected.get("error_code") is None, selected
+            staged = call("revise_case_drafts", mode="rewrite", edits=[edit])
+            assert staged["status"] == "staged", staged
+            return SimpleNamespace(
+                text='{"kind":"action","message":"待审阅","effect":"prepare","receipt_ids":[]}'
+            )
+
+    monkeypatch.setattr(
+        entry,
+        "run_codex_workbench",
+        lambda **kw: runtime.run_codex_workbench(make_server=Server, **kw),
+    )
+    result = await post(
+        path + "/messages", dict(content=instruction, selection_version=0, targets=[])
+    )
+    assert result["action"]["candidate_ids"] == [target["id"]]
+    assert result["action"]["mode"] == "rewrite" and result["action"]["requires_human_review"]
+    after = (await c.get(path)).json()
+    rows = {row["id"]: row for row in after["candidates"]}
+    assert rows[other["id"]] == other
+    assert rows[target["id"]]["version"] == 2
+    assert rows[target["id"]]["snapshot"] == {
+        **target["snapshot"], "title": title, "last_edit": "rewrite"
+    }
+    selection = after["context"]["workbench_selection"]
+    assert selection["version"] == 2
+    assert [(r["ref"], r["version"], r["label"]) for r in selection["items"]] == [
+        ("candidate:" + target["ref"], "2", title)
+    ]
     assert (await c.get(f"/collections/{cid}/test-cases")).json() == []

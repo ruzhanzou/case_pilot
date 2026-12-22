@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import type { TestCaseDto, ConversationDto } from '../lib/casepilot-api';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -29,10 +30,11 @@ test('real review selection survives navigation; map target drives chat; QA and 
   await page.getByRole('button', { name: /Case workspace|用例工作区/, exact: true }).click();
   await expect(plan.getByRole('radio', { name: first.case_key, exact: true })).toBeChecked();
   records.push({ check: 'review-choice-preserved-after-map-navigation', passed: true }); save();
-  await page.getByRole('button', { name: /Mind map|用例脑图/, exact: true }).click();
+  await openCaseView(page, 'map');
   await page.getByRole('textbox', { name: /Search test cases|搜索用例资产/ }).fill(third.title);
   await page.locator(`[data-id="case-${third.id}"] .case-map-node__meta > span`).click();
-  await expect(page.locator('.principle-composer')).toContainText(third.title);
+  await expect(page.locator(`[data-id="case-${third.id}"] .case-map-node`)).toHaveClass(/is-ai-target/);
+  await expect(page.locator('.principle-composer .principle-target-context')).toHaveCount(0);
   async function send(content: string, expected: string) {
     await page.locator('.principle-composer textarea').fill(content);
     const pending = page.waitForResponse(r => r.url().endsWith(`/conversations/${cid}/messages`) && r.request().method() === 'POST');
@@ -62,8 +64,13 @@ test('real review selection survives navigation; map target drives chat; QA and 
   expect(modified.filter((c: TestCaseDto) => c.id !== third.id)).toEqual(cases.filter((c: TestCaseDto) => c.id !== third.id));
   await page.reload();
   await expect(page.locator(`[data-id="case-${third.id}"]`)).toHaveClass(/selected/);
-  const removers = page.getByRole('button', { name: /Remove rewrite target|移除修改目标/ });
-  while (await removers.count()) await removers.first().click();
+  await openCaseView(page, 'list');
+  const filters = page.locator('.workbench-case-filter');
+  await expect(filters).toBeVisible();
+  const clear = filters.getByRole('button', { name: /^(Clear selection|Clear drafts selected for revision or reference|清空选择|清空改写和参考选择)$/ });
+  if (await clear.isVisible()) await clear.click();
+  await expect(clear).toHaveCount(0);
+  await openCaseView(page, 'map');
   await send('审查当前整个集合的用例质量，检查步骤和预期是否清晰、可执行，只输出检查建议。', 'CASE_REVIEW');
   expect(await readCases()).toEqual(modified);
   await page.getByRole('button', { name: /View plan in workspace|在工作区查看计划/ }).last().click();
@@ -93,7 +100,7 @@ test('resume completed real generation: review candidates, commit, map, reload',
   await expect(page).toHaveURL(new RegExp(result.conversation_id));
   const after = await readCases();
   expect(after.filter(c => before.some(b => b.id === c.id))).toEqual(before);
-  await page.getByRole('button', { name: 'Mind map', exact: true }).click();
+  await openCaseView(page, 'map');
   for (const c of after) await expect(page.locator(`[data-id="case-${c.id}"]`)).toBeAttached();
   await page.reload();
   for (const c of after) await expect(page.locator(`[data-id="case-${c.id}"]`)).toBeAttached();

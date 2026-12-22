@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError, create_model
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
     GENERATION_GROUNDING_INSTRUCTION,
+    STEP_COUNT_GUIDANCE,
     TEST_POINT_DESIGN_INSTRUCTION,
     AgentProvider,
     EnhancementResult,
@@ -314,8 +315,8 @@ def _explicit_rewrite_candidate(
         remainder = remainder[:start] + remainder[end:]
     if not re.fullmatch(
         r"[\s，,。；;、]*(?:请)?(?:仅|只)?(?:把|将|修改(?=用例\s+[A-Za-z0-9_-]+))?"
-        r"(?:当前|这个|选中|所选)?(?:的)?"
-        r"(?:用例(?:\s+[A-Za-z0-9_-]+)?)?(?:的)?[\s，,。；;、]*"
+        r"(?:(?:选中|所选)的?正式用例|"
+        r"(?:当前|这个|选中|所选)?的?(?:用例(?:\s+[A-Za-z0-9_-]+)?)?)的?[\s，,。；;、]*"
         r"(?:(?:并|和|及|同时)(?:把|将)?[\s，,。；;、]*)*"
         r"(?:(?:仅|只)(?:此|这一)字段[\s，,。；;、]*)?"
         r"(?:(?:其他|其它|其余)(?:的)?(?:字段|属性)?保持(?:不变|原样)[\s，,。；;、]*)?"
@@ -1079,8 +1080,9 @@ class GenerationPipeline:
                 "不重复 previous_titles 中的测试目标。"
                 "严格遵循四段式用例规范：title 是单一测试目标；"
                 "preconditions 是环境、状态、身份、权限和测试数据前提；"
-                "steps 保留 1 至 4 个按序操作，action 不混入预期，"
-                "expected 为同序可观察且可判定断言。"
+                f"{STEP_COUNT_GUIDANCE}"
+                "steps 按序写操作和校验点，action 不混入预期，expected 为可观察且可判定断言。"
+                "准备动作无独立结果时 expected 留空。每条用例至少有一个操作和一个校验点。"
                 "补充来源引用，避免‘正常’‘符合预期’等模糊表达。",
                 {
                     **common,

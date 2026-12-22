@@ -35,7 +35,7 @@ def test_unclear_partitions_use_one_writer(text):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["valid", "format", "missing", "blocked", "duplicate"])
+@pytest.mark.parametrize("mode", ["valid", "unpaired", "format", "missing", "blocked", "duplicate"])
 async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
     client, post, cid, _, wid = sandbox
     monkeypatch.setattr(get_settings(), "codex_voice_skill_root", "")
@@ -57,6 +57,11 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
             attempts.append(thread_id)
             assert output_schema["properties"]["cases"]["maxItems"] == 5
             assert "gap_ids" not in output_schema["properties"]
+            fields = output_schema["$defs"]["_Step"]["properties"]
+            assert output_schema["$defs"]["_Case"]["properties"]["steps"]["maxItems"] == 100
+            assert fields["action"].get("minLength", 0) == 0
+            assert fields["expected"].get("minLength", 0) == 0
+            assert fields["evidence_ids"].get("minItems", 0) == 0
             if not self.called:
                 assert json.loads(text)["requirement"] == spec(10)
             on_event("thread/tokenUsage/updated", {"tokenUsage": {"total": {"outputTokens": 5}}})
@@ -66,6 +71,18 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
                 if mode == "duplicate":
                     row["steps"][0]["action"] = "选择同一行"
                 cases.append(row)
+            if mode == "unpaired":
+                first = cases[0]
+                del first["tags"], first["preconditions"]
+                first["priority"] = " p1 "
+                first["steps"] = [
+                    {"action": "打开列表"},
+                    {"action": "定位目标行"},
+                    {"action": "核对行号"},
+                    {"action": "选择第" + thread_id[1:] + "行"},
+                    {"expected": "显示所选行内容", "evidence_ids": ["REQ-1"]},
+                ]
+                return SimpleNamespace(text=json.dumps({"cases": cases}))
             if thread_id == "T06":
                 if mode == "format" and not self.called:
                     self.called = True
@@ -90,7 +107,7 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
     assert (await client.get(f"/collections/{cid}/test-cases")).json() == []
     assert attempts.count("T01") == 1
     assert attempts.count("T06") == (2 if mode in {"format", "missing"} else 1)
-    if mode in {"valid", "format"}:
+    if mode in {"valid", "unpaired", "format"}:
         assert turn["action"]["candidate_count"] == 10
         assert [r["snapshot"]["title"] for r in state["candidates"]] == [
             f"T{i:02}" for i in range(1, 11)
@@ -98,6 +115,17 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
         completion = msg["metadata"]["workbench_agent"]["completion"]
         assert [g["count"] for g in completion["codex_batch_groups"]] == [5, 5]
         assert completion["codex_reported_usage"]["outputTokens"] == 10
+        if mode == "unpaired":
+            snapshot = state["candidates"][0]["snapshot"]
+            assert snapshot["steps"] == [
+                {"action": "打开列表", "expected": ""},
+                {"action": "定位目标行", "expected": ""},
+                {"action": "核对行号", "expected": ""},
+                {"action": "选择第01行", "expected": ""},
+                {"action": "", "expected": "显示所选行内容"},
+            ]
+            assert snapshot["step_evidence_ids"] == [[], [], [], [], ["REQ-1"]]
+            assert snapshot["priority"] == "P1" and snapshot["tags"] == []
     else:
         assert not state["candidates"]
         if mode == "missing":
@@ -123,6 +151,20 @@ def test_structured_reference_echo_is_not_a_visible_assertion():
     row["steps"][0]["expected"] = '["REQ-1"]'
     with pytest.raises(ValueError, match="缺少预期"):
         _parse(json.dumps({"cases": [row], "review_notes": []}), single)
+
+
+@pytest.mark.parametrize(("ids", "code"), [
+    ([], "generation_expected_evidence_mismatch"),
+    (["UNKNOWN"], "generation_unknown_evidence"),
+])
+def test_independent_checkpoint_requires_a_known_source(ids, code):
+    from casepilot_api.codex_batch_generation import _parse
+
+    row = {**draft("回放录音"), "test_point": "播放后无提醒", "steps": [
+        {"action": "播放录音"}, {"expected": "无提醒", "evidence_ids": ids},
+    ]}
+    with pytest.raises(ValueError, match=code):
+        _parse(json.dumps({"cases": [row]}), Assignment(1))
 
 
 @pytest.mark.parametrize("changes", [

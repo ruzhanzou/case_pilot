@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Persisted acceptance evidence. */
 import { expect, test } from '@playwright/test';
+import { expectExcelRewrite } from './expect-excel-rewrite';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 test.skip(!process.env.CASEPILOT_EXCEL_RESUME, 'Requires completed Excel rewrite evidence');
@@ -18,10 +19,7 @@ test('Excel rewrite survives reload, shows provenance and commits original point
   await page.addInitScript(() => localStorage.setItem('casepilot.locale.v1', 'zh-CN'));
   await page.goto(`/workbench/collections/${evidence.collectionId}`);
   await page.getByRole('button', { name: '查看更新后的候选', exact: true }).click();
-  const sources = page.getByTestId('workspace-case-sources');
-  await expect(sources).toContainText('旧版用例.xlsx');
-  await expect(sources).toContainText('参考改写');
-  await expect(sources).toContainText('OLD-001');
+  await expectExcelRewrite(page);
   await page.screenshot({ path: info.outputPath('excel-rewrite-provenance.png'), fullPage: true });
   const committed = await page.request.post(`${api}/workspaces/${evidence.conversationId}/candidates/commit`, { data: { candidate_ids: state.candidates.map((item: any) => item.id) } });
   expect(committed.ok(), await committed.text()).toBe(true);

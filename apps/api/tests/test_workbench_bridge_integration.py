@@ -97,6 +97,24 @@ def activate(monkeypatch, calls, *, inject_plan=True, fixture_plan=None):
 
 
 @pytest.mark.asyncio
+async def test_turn_limit_reports_uncommitted_work_not_provider_failure(monkeypatch):
+    activate(monkeypatch, [("get_workspace_context", {})])
+    monkeypatch.setattr(conversations.settings, "workbench_agent_max_turns", 1)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, _, conversation = await setup(client)
+        response = await client.post(
+            f"/api/v1/conversations/{conversation['id']}/messages",
+            json={"content": "查询当前集合的用例", "client_request_id": str(uuid4())},
+        )
+        assert response.status_code == 202, response.text
+        message = response.json()["assistant_message"]
+        assert message["metadata"]["workbench_agent"]["error_code"] == "agent_turn_budget_exhausted"
+        assert "模型交互已达上限（1 轮）" in message["content"]
+        assert "本次未提交修改" in message["content"]
+        assert "模型服务暂时不可用" not in message["content"]
+
+
+@pytest.mark.asyncio
 async def test_generation_rewrite_approval_apply_cancel_and_replay(monkeypatch):
     from casepilot_agent import tasks
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 import type { MindMapNote } from "../lib/casepilot-api";
 
 test.use({ viewport: { width: 1600, height: 1000 }, actionTimeout: 20_000 });
@@ -45,7 +46,8 @@ test(`large module mind map stays responsive and preserves editing: ${entry}`, a
     await route.fulfill({ json: data });
   });
   await page.goto(entry);
-  await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/i }).click();
+  if (entry.startsWith("/workbench/")) await openCaseView(page, "map");
+  else await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/i }).click();
   const map = page.locator(".case-mind-map");
   await expect(map.locator(".case-map-controls")).toBeVisible();
   // Warm up node measurements before sampling animated zoom frame intervals.

@@ -1,4 +1,5 @@
 import type { AgentEvent } from "./workbench-agent-activity";
+import { agentToolLabels } from "./workbench-agent-tool-labels";
 
 const steps = {
   search: ["Find cases", "查找用例"], coverage: ["Check coverage", "分析覆盖"],
@@ -29,14 +30,55 @@ export function progressFields(raw: Record<string, unknown>) {
   return result;
 }
 
-// A replay or rejection may have no corresponding start in this event window.
+export const agentTerminalEvents = new Set(["run_completed", "run_awaiting_input", "run_failed", "run_cancelled"]);
+const eventTypes = new Set(["run_started", "model_started", "tool_started", "tool_completed", "tool_rejected",
+  "tool_failed", "tool_replayed", "plan_continuation", "final_correction", ...agentTerminalEvents]);
+const publicTools = new Set(Object.keys(agentToolLabels(en => en)));
+const queryTools = new Set(["query_assets", "query_candidates", "query_uploaded_cases", "query_collections"]);
+
+export function callKind(tool: string | undefined) {
+  if (tool === "load_workbench_skill" || tool === "load_voice_design_skill") return "Skill";
+  if (tool === "search_internal_knowledge") return "MCP";
+  return "Tool";
+}
+
+// Use the same public projection on replay and SSE. Never display model text,
+// arguments, diagnostic payloads or extension identifiers as activity.
+export function publicAgentEvent(value: unknown): AgentEvent | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const { type, sequence, tool, returned_count } = raw;
+  if (typeof type !== "string" || !eventTypes.has(type) || typeof sequence !== "number" ||
+      !Number.isSafeInteger(sequence) || sequence < 1 || sequence > 1000) return null;
+  const event: AgentEvent = { type, sequence };
+  if (type.startsWith("tool_") && typeof tool === "string" && publicTools.has(tool)) {
+    event.tool = tool;
+    if (type === "tool_started" || type === "tool_completed") Object.assign(event, progressFields(raw));
+    if (type === "tool_completed" && queryTools.has(tool) && typeof returned_count === "number" &&
+        Number.isSafeInteger(returned_count) && returned_count >= 0 && returned_count <= 10_000) {
+      event.returned_count = returned_count;
+      if (typeof raw.truncated === "boolean") event.truncated = raw.truncated;
+      if (typeof raw.has_more === "boolean") event.has_more = raw.has_more;
+    }
+  }
+  return event;
+}
+
+// Tool calls execute serially. A replay is a new event, not a result for an
+// interrupted call. Never pair events across the start of a different segment.
 export function toolCalls(events: AgentEvent[]) {
   const calls: AgentEvent[] = [];
+  let open = -1;
   for (const event of events) {
-    if (!event.tool || !event.type.startsWith("tool_")) continue;
-    const open = calls.findIndex(row => row.type === "tool_started" && row.tool === event.tool);
-    if (open < 0 || event.type === "tool_started") calls.push(event);
-    else calls[open] = { ...calls[open], ...event, sequence: calls[open].sequence };
+    if (event.type.startsWith("run_")) open = -1;
+    if (!event.type.startsWith("tool_")) continue;
+    if (open >= 0 && event.tool && calls[open].tool === event.tool &&
+        event.type !== "tool_started" && event.type !== "tool_replayed") {
+      calls[open] = { ...calls[open], ...event, sequence: calls[open].sequence };
+    } else {
+      calls.push(event);
+    }
+    open = event.type === "tool_started" ? calls.length - 1 : -1;
   }
   return calls;
 }

@@ -80,6 +80,125 @@ class RewriteProvider:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reselected", [False, True])
+async def test_cleared_selection_allows_first_generation_destination(
+    workspace, monkeypatch, reselected
+):
+    client, collection, wid = workspace
+    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    space = (await client.get(f"/api/v1/conversations/{wid}")).json()["space_id"]
+    empty = (await client.post("/api/v1/conversations", json={"space_id": space})).json()
+    selection = f"/api/v1/workspaces/{empty['id']}/selection"
+    cleared = await client.patch(selection, json={"base_version": 0, "action": "clear"})
+    assert cleared.status_code == 200, cleared.text
+    turn = await client.post(
+        f"/api/v1/conversations/{empty['id']}/messages",
+        json={"content": "为账号登录生成1条测试用例", "intent_override": "CASE_GENERATE"},
+    )
+    assert turn.status_code == 202, turn.text
+    operation = turn.json()["operation_plan"]["current_operation_id"]
+    if reselected:
+        case = await client.post(
+            f"/api/v1/collections/{collection}/test-cases",
+            json={"title": "登录", "steps": [{"action": "登录", "expected": "进入首页"}]},
+        )
+        assert case.status_code == 201, case.text
+        selected = await client.patch(
+            selection,
+            json={
+                "base_version": 1,
+                "targets": [{"kind": "case", "case_ids": [case.json()["id"]]}],
+            },
+        )
+        assert selected.status_code == 200, selected.text
+        cleared = await client.patch(selection, json={"base_version": 2, "action": "clear"})
+        assert cleared.status_code == 200, cleared.text
+    confirmed = await client.post(
+        f"/api/v1/conversation-operations/{operation}/confirm-collection",
+        json={"create_collection_name": "登录验证"},
+    )
+    if reselected:
+        assert confirmed.status_code == 409, confirmed.text
+        assert confirmed.json()["detail"] == "workbench_selection_changed"
+    else:
+        assert confirmed.status_code == 202 and confirmed.json()["action"]["job_id"], confirmed.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear_selection", [False, True])
+async def test_chat_rewrites_continue_the_manually_selected_proposal(
+    workspace, monkeypatch, clear_selection
+):
+    client, collection, wid = workspace
+    provider = RewriteProvider()
+    monkeypatch.setattr(tasks, "create_provider", lambda *args: provider)
+    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    created = await client.post(
+        f"/api/v1/collections/{collection}/test-cases",
+        json={
+            "title": "短信登录",
+            "steps": [{"action": "输入正确验证码", "expected": "进入首页"}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    case = created.json()
+    selection_path = f"/api/v1/workspaces/{wid}/selection"
+    selected = await client.patch(
+        selection_path,
+        json={
+            "base_version": 0,
+            "sources": [{"ref": f"asset:{case['id']}", "version": case["current_revision_id"]}],
+        },
+    )
+    assert selected.status_code == 200, selected.text
+
+    async def revise(instruction, changes, previous=None):
+        provider.changes = changes
+        turn = await client.post(
+            f"/api/v1/conversations/{wid}/messages",
+            json={"content": instruction, "selection_version": 1, "source_operation_id": previous},
+        )
+        assert turn.status_code == 202, turn.text
+        operation = turn.json()["operation_plan"]["operations"][0]
+        assert operation["payload"]["selection_version"] == 1
+        assert operation["payload"]["destination_collection_id"] == collection
+        confirmed = await client.post(
+            f"/api/v1/conversation-operations/{operation['id']}/resume",
+            json={"confirm_modification": True},
+        )
+        assert confirmed.status_code == 202, confirmed.text
+        result = tasks.rewrite_test_cases_batch.run(confirmed.json()["action"]["job_id"])
+        assert "error" not in result, result
+        path = f"/api/v1/case-change-sets/{result['change_set_id']}"
+        change = (await client.get(path)).json()
+        assert change["status"] == "ready", change
+        return operation, path, change["items"][0]["proposed_snapshot"]
+
+    title = "短信验证码校验通过"
+    first, initial, _ = await revise(f"请把所选用例的标题改为「{title}」。", {"title": title})
+    second, latest, proposed = await revise(
+        "将所选用例的优先级改为P2。", {"priority": "P2"}, first["id"]
+    )
+    assert second["payload"]["task_id"] == first["payload"]["task_id"]
+    assert second["payload"]["task_revision"] == 2
+    assert second["payload"]["source_operation_id"] == first["id"]
+    assert proposed["title"] == title and proposed["priority"] == "P2"
+    assert (await client.get(initial)).json()["status"] == "superseded"
+    if clear_selection:
+        cleared = await client.patch(selection_path, json={"base_version": 1, "action": "clear"})
+        assert cleared.status_code == 200, cleared.text
+    applied = await client.post(latest + "/apply", json={})
+    current = (await client.get(f"/api/v1/test-cases/{case['id']}")).json()
+    if clear_selection:
+        assert applied.status_code == 409, applied.text
+        assert applied.json()["detail"] == "workbench_selection_changed"
+        assert current["current_revision_id"] == case["current_revision_id"]
+    else:
+        assert applied.status_code == 200, applied.text
+        assert current["title"] == title and current["priority"] == "P2"
+
+
+@pytest.mark.asyncio
 async def test_module_then_single_then_failed_round_and_rewrite_after_apply(workspace, monkeypatch):
     client, collection, wid = workspace
     provider = RewriteProvider()

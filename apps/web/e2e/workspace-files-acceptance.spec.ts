@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import * as XLSX from 'xlsx';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -66,8 +67,9 @@ test('real uploads → previews → exact downloads → persistence → sent fil
     expect(Array.from(await readFile((await downloaded.path())!))).toEqual(Array.from(fixtures[i].buffer));
   }
   await page.screenshot({ path: `${output}/02-preview-download.png`, fullPage: true });
-  for (const label of ['用例脑图', '用例列表', '用例工作区']) {
-    await page.getByRole('button', { name: label, exact: true }).click();
+  for (const view of ['map', 'list', 'plan'] as const) {
+    if (view === 'plan') await page.getByRole('button', { name: '用例工作区', exact: true }).click();
+    else await openCaseView(page, view);
     await expect(preview(page)).toHaveCount(0);
     await filesTab(page).click();
     await expect(fileList(page).getByRole('button')).toHaveCount(4);
@@ -120,7 +122,7 @@ test('duplicate filenames, removal, preview retry, failed parsing and deleted fi
     if (!failed) { failed = true; await route.fulfill({ status: 503, json: { detail: '暂时不可用，请重试。' } }); }
     else await route.continue();
   });
-  await page.getByRole('button', { name: '用例列表', exact: true }).click();
+  await openCaseView(page, 'list');
   await filesTab(page).click();
   await expect(preview(page).getByRole('alert')).toContainText('暂时不可用');
   await preview(page).getByRole('button', { name: '重试' }).click();
@@ -137,7 +139,7 @@ test('duplicate filenames, removal, preview retry, failed parsing and deleted fi
   await preview(page).getByRole('button', { name: '下载原文件' }).click();
   expect((await downloaded).suggestedFilename()).toBe('损坏.pdf');
   expect((await page.request.delete(`${api}/knowledge-sources/${broken.source.id}`)).status()).toBe(204);
-  await page.getByRole('button', { name: '用例列表', exact: true }).click();
+  await openCaseView(page, 'list');
   await filesTab(page).click();
   await fileList(page).getByRole('button', { name: /损坏.pdf/ }).click();
   await expect(preview(page).getByRole('alert')).toContainText('文件不存在或已被删除');

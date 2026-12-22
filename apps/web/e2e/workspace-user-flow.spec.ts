@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -106,7 +107,7 @@ for (const kind of ["modify", "delete"] as const) {
     expect(state.submitted()).toEqual({ case0: [kind === "delete" ? "delete" : "title"], case1: [] });
     expect(state.cases().find((item) => item.id === "case1")?.revision_number).toBe(1);
     await expect(page).toHaveURL(/workbench\/collections\/alpha/);
-    await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+    await openCaseView(page, "list");
     await page.reload();
     await expect(page.locator(".principle-case-row")).toHaveCount(kind === "delete" ? 1 : 2);
   });
@@ -124,30 +125,30 @@ test("cancel leaves cases unchanged and retains a read-only review", async ({ pa
 
 test("candidate confirmation keeps the user in the collection workspace", async ({ page }) => {
   await setup(page, "candidate");
-  await page.getByRole("button", { name: "Accept selected", exact: true }).click();
+  await page.getByRole("button", { name: "Adopt 1 draft", exact: true }).click();
   await expect(page).toHaveURL(/workbench\/collections\/alpha/);
   await expect(page.locator(".principle-case-row")).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "Accept selected", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Adopt 1 draft", exact: true })).toHaveCount(0);
 });
 
 test("manual edit stays in the current view and saves a new revision", async ({ page }) => {
   const state = await setup(page, "review");
-  await page.getByRole("button", { name: "Mind map", exact: true }).click();
+  await openCaseView(page, "map");
   await page.getByRole("button", { name: "Show case details", exact: true }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Mind map", exact: true })).toHaveClass(/is-active/);
+  await expect(page.getByRole("tab", { name: "Mind map", exact: true })).toHaveAttribute("aria-selected", "true");
   const editor = page.getByRole("region", { name: "Edit structured test case" });
   await expect(editor).toBeVisible();
   await editor.getByRole("textbox", { name: "Test case name" }).fill("Login succeeds with MFA");
   await page.getByRole("button", { name: "Case workspace", exact: true }).click();
-  await page.getByRole("button", { name: "Mind map", exact: true }).click();
+  await openCaseView(page, "map");
   await expect(editor.getByRole("textbox", { name: "Test case name" })).toHaveValue("Login succeeds with MFA");
   await editor.getByRole("button", { name: "Save as new revision" }).click();
   await expect(editor).toHaveCount(0);
   expect(state.cases()[0].title).toBe("Login succeeds with MFA");
   expect(state.cases()[0].revision_number).toBe(2);
-  await expect(page.getByRole("button", { name: "Mind map", exact: true })).toHaveClass(/is-active/);
-  await page.getByRole("button", { name: "Test case list", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Mind map", exact: true })).toHaveAttribute("aria-selected", "true");
+  await openCaseView(page, "list");
   await expect(page.locator(".principle-inspector").getByRole("heading", { level: 2 })).toHaveText("Login succeeds with MFA");
 });
 

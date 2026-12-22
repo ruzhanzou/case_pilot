@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 const api = (process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000") + "/api/v1";
 const robot = '[role="img"][aria-label="自动化用例"]';
@@ -77,13 +78,13 @@ test("collection and execution show automation metadata from their own case revi
   await expect(page.locator(".case-detail").locator(robot)).toHaveCount(0);
 
   await page.goto(`/workbench/collections/${collection.id}`);
-  await page.getByRole("button", { name: "用例列表", exact: true }).click();
+  await openCaseView(page, "list");
   const workspaceRows = page.locator(".principle-case-row");
   await checkRows(workspaceRows);
   await workspaceRows.getByText("已绑定脚本").click();
   await checkBindings(page.locator(".principle-inspector .case-automation-details"));
   await page.screenshot({ path: testInfo.outputPath("workbench.png") });
-  await page.getByRole("button", { name: "用例脑图", exact: true }).click();
+  await openCaseView(page, "map");
   const node = page.locator(`.react-flow__node[data-id="case-${bound.id}"]`);
   await page.getByRole("button", { name: "折叠所有用例" }).click();
   await expect(node.locator(".case-map-node__actions").locator(robot)).toBeInViewport({ ratio: 1 });

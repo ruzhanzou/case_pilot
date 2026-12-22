@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Real acceptance journals preserve full heterogeneous responses. */
 import { test, expect, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 test.skip(process.env.CASEPILOT_REAL_ACCEPTANCE !== '1', 'Requires real local services and model');
@@ -150,8 +151,8 @@ test('NL-SEC-04 script-like title remains inert text', async ({ page }) => {
   expect(await page.locator('.collection-changes__review').locator('img[src="x"]').count()).toBe(0);
   await apply(page); await page.reload(); await expect(page.locator('.principle-composer textarea')).toBeEnabled();
   expect((await s.read()).find((v: any) => v.id === s.byKey('TC-LOGIN-01').id).title).toBe(title);
-  for (const view of ['用例列表', '用例脑图']) {
-    await page.getByRole('button', { name: view, exact: true }).click();
+  for (const view of ['list', 'map'] as const) {
+    await openCaseView(page, view);
     await expect(page.locator('img[src="x"]')).toHaveCount(0);
   }
   await expect(page.locator('img[src="x"]')).toHaveCount(0); expect(dialogs).toEqual([]);

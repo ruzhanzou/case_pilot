@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { TestCaseDto, CaseChangeSetDto } from '../lib/casepilot-api';
@@ -146,7 +147,7 @@ test('03 add a new module with ten generated cases and cancel deleting the whole
   const added = await cases(page); expect(added.filter(c => c.module === '发票管理')).toHaveLength(10);
   const audit = read('100-case-audit'); for (const old of before) { expect(added.find(c => c.id === old.id)).toEqual(old); Object.assign(audit.find((a: {id:string}) => a.id === old.id), { moduleAdditionIsolation: 'passed', status: 'passed' }); }
   save('100-case-audit', audit); save('final-cases', added);
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click(); await expect(page.locator('.principle-workbench')).toContainText('发票管理'); await shot(page, '09-eleven-modules-110-cases');
+  await openCaseView(page, 'map'); await expect(page.locator('.principle-workbench')).toContainText('发票管理'); await shot(page, '09-eleven-modules-110-cases');
   const deletion = await send(page, '删除「发票管理」模块下的全部10条用例，其他100条用例保持不变，先让我在工作区确认。', 'CASE_DELETE');
   const change = await proposal(page, deletion.action.change_set_id); expect(change.items).toHaveLength(10); expect(change.items.map(i => i.ref).sort()).toEqual(added.filter(c => c.module === '发票管理').map(c => c.id).sort());
   expect(await cases(page)).toEqual(added); await shot(page, '10-module-delete-review'); await page.locator('.collection-changes__review').getByRole('button', { name: '取消变更', exact: true }).click();
@@ -162,12 +163,12 @@ test('04 create an empty module and avoid duplicate module nodes', async ({ page
   const fixture = await readCollection();
   expect((await page.request.patch(`${api}/collections/${collectionId}`, { data: { mind_map_notes: fixture.mind_map_notes.filter((n: {kind:string;module:string}) => !(n.kind === 'module' && n.module === '审计日志')) } })).ok()).toBeTruthy();
   await open(page); const before = await cases(page);
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+  await openCaseView(page, 'map');
   await page.getByRole('button', { name: '全局显示脑图', exact: true }).click();
   await expect(page.locator('.case-map-node--module').filter({ hasText: '发票管理' })).toHaveCount(1);
   const instruction = '新增「审计日志」空模块，只创建模块节点，不生成用例。';
   const first = await send(page, instruction, ['CASE_GENERATE', 'CASE_MODIFY']); expect(first.action.type).toBe('module_created');
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+  await openCaseView(page, 'map');
   const emptyNode = page.locator('.case-map-node--module').filter({ hasText: '审计日志' });
   await expect(emptyNode).toHaveCount(1);
   await expect.poll(async () => (await emptyNode.boundingBox())?.width ?? 0).toBeGreaterThan(100);

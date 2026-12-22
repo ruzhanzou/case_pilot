@@ -18,6 +18,7 @@ from casepilot_agent.codex_voice_generation import (
     build_generation_request,
     validate_generation_output,
 )
+from casepilot_agent.contracts import MAX_CASE_PRECONDITIONS, MAX_CASE_STEPS
 from casepilot_agent.skills import voice_design_guidance
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -325,13 +326,15 @@ class CodexCaseDrafts:
             if len(self.observed_asset_coverage) >= 12 and ref not in self.observed_asset_coverage:
                 break
             summary = row.get("snapshot") or row
+            # Keep the bounded preview useful when setup occupies the initial rows.
+            checks = [text[:120] for step in summary.get("steps", [])
+                      if (text := str(step.get("expected") or "").strip())]
             self.observed_asset_coverage[ref] = {
                 "ref": ref,
                 "version": str(row.get("version", ""))[:80],
                 "title": str(summary.get("title", ""))[:120],
                 "module": str(summary.get("module", ""))[:80],
-                "checks": [str(step.get("expected", ""))[:120]
-                           for step in summary.get("steps", [])[:4]],
+                "checks": checks if len(checks) <= 4 else [*checks[:3], checks[-1]],
             }
 
     def generation_tool(self, cancelled=None):
@@ -479,8 +482,9 @@ class CodexCaseDrafts:
                 return {
                     "error_code": error.code,
                     "issues": _draft_schema_errors(error.__cause__),
-                    "message": "Correct the indicated fields. Use 1–4 steps per case and "
-                               "priority P0, P1 or P2. No drafts saved.",
+                    "message": f"Correct the indicated fields. Use 1–{MAX_CASE_STEPS} steps "
+                               f"and at most {MAX_CASE_PRECONDITIONS} preconditions per case. "
+                               "Use priority P0, P1 or P2. No drafts saved.",
                 }
             return {"error_code": error.code}
         return self._stage_result(result, points, examples)

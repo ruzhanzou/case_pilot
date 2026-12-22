@@ -49,7 +49,10 @@ test('repaired coverage notes no longer report missing candidates', async ({page
   const results = page.getByTestId('workspace-case-sources');
   await expect(results).toBeVisible();
   await expect(results.locator('.task-candidate-title')).toHaveCount(2);
-  await expect(results.locator('.task-generation-notes')).not.toContainText('尚无可采纳用例');
-  await expect(results.locator('.task-generation-notes')).not.toContainText('未出现在覆盖矩阵');
+  await page.getByRole('tab', { name: '质量' }).click();
+  const notes = page.getByRole('tabpanel').locator('.task-generation-notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).not.toContainText('尚无可采纳用例');
+  await expect(notes).not.toContainText('未出现在覆盖矩阵');
   await page.screenshot({path:info.outputPath('coverage-restored.png'),fullPage:true});
 });

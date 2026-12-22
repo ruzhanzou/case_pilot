@@ -16,17 +16,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
     GENERATION_GROUNDING_INSTRUCTION,
+    MAX_CASE_PRECONDITIONS,
+    MAX_CASE_STEPS,
+    STEP_COUNT_GUIDANCE,
     Priority,
     SourceRef,
     TestCaseDraft,
     TestStep,
     is_vague_test_validation,
 )
+from casepilot_agent.generation_format import nonblank_items, normalize_generated_case
 from casepilot_agent.skills import voice_design_guidance
 
 VOICE_SKILL_IDS = (
@@ -57,6 +61,7 @@ BASE_INSTRUCTIONS = (
     "若没有任何可确定场景，返回空 cases 并说明缺少的依据。"
     + GENERATION_GROUNDING_INSTRUCTION
     + CASE_DESIGN_INSTRUCTION
+    + STEP_COUNT_GUIDANCE
 )
 
 VOICE_ADAPTATION = (
@@ -142,14 +147,32 @@ class _Case(_OutputModel):
     priority: Priority
     tags: list[str] = Field(max_length=12)
     preconditions: list[str] = Field(
-        max_length=10, description=TestCaseDraft.model_fields["preconditions"].description,
+        max_length=MAX_CASE_PRECONDITIONS,
+        description=TestCaseDraft.model_fields["preconditions"].description,
     )
-    steps: list[_Step] = Field(min_length=1, max_length=4)
+    steps: list[_Step] = Field(min_length=1, max_length=MAX_CASE_STEPS)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_format(cls, row):
+        case = normalize_generated_case(row, cited=True)
+        if isinstance(case, dict):
+            case["tags"] = nonblank_items(case.get("tags"))
+            if isinstance(case.get("priority"), str):
+                case["priority"] = case["priority"].strip().upper()
+        return case
 
 
 class _DraftOutput(_OutputModel):
     cases: list[_Case] = Field(max_length=_MAX_CASES)
     review_notes: list[str] = Field(max_length=16)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_notes(cls, output):
+        if isinstance(output, dict):
+            return {**output, "review_notes": nonblank_items(output.get("review_notes"))}
+        return output
 
 
 # Workbench tools and phased writers add fields to their own schema copies.

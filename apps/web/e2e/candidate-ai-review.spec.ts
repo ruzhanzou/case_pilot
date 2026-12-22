@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 import type { CandidateAIReviewDto } from "../lib/casepilot-api";
 
 test("AI checks are opt-in, versioned, read-only and independent of adoption", async ({ page }, info) => {
@@ -63,22 +64,27 @@ test("AI checks are opt-in, versioned, read-only and independent of adoption", a
   await page.goto("/workbench/collections/login");
   const result = page.getByTestId("workspace-case-sources");
   const controls = page.getByTestId("candidate-ai-review");
+  const quality = page.getByRole("tab", { name: "质量" });
+  await expect(controls).not.toBeVisible();
+  await quality.click();
   await expect(controls).toContainText("未审阅");
   expect(submitted).toHaveLength(0);
   await controls.getByRole("button", { name: "AI 审阅本批（1）" }).click();
   await expect(controls).toContainText("AI 审阅中 · 0/1");
   await expect(controls).toContainText(/已用 \d+ 秒/);
   expect(submitted).toEqual([[{ id: "new", version: 1 }]]);
-  await expect(result.getByRole("button", { name: "修改用例" })).toBeEnabled();
+  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await expect(result.getByRole("button", { name: "对话修改 TC-new" })).toBeEnabled();
   await expect(result.getByRole("button", { name: "纳入正式集合（1）" })).toBeEnabled();
+  await quality.click();
   await controls.getByRole("button", { name: "取消审阅" }).click();
   await expect(controls).toContainText("AI 审阅已取消");
 
-  await page.getByRole("button", { name: "用例列表", exact: true }).click();
+  await openCaseView(page, "list");
   await controls.getByRole("button", { name: "AI 审阅全部（2）" }).click();
   await expect(controls).toContainText("AI 审阅中 · 0/2");
   expect(submitted.at(-1)).toEqual([{ id: "old", version: 1 }, { id: "new", version: 1 }]);
-  await expect(page.getByRole("button", { name: "采纳所选" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "采纳入库 1 条" })).toBeEnabled();
   Object.assign(job!, { status: "failed", error_code: "provider_temporarily_unavailable" });
   await expect(controls).toContainText("AI 审阅失败 · 模型暂不可用");
   await controls.getByRole("button", { name: /重试 AI 审阅/ }).click();

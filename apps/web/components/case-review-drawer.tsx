@@ -28,21 +28,51 @@ export function CaseDrawerControls({ index, count, move, close }: Controls) {
   </div>;
 }
 
-export function CaseReviewDrawer({ navigation, label, title, children, actions }: {
+export function CaseReviewDrawer({ navigation, label, title, children, actions, dockOnWideScreen }: {
   navigation: Controls;
   label: string;
   title: string;
   children: ReactNode;
   actions?: ReactNode;
+  dockOnWideScreen?: boolean;
 }) {
   const { pick } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+    const task = dockOnWideScreen && dialog.closest(".case-task-workspace");
+    const canvas = task && task.closest<HTMLElement>(".principle-canvas");
+    if (!task || !canvas) {
+      dialog.showModal();
+      return () => dialog.close();
+    }
+    // The user can resize the conversation independently of the viewport.
+    const sync = () => {
+      if (!task.getClientRects().length) {
+        dialog.close();
+        return;
+      }
+      const modal = canvas.clientWidth < 1000;
+      if (modal) dialog.style.removeProperty("top");
+      else dialog.style.top = `${canvas.getBoundingClientRect().top + 10}px`;
+      if (dialog.open && dialog.matches(":modal") === modal) return;
+      dialog.close();
+      if (modal) dialog.showModal();
+      else dialog.show();
+      content.current?.focus({ preventScroll: true });
+    };
+    sync();
+    // Docking changes the observed task width. Update after resize delivery.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(sync);
+    });
+    observer.observe(canvas);
+    observer.observe(task);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); dialog.close(); };
+  }, [dockOnWideScreen]);
   useLayoutEffect(() => {
     content.current?.scrollTo({ top: 0 });
     content.current?.focus({ preventScroll: true });
@@ -52,6 +82,11 @@ export function CaseReviewDrawer({ navigation, label, title, children, actions }
     onCancel={event => { event.preventDefault(); navigation.close(); }}
     onClick={event => { if (event.target === event.currentTarget) navigation.close(); }}
     onKeyDown={event => {
+      if (event.key === "Escape" && !event.currentTarget.matches(":modal")) {
+        event.preventDefault();
+        navigation.close();
+        return;
+      }
       const direction = caseArrowDirection(event.nativeEvent);
       if (!direction) return;
       event.preventDefault();
@@ -80,6 +115,7 @@ export function ReviewDisclosure({ review, id, summary, children }: {
   const opened = review.active === id;
   return <details open={opened} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open && !opened) review.open(id);
+    if (event.target === event.currentTarget && !event.currentTarget.open && opened) review.dismiss();
   }}>
     <summary data-review-item={id} aria-haspopup="dialog">{summary}</summary>
     {opened && children}

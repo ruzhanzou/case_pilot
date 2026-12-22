@@ -204,8 +204,7 @@ def normalize_sources(case_context, evidence):
             }
     valid = []
     for source in sources.values():
-        # Original assets may legally have no setup or more than four steps.
-        # The compact NEW-generation schema must not silently erase them.
+        # Validate stored assets against the editing contract before reusing them.
         contract = RewriteCaseDraft if source["kind"] in {"formal", "candidate"} else TestCaseDraft
         try:
             contract.model_validate(

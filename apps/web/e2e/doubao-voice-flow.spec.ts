@@ -54,13 +54,15 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   const commitButton = page.getByRole("button", { name: "纳入正式集合" });
   await expect(commitButton).toBeVisible({ timeout: 120_000 });
   const results = page.getByRole("region", { name: "候选结果" });
-  await expect(results.getByRole("heading", { name: "8 条候选用例" })).toBeVisible();
+  await expect(results.getByRole("button", { name: /已生成.*8/ })).toBeVisible();
   await expect(results.getByText(/授权后建立实时语音通话并满足时延阈值/).first()).toBeVisible();
   await expect(results.getByText(/弱网抖动后在 3 秒内恢复且不重复播报/).first()).toBeVisible();
   await demoPause(page);
   await commitButton.click();
 
-  await expect(results).toContainText("待审阅 0 · 已纳入 8");
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
+  await expect(results.getByRole("button", { name: /已生成.*0/ })).toBeVisible();
+  await expect(results.getByRole("button", { name: /已采纳.*8/ })).toBeVisible();
   await page.getByRole("button", { name: "用例资产管理" }).click();
   const collection = page.locator(".collection-item").filter({ hasText: destination });
   await collection.click();

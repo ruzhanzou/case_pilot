@@ -83,6 +83,46 @@ class Revisions(BaseModel):
     review_notes: list[str] = Field(default_factory=list, max_length=8)
 
 
+def _matching_step_indices(steps, replacements):
+    """Match each old assertion at most once, preferring unchanged rows in place."""
+    occurrences = defaultdict(deque)
+    matched = [None] * len(replacements)
+    for index, step in enumerate(steps):
+        key = step["action"], step["expected"]
+        if index < len(replacements) and key == (
+            replacements[index]["action"], replacements[index]["expected"]
+        ):
+            matched[index] = index
+        else:
+            occurrences[key].append(index)
+    for index, step in enumerate(replacements):
+        candidates = occurrences[step["action"], step["expected"]]
+        if matched[index] is None and candidates:
+            matched[index] = candidates.popleft()
+    used = set(matched)
+    for index, (step, prior) in enumerate(zip(replacements, matched, strict=True)):
+        if (
+            prior is None
+            and index not in used
+            and index < len(steps)
+            and step["expected"] == steps[index]["expected"]
+        ):
+            matched[index] = index  # Only the action changed at this position.
+    return matched
+
+
+def aligned_step_evidence(original, replacements):
+    """Keep known citations on unchanged checks. Manual checks start uncited."""
+    steps = original.get("steps", [])
+    old_ids = original.get("step_evidence_ids")
+    if not isinstance(old_ids, list) or len(old_ids) != len(steps):
+        return [[] for _ in replacements]
+    return [
+        list(old_ids[prior]) if prior is not None and isinstance(old_ids[prior], list) else []
+        for prior in _matching_step_indices(steps, replacements)
+    ]
+
+
 class DraftRevision:
     def __init__(self, bridge, drafts, payload):
         self.bridge = bridge
@@ -112,19 +152,24 @@ class DraftRevision:
             effect="prepare",
         )
 
+    def matches_observed_selection(self, payload, changes):
+        targets = self._targets(payload)
+        return (
+            self.initial is not None
+            and changes == targets
+            and (not self.initial or changes == self.initial)
+            and set(changes.items()) <= self.observed
+        )
+
     def stage(self, args):
         request = Revisions.model_validate(args)
         expected = self.bridge.payload.workbench_action
         if expected and expected != request.mode:
             return {"error_code": "workbench_action_mismatch"}
-        targets = self._targets(self.bridge.current_payload())
         changes = {edit.ref: edit.version for edit in request.edits}
         if (
-            self.initial is None
-            or len(changes) != len(request.edits)
-            or changes != targets
-            or (self.initial and changes != self.initial)
-            or not set(changes.items()) <= self.observed
+            len(changes) != len(request.edits)
+            or not self.matches_observed_selection(self.bridge.current_payload(), changes)
         ):
             return {"error_code": "query_and_select_exact_candidates"}
         # Lock the whole requested batch in stable order, then report edits in user order.
@@ -254,33 +299,9 @@ class DraftRevision:
                 yield revised, previous, update.evidence_ids
             return
 
-        # Full replacements may reorder steps. Consume each prior occurrence just once,
-        # including repetitions with identical wording but different evidence.
-        occurrences = defaultdict(deque)
-        matched = [None] * len(edit.steps)
-        for index, step in enumerate(steps):
-            if (
-                index < len(edit.steps)
-                and step["action"] == edit.steps[index].action
-                and step["expected"] == edit.steps[index].expected
-            ):
-                matched[index] = index
-            else:
-                occurrences[step["action"], step["expected"]].append(index)
-        for index, step in enumerate(edit.steps):
-            candidates = occurrences[step.action, step.expected]
-            if matched[index] is None and candidates:
-                matched[index] = candidates.popleft()
-        used = set(matched)
-        for index, (step, prior) in enumerate(zip(edit.steps, matched, strict=True)):
-            if (
-                prior is None
-                and index not in used
-                and index < len(steps)
-                and step.expected == steps[index]["expected"]
-            ):
-                prior = index  # Action changed, but the original assertion remains in place.
-            revised = step.model_dump(exclude={"evidence_ids"})
+        replacements = [step.model_dump(exclude={"evidence_ids"}) for step in edit.steps]
+        matched = _matching_step_indices(steps, replacements)
+        for step, revised, prior in zip(edit.steps, replacements, matched, strict=True):
             previous = None
             if prior is not None:
                 revised = {**steps[prior], **revised}

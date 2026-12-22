@@ -13,14 +13,15 @@ import {
 
 export type Locale = "en" | "zh-CN";
 
+const DEFAULT_LOCALE: Locale = "en";
 const STORAGE_KEY = "casepilot.locale.v1";
 const localeListeners = new Set<() => void>();
-let inMemoryLocale: Locale = "en";
+let inMemoryLocale: Locale = DEFAULT_LOCALE;
 
 function readLocale(): Locale {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    inMemoryLocale = saved === "zh-CN" ? "zh-CN" : "en";
+    inMemoryLocale = saved === "zh-CN" || saved === "en" ? saved : DEFAULT_LOCALE;
     return inMemoryLocale;
   } catch {
     return inMemoryLocale;
@@ -38,6 +39,8 @@ function subscribeToLocale(listener: () => void) {
 
 const zhCN = {
   "language.label": "显示语言",
+  "case.defaultType": "功能",
+  "case.manualSource": "人工创建",
   "language.english": "English",
   "language.chinese": "中文",
   "auth.loading": "正在连接本地工作区…",
@@ -132,6 +135,8 @@ export type TranslationKey = keyof typeof zhCN;
 
 const en: Record<TranslationKey, string> = {
   "language.label": "Display language",
+  "case.defaultType": "Functional",
+  "case.manualSource": "Manual",
   "language.english": "English",
   "language.chinese": "中文",
   "auth.loading": "Connecting to your local workspace…",
@@ -235,7 +240,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const locale = useSyncExternalStore<Locale>(
     subscribeToLocale,
     readLocale,
-    () => "en",
+    () => DEFAULT_LOCALE,
   );
 
   useEffect(() => {

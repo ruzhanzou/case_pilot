@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { workspaceAdoptions } from "../lib/workspace-case-tags";
 import type { ConversationDto, ConversationMessageDto } from "../lib/casepilot-api";
 import { candidatesForTask, workspaceIsRunning, workspaceJobNeedsWatch, workspaceTasks } from "../lib/workspace-tasks";
 
@@ -177,6 +178,59 @@ test("partial regeneration keeps successful candidates from earlier jobs of the 
   state.candidates = [makeCandidate("old-job"), makeCandidate("retry-job"), makeCandidate("other-job")];
   const task = {id:"task", messageIds:["first", "retry"], message:retry, status:"completed"};
   assert.deepEqual(candidatesForTask(task, state).map(item => item.id), ["old-job", "retry-job"]);
+});
+
+const codexMessage = (batch: string, mode = "generate") => message(batch + "-" + mode, {
+  intent: "KNOWLEDGE_QA", metadata: { codex_work: { type: "generation", batch_id: batch, mode } },
+});
+const codexCandidate = (id: string, batch: string, status = "candidate") => ({
+  id, generation_job_id: batch, ref: "codex-" + id, status, version: 1, position: 0,
+  snapshot: {} as ConversationDto["candidates"][number]["snapshot"], included: true, updated_at: "",
+});
+
+test("Codex generation results use their own batches, without rewriting chat or duplicating revisions", () => {
+  const state = conversation([
+    message("request", { role: "user" }), codexMessage("first"), codexMessage("second", "reference"),
+    codexMessage("first", "rewrite"), codexMessage("second", "regenerate"), codexMessage("other"),
+  ]);
+  state.candidates = [codexCandidate("a", "first"), codexCandidate("b", "second")];
+  state.candidate_history = [
+    ...state.candidates, codexCandidate("adopted", "first", "incorporated"), codexCandidate("foreign", "other"),
+  ];
+  const original = structuredClone(state);
+  const tasks = workspaceTasks(state).filter(task => task.message.intent === "CASE_GENERATE");
+  assert.deepEqual(tasks.map(task => task.message.related_job_id), ["second", "first"]);
+  assert.equal(tasks[1].request?.id, "request");
+  assert.equal(tasks[1].status, "awaiting_confirmation");
+  assert.deepEqual(candidatesForTask(tasks[1], state).map(item => item.id), ["a", "adopted"]);
+  assert.deepEqual(state, original);
+  state.candidate_history = [];
+  assert.deepEqual(candidatesForTask(tasks[1], state).map(item => item.id), ["a"]);
+});
+
+test("Codex adoption receipts restore only proven batches and never create empty generation tasks", () => {
+  const state = conversation([
+    codexMessage("latest"), codexMessage("old"), codexMessage("previous"), codexMessage("empty"),
+    message("receipt", { intent: "CASE_GENERATE", target_case_ids: ["formal"],
+      metadata: { action: "candidates_committed", adopted: [{ candidate_id: "a", case_id: "formal" }] } }),
+  ]);
+  state.candidate_history = [
+    codexCandidate("a", "old", "incorporated"), codexCandidate("b", "latest", "incorporated"),
+    codexCandidate("c", "previous", "incorporated"),
+  ];
+  state.context.codex_flows = { collection: { batch_id: "latest", adopted: [{ candidate_id: "c" }] } };
+  const batches = (ids: string[]) => workspaceTasks(state, workspaceAdoptions(state, [
+    { id: "formal", collection_ids: ids } as import("../lib/casepilot-api").TestCaseDto,
+  ]).byCandidate.keys()).filter(task => task.message.intent === "CASE_GENERATE").map(task => {
+    assert.equal(task.status, "completed");
+    return candidatesForTask(task, state).map(item => item.id);
+  });
+  assert.deepEqual(batches(["collection"]), [["c"], ["a"], ["b"]]);
+  assert.deepEqual(batches(["collection", "other"]), [["c"], ["b"]]);
+  state.collection_id = "other";
+  assert.deepEqual(batches(["collection"]), []);
+  state.messages.at(-1)!.target_case_ids = ["unrelated"];
+  assert.deepEqual(batches(["other"]), []);
 });
 
 

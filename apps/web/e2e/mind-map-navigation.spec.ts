@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 for (const entry of ["/cases/alpha/case0", "/workbench/collections/alpha"]) {
@@ -33,7 +34,8 @@ for (const entry of ["/cases/alpha/case0", "/workbench/collections/alpha"]) {
   });
 
     await page.goto(entry);
-    await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/ }).click();
+    if (entry.startsWith("/workbench/")) await openCaseView(page, "map");
+    else await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/ }).click();
     const map = page.locator(".case-mind-map");
     const search = map.getByRole("textbox", { name: /Search test cases|搜索用例资产/ });
     const selected = (index: number) => map.locator(`[data-id="case-case${index}"]`);

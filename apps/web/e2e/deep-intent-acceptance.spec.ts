@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -34,9 +35,12 @@ async function scenario(page: Page, info: TestInfo) {
   const composer = page.locator('.principle-composer textarea');
   async function send(content: string, intent: string, wait = true) {
     await expect(composer).toBeEnabled({ timeout: 30_000 });
-    const removers = page.getByRole('button', { name: /移除修改目标|Remove rewrite target/ });
-    while (await removers.count()) await removers.first().click();
-    await page.getByRole('button', { name: '用例列表', exact: true }).click();
+    await openCaseView(page, 'list');
+    const filters = page.locator('.workbench-case-filter');
+    await expect(filters).toBeVisible();
+    const clear = filters.getByRole('button', { name: /^(清空选择|清空改写和参考选择)$/ });
+    if (await clear.isVisible()) await clear.click();
+    await expect(clear).toHaveCount(0);
     await composer.fill(content);
     const response = page.waitForResponse(r => r.url().endsWith(`/conversations/${workspace.id}/messages`) && r.request().method() === 'POST');
     await page.locator('.principle-composer button[type="submit"]').click();
@@ -44,7 +48,7 @@ async function scenario(page: Page, info: TestInfo) {
     records.push({ request: content, expected_intent: intent, turn }); save();
     expect(turn.intent).toBe(intent);
     if (intent !== 'SMALL_TALK') await expect(page.getByRole('button', { name: '用例工作区', exact: true })).toHaveClass(/is-active/);
-    else await expect(page.getByRole('button', { name: '用例列表', exact: true })).toHaveClass(/is-active/);
+    else await expect(page.getByRole('tab', { name: '用例列表', exact: true })).toHaveAttribute('aria-selected', 'true');
     if (turn.action.job_id && wait) {
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveAttribute('placeholder', '可输入调整要求，暂停当前任务后继续…');
@@ -186,7 +190,7 @@ test('11-stop 执行中结束任务刷新后解锁且停止后续任务', async 
 test('12-empty-module 创建空模块持久化且不触发生成', async ({ page }, info) => {
   const s = await scenario(page, info); const turn = await s.send('只创建退款模块，不生成用例', 'CASE_GENERATE');
   expect(turn.action.type).toBe('module_created'); expect(turn.action.job_id).toBeUndefined();
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click(); await expect(page.locator('.react-flow')).toContainText('退款');
+  await openCaseView(page, 'map'); await expect(page.locator('.react-flow')).toContainText('退款');
   await page.reload(); await expect(page.locator('.react-flow')).toContainText('退款'); expect(await s.readCases()).toEqual(s.cases); await s.shot('01-empty-module');
 });
 

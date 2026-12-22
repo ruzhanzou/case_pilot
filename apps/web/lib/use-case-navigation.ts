@@ -22,7 +22,7 @@ export function caseArrowDirection(event: KeyboardEvent) {
 export function useCaseNavigation(enabled: boolean, move: (direction: Direction, target: HTMLElement) => boolean) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     const direction = caseArrowDirection(event);
-    if (!direction || document.querySelector('[aria-modal="true"], dialog[open], [role="menu"]')) return;
+    if (!direction || document.querySelector('[aria-modal="true"], dialog:modal, [role="menu"]')) return;
     if (move(direction, event.target instanceof HTMLElement ? event.target : document.body)) event.preventDefault();
   });
   useEffect(() => {

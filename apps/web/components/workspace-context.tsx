@@ -24,6 +24,7 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
   onRestart: () => void; onSearch: () => void; onUpload: () => void; onAnswer: () => void; children: React.ReactNode;
 }) {
   const { pick } = useI18n();
+  if (!enabled) return <section className={styles.panel} aria-label="Context Pack" />;
   const modes = [
     { id: "requirement", title: pick("Requirements", "需求生成"), icon: BookOpen },
     { id: "excel", title: pick("Excel examples", "参考 Excel"), icon: FileSpreadsheet },
@@ -37,8 +38,7 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
   };
   const review = here?.review;
   const waiting = enabled && here?.status === "waiting";
-  const label = !enabled ? pick("Generate drafts", "直接生成候选") :
-    here?.status === "ready" && used ? pick("Generate again", "再次生成") :
+  const label = here?.status === "ready" && used ? pick("Generate again", "再次生成") :
     here?.status === "ready" ? pick("Generate from Context", "按 Context 生成") :
     waiting ? pick("Submit answer", "提交补充") : pick("Build context", "构建上下文");
   const sources = here?.sources?.map(source => [source.label,
@@ -53,13 +53,12 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
       {codex && <ContextSwitch enabled={enabled} disabled={disabled} onToggle={onToggle} />}
     </header>
     {codex && <>
-      <p className={styles.hint}>{enabled
-        ? here?.status === "ready" ? used
-          ? pick("Drafts generated. You can revise them in the case list.", "已生成候选。在用例列表勾选「改写或参考」后，可继续调整。")
-          : pick("Check the rules below. Generating drafts will also create test points.", "请核对下方规则。点击「按 Context 生成」后才会生成测试点和候选用例。")
-          : mcp ? pick("Check available sources first. Only unresolved requirements need your input.", "先查已有资料和知识库，仍有疑问时再请你补充。")
-          : pick("Clarify missing rules in chat before generating.", "先梳理需求。缺少关键规则时，会在对话中请你补充。")
-        : pick("Generate directly from your message and references. Saved context is not used.", "按本次需求和引用资料直接生成候选，不使用已保存的 Context Pack。")}</p>
+      {!review && <p className={styles.hint}>{mcp
+        ? pick("Check the available sources and clarify missing rules in chat.", "先核对已有资料，缺少的规则可在对话中补充。")
+        : pick("Describe your testing goal in chat.", "请在对话中说明测试目标。")}</p>}
+      {here?.status === "ready" && !used && <p className={styles.hint}>{pick(
+        "Review these rules before generating test points and cases.", "请核对下方规则。点击「按 Context 生成」后才会生成测试点和候选用例。"
+      )}</p>}
       <div className={styles.modes}>
         {modes.map(item => <button key={item.id} type="button" aria-pressed={item.id === mode} disabled={disabled}
           onClick={() => onMode(item.id)}><item.icon size={15} />{item.title}</button>)}
@@ -75,14 +74,15 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
       </div>}
     </>}
     {review && here ? <article className={styles.pack}>
-      <h3>{review.scope}</h3>
+      <h3>{pick("Scope", "测试范围")}</h3>
+      <p className={styles.scope}>{review.scope}</p>
       {!!here.unread_images?.length && <p className={styles.question} role="status">{pick(
         "Screenshots not read: " + here.unread_images.join(", ") + ". Retry by rebuilding or describe the missing details in chat.",
         "未能读取「" + here.unread_images.join("」「") + "」。可重新构建，或在对话中补充图中信息。"
       )}</p>}
       {review.question && <div className={styles.question}><MessageCircleQuestion size={17} />
         <div><strong>{pick("Open question", "待补充")}</strong><p>{review.question}</p></div></div>}
-      {[
+      <div className={styles.sections}>{[
         { title: pick("Known rules", "已知规则"), rows: review.facts },
         { title: pick("Constraints", "限制条件"), rows: review.constraints },
         { title: pick("Out of scope", "暂不测试"), rows: review.exclusions },
@@ -90,7 +90,7 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
       ].map(section => section.rows?.length ? <section key={section.title}>
         <h4>{section.title}</h4>
         <ul>{section.rows.map((item, index) => <li key={index}>{item}</li>)}</ul>
-      </section> : null)}
+      </section> : null)}</div>
       <details>
         <summary>{pick("Sources and clarifications", "需求与依据")}{!!sources.length &&
           " · " + [...new Set(here.sources.map(source => source.label))].join("、")}</summary>
@@ -112,7 +112,7 @@ export function WorkspaceContext({ pack, enabled, used, mode, disabled, canStart
       {enabled && here && here.status !== "stale" && <button type="button" disabled={disabled || missingInput} onClick={onRestart}>{pick("Start over", "重新构建")}</button>}
       {waiting && !canStart && !missingInput ?
         <button type="button" className={styles.primary} disabled={disabled} onClick={onAnswer}>{pick("Reply in chat", "去对话补充")}</button>
-        : (!enabled || here?.status !== "limited") && <button type="button" className={styles.primary} disabled={disabled || !canStart} onClick={onStart}>
+        : here?.status !== "limited" && <button type="button" className={styles.primary} disabled={disabled || !canStart} onClick={onStart}>
           <Sparkles size={15} />{label}
         </button>}
     </div>}

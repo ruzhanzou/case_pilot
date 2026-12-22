@@ -28,8 +28,8 @@ for (const view of ["list", "map"]) {
     });
     await page.goto("/workbench/collections/alpha");
     const inspector = page.locator(".principle-inspector");
-    const tab = page.getByRole("button", { name: view === "list" ? "Test case list" : "Mind map", exact: true });
-    await expect(tab).toHaveClass(/is-active/);
+    const tab = page.getByRole("tab", { name: view === "list" ? "Test case list" : "Mind map", exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
     if (view === "list") await page.locator(".principle-case-row > button").first().click();
     await inspector.getByRole("button", { name: "Edit", exact: true }).click();
     const editor = inspector.getByRole("region", { name: "Edit structured test case" });
@@ -54,7 +54,7 @@ for (const view of ["list", "map"]) {
       await page.screenshot({ path: testInfo.outputPath(`inline-editor-${width}.png`) });
     }
 
-    await expect(tab).toHaveClass(/is-active/);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(editor).toHaveCount(0);
     expect(saves).toBe(0);
@@ -63,7 +63,7 @@ for (const view of ["list", "map"]) {
     await editor.getByRole("button", { name: "Save as new revision", exact: true }).click();
     await expect(editor).toHaveCount(0);
     await expect(inspector).toContainText("Updated login");
-    await expect(tab).toHaveClass(/is-active/);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
     expect(saves).toBe(1);
     expect(viewWrites).not.toContain("plan");
   });

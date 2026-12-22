@@ -23,3 +23,41 @@ export function appliedToTargets(changeSet: CaseChangeSetDto, targets: Conversat
     case_ids.every(id => saved.has(`formal:${id}`)) &&
     candidate_refs.every(ref => saved.has(`candidate:${ref}`)));
 }
+
+// The API treats a submitted ref with zero fields as an explicit rejection.
+// A bulk save must therefore omit unchecked cases entirely.
+export function selectedReviewDecision(changeSet: CaseChangeSetDto, selection: Record<string, string[]>) {
+  const fields = Object.fromEntries(Object.entries(selectedReviewFields(changeSet, selection))
+    .filter(([, values]) => values.length > 0));
+  return { fields, refs: Object.keys(fields) };
+}
+
+const selectionKey = (change: CaseChangeSetDto) => `casepilot.review.v1:${change.conversation_id}:${change.id}`;
+type ReviewSelection = Record<string, string[]>;
+
+export function rememberReviewSelection(change: CaseChangeSetDto, selection: ReviewSelection) {
+  try {
+    // Store only the chosen field names and revision identifiers, never case content.
+    const rows = Object.fromEntries(change.items.map(item => [item.ref, {
+      version: item.proposal_version ?? 1,
+      base: item.base_revision_id ?? item.base_version,
+      fields: selection[item.ref] ?? [],
+    }]));
+    sessionStorage.setItem(selectionKey(change), JSON.stringify(rows));
+  } catch { /* The in-memory selection still works when tab storage is unavailable. */ }
+}
+
+export function restoreReviewSelection(change: CaseChangeSetDto): ReviewSelection {
+  let stored: Record<string, { version: number; base?: string | number; fields: string[] }> | null = null;
+  try {
+    stored = JSON.parse(sessionStorage.getItem(selectionKey(change)) ?? "null");
+  } catch { /* Ignore unreadable tab storage. */ }
+  return Object.fromEntries(change.items.map(item => {
+    const row = stored?.[item.ref];
+    const saved = row?.version === (item.proposal_version ?? 1) &&
+      row?.base === (item.base_revision_id ?? item.base_version) && Array.isArray(row?.fields);
+    const eligible = !["applied", "rejected"].includes(item.status) && item.quality?.passed !== false;
+    const fields = eligible ? item.field_diff.map(diff => diff.field) : [];
+    return [item.ref, saved ? fields.filter(field => row.fields.includes(field)) : fields];
+  }));
+}

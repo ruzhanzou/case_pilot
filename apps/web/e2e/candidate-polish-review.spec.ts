@@ -33,7 +33,7 @@ test('candidate rewrite blocks adoption until review and returns to candidate re
   const review = page.getByRole('region', { name: 'Review pending case changes' });
   await expect(review).toBeVisible();
   await page.getByRole('group', { name: 'Result content' }).getByRole('button', { name: 'Candidate cases · 24', exact: true }).click();
-  const addCandidates = page.getByRole('button', { name: 'Add selected to collection (24)', exact: true });
+  const addCandidates = page.getByRole('button', { name: 'Add to collection (24)', exact: true });
   await expect(addCandidates).toBeDisabled();
   await page.getByRole('group', { name: 'Result content' }).getByRole('button', { name: 'Review changes', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Accept all remaining (1)', exact: true })).toBeInViewport();

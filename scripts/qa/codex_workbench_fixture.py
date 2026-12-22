@@ -84,14 +84,22 @@ def examples(evidence):
 
 
 def scenario(prompt):
-    if "规划验证" in prompt:
+    # The envelope includes earlier turns. Only the latest request can trigger a revision.
+    request = re.split(r'"role"\s*:\s*"user"', prompt)[-1]
+    if "规划验证" in request:
         return "plan"
     actions = re.findall(r'"requested_action"\s*:\s*"(\w+)"', prompt)
     if actions:
         return actions[-1]
-    if "重放回归人工执行" in prompt:
+    if "原位重新生成所选草稿" in request:
+        return "regenerate"
+    if any(text in request for text in (
+        "标题中注明版本", "只修改所选草稿的标题", "将所选草稿标题改为短句",
+    )):
+        return "rewrite"
+    if "重放回归人工执行" in request:
         return "task"
-    if "重放回归清单" in prompt:
+    if "重放回归清单" in request:
         return "playlist"
     return "default"
 
@@ -196,7 +204,12 @@ def response_item(items):
             playlist_id=data["playlists"][0]["id"],
         )
     if action in {"regenerate", "rewrite"}:
-        row = data["cases"][0]
+        rows = data.get("cases", [])
+        if len(rows) != 1 or rows[0].get("snapshot_truncated"):
+            return message(
+                kind="clarify", effect="read", message="请指定一条完整的候选用例", receipt_ids=[]
+            )
+        row = rows[0]
         version = int(row["version"])
         edit = {
             "ref": row["ref"],

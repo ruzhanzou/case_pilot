@@ -36,7 +36,8 @@ def test_only_generation_uses_the_full_output_contract():
     full = load_test_case_generation_skill("test_case.generated")
     planning = load_test_case_generation_skill("test_point.generated")
     validation = load_test_case_generation_skill("test_case.semantics_checked")
-    assert "case_batch_v2" in full and "on the same row" in full
+    assert "case_batch_v2" in full and "actions and checkpoints may have different lengths" in full
+    assert "on the same row" not in full
     assert "case_batch_v2" not in planning + validation
     assert "# Quality gates" in validation
     assert len(planning) < len(validation) < len(full)

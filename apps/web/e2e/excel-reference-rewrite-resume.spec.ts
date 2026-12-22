@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Synthetic real-provider QA evidence. */
 import {expect,test} from '@playwright/test';
+import { expectExcelRewrite } from './expect-excel-rewrite';
+import { openCaseView } from './open-case-view';
 import {readFileSync,writeFileSync} from 'node:fs';
 test.skip(!process.env.CASEPILOT_EXCEL_REWRITE_FIXTURE,'Requires isolated real services');
 test.use({video:'off'});test.setTimeout(1200000);
@@ -52,7 +54,8 @@ test('confirmed Excel reference changes existing candidate actions and retains b
   for(const c of state.candidates)expect(c.snapshot.test_point_ids).toEqual(before.find((b:any)=>b.id===c.id).snapshot.test_point_ids);
   expect((await get(`/collections/${collection.id}/test-cases`))).toHaveLength(0);await page.reload();await expect(page.getByText('正在恢复工作区',{exact:true})).toBeHidden();
   await page.getByRole('button',{name:'查看更新后的候选',exact:true}).click();
-  await expect(page.getByTestId('workspace-case-sources')).toContainText('旧版用例.xlsx');await expect(page.getByTestId('workspace-case-sources')).toContainText('参考改写');await expect(page.getByTestId('workspace-case-sources')).toContainText('OLD-001');await page.screenshot({path:info.outputPath('completed.png'),fullPage:true});
+  await expectExcelRewrite(page);
+  await page.screenshot({path:info.outputPath('completed.png'),fullPage:true});
   await post(`/workspaces/${cid}/candidates/commit`,{candidate_ids:state.candidates.map((c:any)=>c.id)});
   const final=await get(`/conversations/${cid}`);const cases=await get(`/collections/${collection.id}/test-cases`);
   expect(cases).toHaveLength(2);const points=before.flatMap((c:any)=>c.snapshot.test_point_ids);
@@ -86,7 +89,7 @@ test('persisted Excel rewrite retains changed actions and current test-point bin
  }
  await page.addInitScript(()=>localStorage.setItem('casepilot.locale.v1','zh-CN'));
  await page.goto(`/workbench/collections/${fixture.collectionId}`);
- await page.getByRole('button',{name:'用例列表',exact:true}).click();
+ await openCaseView(page, 'list');
  await expect(page.getByText(proposal.title,{exact:true}).filter({visible:true}).first()).toBeVisible();
  await page.screenshot({path:info.outputPath('persisted-rewrite.png'),fullPage:true});
  writeFileSync(info.outputPath('verified.json'),JSON.stringify({status:'passed',before:target.snapshot,after:proposal,cases,links:state.planning_case_links},null,2));

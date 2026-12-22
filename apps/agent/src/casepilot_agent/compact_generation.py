@@ -11,15 +11,18 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Literal
 
 from agents.exceptions import ModelBehaviorError
 from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
     GENERATION_GROUNDING_INSTRUCTION,
+    MAX_CASE_PRECONDITIONS,
+    MAX_CASE_STEPS,
+    STEP_COUNT_GUIDANCE,
     FeaturePlan,
     GenerationRequest,
     GenerationResult,
@@ -33,6 +36,7 @@ from casepilot_agent.contracts import (
     TestStep,
     is_vague_test_validation,
 )
+from casepilot_agent.generation_format import normalize_generated_case
 from casepilot_agent.planning import planned_module
 from casepilot_agent.reuse import reuse_ref
 from casepilot_agent.skills import voice_design_guidance
@@ -41,35 +45,15 @@ CONTRACT = "case_batch_v2"
 BATCH_SIZE = 5
 BATCH_CONCURRENCY = 4
 MAX_REPAIR_ROUNDS = 2
-PROMPT_VERSION = "case-batch-v16-scoped-sources"
-
-
-def _generation_step_schema():
-    # Editing/import can retain unpaired actions. Only compact generation pairs
-    # every action with an expectation. Keep TestStep validation and storage shared.
-    schema = TestStep.model_json_schema()
-    schema["properties"]["expected"]["description"] = (
-        "每个操作在同一行填写有依据、可观察的预期。准备动作无独立结果时与下一步合并。"
-    )
-    return schema
-
-
-GenerationStep = Annotated[TestStep, WithJsonSchema(_generation_step_schema())]
+PROMPT_VERSION = "case-batch-v17-independent-checkpoints"
 
 
 class CaseContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slot: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=300)
-    preconditions: list[str] = Field(max_length=12)
-    steps: list[GenerationStep] = Field(min_length=1, max_length=4)
-
-
-class ReviewSnapshot(CaseContent):
-    """Edits and exact reuse can exceed the new-generation limits."""
-
-    preconditions: list[str] = Field(max_length=50)
-    steps: list[TestStep] = Field(min_length=1, max_length=100)
+    preconditions: list[str] = Field(max_length=MAX_CASE_PRECONDITIONS)
+    steps: list[TestStep] = Field(min_length=1, max_length=MAX_CASE_STEPS)
 
 
 class ContentBatch(BaseModel):
@@ -238,8 +222,6 @@ def validate_case_content(case):
         s.expected.strip() for s in case.steps
     ):
         raise StageContractError("empty_case_operations_or_expectations")
-    if any(step.action.strip() and not step.expected.strip() for step in case.steps):
-        raise StageContractError("operation_without_observable_expectation")
 
 
 class ModificationFields(BaseModel):
@@ -468,7 +450,7 @@ def validate_stage_result(result, payload):
                     original = next(c for c in payload["test_cases"] if c["slot"] == review.slot)
                     validate_assertion_support(
                         review,
-                        ReviewSnapshot.model_validate(original),
+                        CaseContent.model_validate(original),
                         payload["grounding_sources"],
                     )
                 continue
@@ -875,7 +857,7 @@ def review_candidate_batch(
         by_slot[slot] = [by_id[point_id] for point_id in ids]
         # Candidate citations, including any later edits, are never original evidence.
         cases.append(
-            ReviewSnapshot(
+            CaseContent(
                 slot=slot,
                 title=snapshot["title"],
                 preconditions=snapshot.get("preconditions", []),
@@ -1066,6 +1048,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "test_case.generated",
                 GENERATION_GROUNDING_INSTRUCTION
                 + CASE_DESIGN_INSTRUCTION
+                + STEP_COUNT_GUIDANCE
                 + context.voice
                 + "当前已确认测试说明约束本轮范围；对话中的要求按时" \
                     "间顺序理解，后续明确纠正覆盖旧要求，其余约束保留"
@@ -1078,8 +1061,8 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "原文的全量旧数量或未选测试点不能覆盖本次范围，不得补回未选场景。"
                 "slot只是结果关联位置，不是业务编号；URL、账号和数值必须使用对应point的实际要求，禁止从slot推导或顺延。"
                 "只输出title、preconditions、steps及slot；不输出来源、编号、模块、优先级等系统字段。"
-                "每条用例一个明确目标，分别列出1至4项操作和可观察校验点。每个非空action都必须有同一行expected；"
-                "如果准备动作没有独立可观察结果，将它与下一项操作合并，不留下空预期。"
+                "每条用例一个明确目标，至少包含一项操作和一个有依据的可观察校验点。"
+                "操作和校验点分别按顺序填写，数量可不同。准备动作无独立结果时expected留空，不补造预期。"
                 "逐条落实本测试点要求的全部可观察结果，包括错误码、状态、计数、数值边界和持续时间；不得因其他测试点已经覆盖而省略。"
                 "这些要求必须落实到前置、操作及预期，不能只出现在标题或来源引用；例如要求锁定时长时，应明确校验该时长或解锁时间，不能仅写锁定时刻正确。"
                 "状态变化本身属于被测动作，不能提前写成前置条件；例如退出后会话失效必须执行退出，再使用退出前的同一会话或token访问受保护资源，并分别明确会话失效与访问结果。"
@@ -1102,11 +1085,18 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             return {}, dict.fromkeys(slots, reason), {}
         parsed = []
         invalid_slots = set()
+        reuse_slots = {item["slot"] for item in payload["reuse_modifications"]}
         for raw in batch.test_cases:
+            # Reuse edits restore locked fields by position. Never compact their
+            # rows or move values across the original step indices.
+            if isinstance(raw, CaseContent):
+                raw = raw.model_dump()
+            slot = raw.get("slot") if isinstance(raw, dict) else None
+            if type(slot) is int and slot not in reuse_slots:
+                raw = normalize_generated_case(raw)
             try:
                 parsed.append(CaseContent.model_validate(raw))
             except ValidationError:
-                slot = raw.get("slot") if isinstance(raw, dict) else None
                 if isinstance(slot, int) and slot in slots:
                     invalid_slots.add(slot)
         frequencies = Counter(case.slot for case in parsed)

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -39,7 +40,7 @@ test('rapid tab changes persist the final selection even when an earlier save is
   });
   const mapSaved = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/workspaces/${workspace.id}`) && r.request().postDataJSON()?.active_view === 'map');
   const filesSaved = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/workspaces/${workspace.id}`) && r.request().postDataJSON()?.active_view === 'files');
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+  await openCaseView(page, 'map');
   await filesTab(page).click();
   expect((await mapSaved).ok()).toBe(true);
   expect((await filesSaved).ok()).toBe(true);
@@ -77,9 +78,10 @@ test('20 navigation cycles preserve files, previews, downloads and workspace iso
     }
   }
   for (let cycle = 0; cycle < 20; cycle++) {
-    for (const label of ['用例脑图', '用例列表', '用例工作区']) {
-      await page.getByRole('button', { name: label, exact: true }).click();
-      counters.tabClicks++;
+    for (const view of ['map', 'list', 'plan'] as const) {
+      if (view === 'plan') await page.getByRole('button', { name: '用例工作区', exact: true }).click();
+      else await openCaseView(page, view);
+      counters.tabClicks += view === 'map' ? 2 : 1;
       await expect(preview(page)).toHaveCount(0);
       await filesTab(page).click();
       counters.tabClicks++;
@@ -114,7 +116,7 @@ test('20 navigation cycles preserve files, previews, downloads and workspace iso
       await page.route('**/knowledge-documents/*/preview', async route => { await delay(500); await route.continue().catch(() => undefined); });
       await fileList(page).getByRole('button', { name: /^切换文件-0/ }).click();
       await fileList(page).getByRole('button', { name: /^切换文件-1/ }).click();
-      await page.getByRole('button', { name: '用例列表', exact: true }).click();
+      await openCaseView(page, 'list');
       await filesTab(page).click();
       counters.tabClicks += 2;
       counters.delayedPreviewSwitches++;

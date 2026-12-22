@@ -58,8 +58,11 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await expect(composer.getByText(/集合资料与当前上下文|引用文件/)).toHaveCount(0);
   const context = page.getByLabel("Context Pack", { exact: true });
   await page.getByRole("button", { name: "Context", exact: true }).click();
-  const toggle = context.getByRole("switch", { name: "Context Build" });
+  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "Context Build" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(context).toBeEmpty();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
   await context.getByRole("button", { name: /参考 Excel/ }).click();
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
@@ -72,10 +75,8 @@ test("Excel → question → versioned Context Pack → review-only candidates",
     name: "参考用例.xlsx", buffer: sample, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   await expect(context.getByText("已引用 1 份表格")).toBeVisible({ timeout: 45_000 });
-  await expect(composer.getByRole("button", { name: "参考 Excel 生成" })).toBeEnabled();
+  await expect(composer.getByRole("button", { name: "用 Excel 构建上下文" })).toBeEnabled();
   await expect(composer.getByRole("button", { name: "预览导入" })).toBeEnabled();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
   const conflicts: number[] = [];
   page.on("response", response => {
     if (response.url().endsWith("/workspaces/" + conversation.id) && response.status() === 409) {
@@ -144,10 +145,14 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await expect(context).toContainText("v2 · 已用于生成");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await context.getByRole("button", { name: /需求生成/ }).click();
+  await expect(context).toBeEmpty();
+  const workflow = page.getByRole("region", { name: "用例工作流" });
+  const show = workflow.getByRole("button", { name: "用例工作流" });
+  if (await show.getAttribute("aria-expanded") !== "true") await show.click();
+  await workflow.getByRole("button", { name: "生成与找用例" }).click();
   await textarea.fill("根据需求生成一条录音回放用例");
   const submitted = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
-  await context.getByRole("button", { name: "直接生成候选" }).click();
+  await workflow.getByRole("button", { name: "需求生成", exact: true }).click();
   const body = (await submitted).postDataJSON();
   expect(body.workbench_action).toBe("generate");
   expect(body).not.toHaveProperty("requested_case_count");
@@ -159,7 +164,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
 test("file shortcut waits for autosave, then revises only the checked draft", async ({ page }) => {
   const { conversation: thread } = await setupContext(page);
   const chat = page.locator(".principle-chat");
-  const input = chat.locator("textarea");
+  const input = chat.getByRole("textbox", { name: "对话消息", exact: true });
   await chat.locator('input[type="file"]').setInputFiles({
     name: "rules.txt", mimeType: "text/plain", buffer: Buffer.from("重放录音时不出现提醒。"),
   });
@@ -176,10 +181,10 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     await route.continue();
   });
   const autosave = page.waitForRequest(isSave);
-  const actions: string[] = [];
+  const messages: Array<{ content: string; workbench_action?: string }> = [];
   const conflicts: number[] = [];
   page.on("request", r => {
-    if (r.method() === "POST" && r.url().endsWith("/messages")) actions.push(r.postDataJSON().workbench_action);
+    if (r.method() === "POST" && r.url().endsWith("/messages")) messages.push(r.postDataJSON());
   });
   page.on("response", r => { if (r.status() === 409) conflicts.push(r.status()); });
   try {
@@ -187,18 +192,25 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     await autosave;
     await generate.click();
     await expect(input).toBeDisabled();
-    expect(actions).toEqual([]);
+    expect(messages).toEqual([]);
   } finally { release(); }
   const row = page.locator(".principle-case-row");
   await expect(row).toHaveCount(1);
   await expect(input).toHaveValue("");
   await row.getByRole("checkbox", { name: "改写或参考 · 录音回放" }).check();
-  await input.fill("标题中注明版本");
-  await chat.getByRole("button", { name: "改写所选 · 1" }).click();
+  await expect(row.getByRole("checkbox", { name: "改写或参考 · 录音回放" })).toBeChecked();
+  await expect(chat.locator(".principle-target-context")).toHaveCount(0);
+  await expect(chat.getByRole("button", { name: /^改写所选/ })).toHaveCount(0);
+  const change = "标题中注明版本";
+  await input.fill(change);
+  await input.press("Enter");
   await expect(row).toContainText("第2版回放");
   await page.reload();
   await expect(input).toHaveValue("");
   await expect(row).toContainText("第2版回放");
-  expect(actions).toEqual(["generate", "rewrite"]);
+  expect(messages).toHaveLength(2);
+  expect(messages[0].workbench_action).toBe("generate");
+  expect(messages[1].content).toBe(change);
+  expect(messages[1]).not.toHaveProperty("workbench_action");
   expect(conflicts).toEqual([]);
 });

@@ -8,6 +8,10 @@ from pydantic_core import PydanticCustomError
 from casepilot_agent.planning_boundary import BoundarySample
 
 EMBEDDING_DIMENSIONS = 2048
+# Match the case management API for new, edited and reused content.
+MAX_CASE_STEPS = 100
+MAX_CASE_PRECONDITIONS = 50
+STEP_COUNT_GUIDANCE = "步骤建议用 1–4 行，复杂流程可增加行数，保留必要操作和所有独立校验点。"
 
 
 def is_vague_test_validation(expected: str) -> bool:
@@ -210,12 +214,12 @@ class RewriteCaseDraft(BaseModel):
     status: CaseStatus = CaseStatus.PENDING
     preconditions: list[str] = Field(
         min_length=0,
-        max_length=50,
+        max_length=MAX_CASE_PRECONDITIONS,
         description="test_setup：环境、状态、身份、权限和测试数据前提；修改已有用例时允许按用户要求清空为[]。",
     )
     steps: list[TestStep] = Field(
         min_length=1,
-        max_length=100,
+        max_length=MAX_CASE_STEPS,
         description=(
             "兼容存储结构：依次将 steps[].action 作为 test_procedure，"
             "steps[].expected 作为独立的用例级 test_validation，忽略空项，不要求逐步对应。"
@@ -226,28 +230,17 @@ class RewriteCaseDraft(BaseModel):
 
 
 class TestCaseDraft(RewriteCaseDraft):
-    """Newly generated cases retain the compact generation contract."""
+    """Generated content uses the same size limits as an edited case."""
 
     preconditions: list[str] = Field(
         min_length=0,
-        max_length=50,
+        max_length=MAX_CASE_PRECONDITIONS,
         description="test_setup：仅填写有来源支持或用户明确确认的前提；没有已知前提时返回空列表，不虚构限制。",
-    )
-    steps: list[TestStep] = Field(
-        min_length=1,
-        max_length=4,
-        description=RewriteCaseDraft.model_fields["steps"].description,
     )
 
 
 class PreservedCaseDraft(TestCaseDraft):
-    """Server-only unchanged asset projection; never a model response schema.
-
-    Existing assets retain their API-valid shape. New/model-written cases still
-    use TestCaseDraft, including its compact step limits.
-    """
-    preconditions: list[str] = Field(min_length=0, max_length=50)
-    steps: list[TestStep] = Field(min_length=1, max_length=100)
+    """Server-only marker for unchanged assets, never a model response schema."""
 
 
 class QualityIssue(BaseModel):

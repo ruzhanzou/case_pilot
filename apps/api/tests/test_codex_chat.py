@@ -7,12 +7,54 @@ from uuid import uuid4
 import pytest
 from casepilot_agent import tasks
 from test_codex_candidate_sync import sandbox  # noqa: F401
-from test_codex_workbench_acceptance import ScriptedCodex
+from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
 
 from casepilot_api import codex_workbench_entry as entry
 from casepilot_api import codex_workbench_runtime as runtime
 from casepilot_api.config import get_settings
 from casepilot_api.workbench_events import safe_event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_after_staging", [True, False])
+async def test_last_allowed_tool_can_stage_but_over_budget_read_rolls_back(
+    sandbox, monkeypatch, read_after_staging,  # noqa: F811
+):
+    client, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    monkeypatch.setattr(get_settings(), "workbench_agent_max_tool_calls", 2)
+
+    class Server(ScriptedCodex):
+        def start_thread(self, **kwargs):
+            instructions = kwargs["developer_instructions"]
+            assert "No coverage analysis is needed" in instructions
+            assert "status=staged, finish immediately" in instructions
+            return super().start_thread(**kwargs)
+
+        def run_turn(self, thread_id, text, *, on_tool, **kwargs):
+            final = super().run_turn(thread_id, text, on_tool=on_tool, **kwargs)
+            if read_after_staging:
+                denied = on_tool(dict(tool="query_candidates", callId="reread", arguments={}))
+                assert denied["error_code"] == "agent_tool_budget_exhausted"
+            return final
+
+    monkeypatch.setattr(
+        entry, "run_codex_workbench",
+        lambda **kw: runtime.run_codex_workbench(make_server=Server, **kw),
+    )
+    turn = await post(path + "/messages", {"content": REQUIREMENT})
+    state = (await client.get(path)).json()
+    assistant = turn["assistant_message"]
+    if read_after_staging:
+        error = assistant["metadata"]["workbench_agent"]["error_code"]
+        assert error == "agent_tool_budget_exhausted"
+        assert "工具调用已达上限（2 次）" in assistant["content"]
+        assert "本次未提交修改" in assistant["content"]
+        assert "模型服务暂时不可用" not in assistant["content"]
+        assert "codex_work" not in assistant["metadata"]
+        assert not state["candidates"]
+    else:
+        assert turn["action"]["candidate_count"] == len(state["candidates"]) == 2
 
 
 @pytest.mark.asyncio

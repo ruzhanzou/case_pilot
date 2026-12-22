@@ -111,3 +111,13 @@ test("persisted paused_question normalizes to a nonterminal pause without invent
   assert.equal(paused.status,"paused");assert.equal(durableIsTerminal(paused),false);
   assert.equal(acceptsDurableProjection(paused,run({status:"waiting_approval"})),true);
 });
+
+test("saved plans collapse after completion and single-turn messages do not get an empty plan", () => {
+  const render = (value: DurableRun) => renderToStaticMarkup(createElement(I18nProvider, null,
+    createElement(DurableAgentProgress, { conversationId: "conversation", value, onRefresh: async () => undefined })));
+  assert.equal(render(run({ status: "completed", plan: { steps: [] } })), "");
+  const completed = render(run({ status: "completed" }));
+  assert.match(completed, /<details><summary>/);
+  assert.ok(completed.includes("Plan completed"));
+  assert.match(render(run({ status: "running" })), /<details open=""/);
+});

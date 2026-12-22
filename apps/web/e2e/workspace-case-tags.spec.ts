@@ -1,0 +1,413 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { ConversationTarget } from "../lib/casepilot-api";
+
+async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = false, extraTitles: string[] = []) {
+  if (locale) await page.addInitScript(value => localStorage.setItem("casepilot.locale.v1", value), locale);
+  const collection = { id: "library", space_id: "space", name: "Library / Book reservations", lifecycle_status: "maintenance", case_count: 2, mind_map_notes: [] };
+  const titles = [
+    "Reserve an available book", "Join the waitlist for a book on loan", "Cancel an active reservation",
+    "Reject duplicate reservations", "Notify the next reader when a book is returned", "Release an expired reservation",
+    ...extraTitles,
+  ];
+  const history = titles.map((title, position) => ({
+    id: "draft-" + position, ref: "codex-batch-" + (position + 1), generation_job_id: "batch",
+    version: 1, position, included: true, status: position === 0 ? "incorporated" : "candidate",
+    snapshot: { title, module: "Catalog / Reservations", priority: position === 1 ? "P0" : "P1", case_type: "Functional",
+      ...(position === 5 ? { reference_cases: [{ ref: "asset:saved", version: "r1", label: "LIB-01" }] } : {}),
+      preconditions: ["The reader is signed in."], steps: [{ action: title, expected: "The reservation list reflects the change." }],
+      tags: [], source_refs: [
+        { label: "用户本轮需求", locator: "conversation_message:71290c76-fcd9-47c8-842a-135698613eeb", excerpt: "Book reservations" },
+        ...(position === 2 ? [{ label: "Library.pdf", locator: "Page 4", excerpt: "Cancellation" }] : []),
+      ], test_point: "Reservation status in the reader's account" },
+  }));
+  const saved = { ...history[0].snapshot, id: "saved", case_key: "LIB-01", current_revision_id: "r1",
+    collection_ids: ["library"], revision_number: 1, source: "manual" };
+  const messages: Record<string, unknown>[] = [
+    { id: "request", role: "user", content: "Generate test cases for book reservations and the waiting list." },
+    { id: "generated", role: "assistant", content: `${titles.length} cases are ready for review.`, intent: "KNOWLEDGE_QA",
+      metadata: { codex_work: { type: "generation", mode: "generate", batch_id: "batch" } } },
+    { id: "committed", role: "assistant", content: `One case was adopted. ${titles.length - 1} drafts remain.`, intent: "CASE_GENERATE",
+      target_case_ids: ["saved"], metadata: { action: "candidates_committed", collection_id: "library",
+        adopted: [{ candidate_id: "draft-0", version: 1, case_id: "saved", revision_id: "r1" }] } },
+  ].map(row => ({ status: "completed", citations: [], metadata: {}, target_case_ids: [], ...row }));
+  const changes: ConversationTarget[][] = [];
+  const requests: Record<string, unknown>[] = [];
+  let selectionVersion = 0;
+  const writes: string[] = [];
+  const context: Record<string, unknown> = { phase: "candidate_review", active_view: "plan", context_build_enabled: contextEnabled };
+  const workspace = { id: "thread", space_id: "space", collection_id: collection.id, title: collection.name, status: "active",
+    messages, context, candidates: history.slice(1), candidate_history: history, workflow_runs: [], test_briefs: [] };
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    let data: unknown = [];
+    if (path.endsWith("/auth/me")) data = { id: "user", display_name: "QA", spaces: [{ id: "space", name: "Library", role: "owner" }] };
+    else if (path.endsWith("/generation-models")) data = { models: [{ id: "auto", provider: "Codex App Server", label: "Auto" }], default_model_id: "auto" };
+    else if (path.endsWith("/spaces/space/collections")) data = [collection];
+    else if (path.endsWith("/collections/library")) data = collection;
+    else if (path.endsWith("/test-cases")) data = [saved, { ...saved, id: "same-title", case_key: "LIB-02" }];
+    else if (path.endsWith("/spaces/space/playlists")) data = [
+      { id: "queue", space_id: "space", name: "Book smoke", source_collection_ids: ["library"], case_count: 1,
+        cases: [{ case_id: saved.id, position: 0, available: true, test_case: saved }] },
+      { id: "unrelated", space_id: "space", name: "Other collection", source_collection_ids: ["other"], case_count: 0, cases: [] },
+    ];
+    else if (path.endsWith("/thread/messages")) {
+      const body = request.postDataJSON();
+      requests.push(body);
+      // The second message names a different draft after clearing the manual selection.
+      const candidate = history[requests.length];
+      candidate.snapshot.title = requests.length === 1 ? "Waitlist a checked-out book" : "Cancel a reservation online";
+      candidate.version++;
+      const { id, version, snapshot: { title }, ref } = candidate;
+      const user = { ...messages[0], id: "user-" + id, content: body.content };
+      const assistant = { ...messages[1], id: "reply-" + id, content: "Updated " + title, metadata: {
+        codex_work: { type: "generation", mode: "rewrite", status: "awaiting_review",
+          candidate_ids: [id], edits: [{ id, version, title }] },
+        workbench_agent: { receipts: body.targets.length ? [] : [{ tool: "select_assets" }] },
+      } };
+      messages.push(user, assistant);
+      context.workbench_selection = { schema_version: 1, version: ++selectionVersion,
+        active_collection_id: "library", targets: [{ kind: "case", candidate_refs: [ref] }],
+        items: [{ ref: "candidate:" + ref, kind: "candidate", version: String(version), candidate_ref: ref, label: title }] };
+      data = { conversation_id: workspace.id, user_message: user, assistant_message: assistant,
+        intent: "KNOWLEDGE_QA", action: { type: "generation", status: "awaiting_review" } };
+    } else if (path.endsWith("/selection")) {
+      const { targets } = request.postDataJSON();
+      changes.push(targets);
+      context.workbench_selection = { schema_version: 1, version: ++selectionVersion, active_collection_id: "library", targets,
+        items: targets.length === 1 && targets[0].case_ids?.[0] === saved.id
+          ? [{ ref: "asset:saved", kind: "asset", version: "r1", case_id: saved.id, label: saved.title }] : [] };
+      data = workspace;
+    } else if (path.endsWith("/workspace") || path.endsWith("/thread")) {
+      if (request.method() === "PATCH") Object.assign(context, request.postDataJSON());
+      data = workspace;
+    }
+    else if (request.method() !== "GET") writes.push(path);
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/workbench/collections/library");
+  return { changes, writes, requests };
+}
+
+test("a laptop fits eight full rows in case review and the list, even while editing in the inspector", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const { changes, writes } = await openBatch(page, "en", false, [
+    "Change the pickup branch", "Confirm a pickup", "Check the reservation limit",
+    "Send a pickup reminder", "Leave the waiting list", "Show a pickup deadline",
+    "Block a suspended account", "Filter by branch", "Sort by pickup date",
+  ]);
+  const expectEightRows = async (rows: Locator) => {
+    await expect(rows).toHaveCount(15);
+    // Intersection accounts for clipping inside the scrollable results pane.
+    await expect(rows.first()).toBeInViewport({ ratio: 0.99 });
+    await expect(rows.nth(7)).toBeInViewport({ ratio: 0.99 });
+  };
+  const review = page.getByRole("region", { name: "Candidate results" });
+  await expectEightRows(review.locator("summary[data-review-item]"));
+  const width = await review.evaluate(node => node.clientWidth);
+  const chat = page.getByRole("textbox", { name: "Conversation message" });
+  await page.getByRole("button", { name: "Hide conversation" }).click();
+  await expect(chat).toBeHidden();
+  await expect(page.getByRole("button", { name: "Show conversation" })).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => review.evaluate(node => node.clientWidth)).toBeGreaterThan(width);
+  await review.getByRole("button", { name: "Edit in chat codex-batch-2" }).click();
+  await expect(chat).toBeFocused();
+  await expect.poll(() => changes[0]).toEqual([{ kind: "case", candidate_refs: ["codex-batch-2"] }]);
+
+  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  const rows = page.locator(".principle-case-row");
+  await expectEightRows(rows);
+  const draft = rows.filter({ hasText: "Join the waitlist" });
+  const selection = draft.getByRole("checkbox", { name: /Revise or reference/ });
+  await expect(selection).toBeChecked();
+  await draft.getByRole("button", { name: /^Edit / }).click();
+  await expect(page.locator(".principle-inspector").getByLabel("Title", { exact: true })).toBeEditable();
+  await expectEightRows(rows);
+  await selection.uncheck();
+  await expect.poll(() => changes.at(-1)).toEqual([]);
+  await expect(draft.getByRole("checkbox", { name: /Include/ })).toBeChecked();
+  expect(writes).toEqual([]);
+});
+
+test("Generate, Adopted and Reuse filter the batch independently of selection and adoption", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1560, height: 950 });
+  const { changes, writes } = await openBatch(page, "en");
+  const batch = page.locator(".task-result-cases");
+  const tags = batch.getByRole("group", { name: "Filter by case tag" });
+  const rows = batch.locator("summary[data-review-item]");
+  await expect(rows).toHaveCount(6);
+  await expect(rows.nth(1).locator(".task-source-document")).toHaveCount(0);
+  await expect(rows.nth(2).locator(".task-source-document")).toHaveText("Library.pdf / Page 4");
+  await expect(rows.nth(2).locator(".task-source-document")).toHaveAttribute("title", "Library.pdf / Page 4");
+  await expect(tags.getByRole("button")).toHaveCount(4);
+  await expect(tags.getByRole("button", { name: /Generate.*4/ })).toBeVisible();
+  await expect(tags.getByRole("button", { name: /Adopted.*1/ })).toBeVisible();
+  await expect(tags.getByRole("button", { name: /Reuse.*1/ })).toBeVisible();
+  await rows.nth(1).getByRole("button", { name: "Select codex-batch-2" }).click();
+  await expect.poll(() => changes[0]).toEqual([{ kind: "case", candidate_refs: ["codex-batch-2"] }]);
+  await expect(rows.nth(1).locator(".case-tags")).toHaveText("Generate");
+  await expect(rows.nth(1).getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(batch.locator('[data-case-tag="select"]')).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await rows.nth(1).locator("strong").click();
+  const detail = page.getByRole("dialog", { name: "Case details" });
+  await expect(detail.locator("h2")).toHaveText("Join the waitlist for a book on loan");
+  await rows.nth(2).locator("strong").click();
+  await expect(detail.locator("h2")).toHaveText("Cancel an active reservation");
+  const results = (await batch.boundingBox())!;
+  expect(results.x + results.width).toBeLessThanOrEqual((await detail.boundingBox())!.x);
+  await page.screenshot({ path: info.outputPath("workspace.png"), animations: "disabled" });
+  const resizeErrors: string[] = [];
+  page.on("pageerror", error => resizeErrors.push(error.message));
+  await page.setViewportSize({ width: 1260, height: 950 });
+  await expect.poll(() => detail.evaluate(node => node.matches(":modal"))).toBe(true);
+  await page.setViewportSize({ width: 1560, height: 950 });
+  await expect.poll(() => detail.evaluate(node => node.matches(":modal"))).toBe(false);
+  await tags.getByRole("button", { name: /Adopted/ }).click();
+  await expect(detail).toHaveCount(0);
+  expect(resizeErrors).toEqual([]);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByRole("checkbox")).toHaveCount(0);
+  await rows.getByRole("button", { name: "Select codex-batch-1" }).click();
+  await expect.poll(() => changes[1]?.at(-1)).toEqual({ kind: "case", case_ids: ["saved"] });
+  await tags.getByRole("button", { name: /Reuse.*1/ }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Release an expired reservation");
+  await expect(rows.locator(".case-tags")).toHaveText("Reuse");
+  await expect(batch.locator(".task-hidden-targets")).toContainText("2 selected for revision or reference · 2 outside these results");
+  await expect(batch.getByRole("button", { name: /collection \(5\)/ })).toBeEnabled();
+  await expect(batch).toContainText("4 cases outside");
+  await tags.getByRole("button", { name: /All.*6/ }).click();
+  await batch.getByRole("searchbox").fill("LIB-01");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Reserve an available book");
+  await batch.getByRole("searchbox").fill("waitlist");
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(page.getByRole("dialog")).toContainText("1 / 1");
+  await page.keyboard.press("Escape");
+  await batch.getByRole("button", { name: "Clear filters" }).click();
+  await expect(rows).toHaveCount(6);
+  await page.reload();
+  await expect(rows.getByRole("button", { name: /Select codex-batch-/, pressed: true })).toHaveCount(2);
+  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Test case list" })).toHaveAttribute("aria-selected", "true");
+  const list = page.locator(".principle-case-list");
+  await expect(list.locator(".principle-case-row")).toHaveCount(6);
+  await expect(list.locator('[data-case-tag="adopted"]')).toHaveCount(1);
+  await expect(list.locator('[data-case-tag="reuse"]')).toHaveCount(1);
+  await expect(list.locator('[data-case-tag="select"]')).toHaveCount(0);
+  await expect(list.getByRole("checkbox", { name: "Select LIB-01" })).toBeChecked();
+  await expect(list.getByRole("checkbox", { name: /Revise or reference · Join the waitlist/ })).toBeChecked();
+  await page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse/ }).click();
+  await expect(list.locator(".principle-case-row")).toHaveCount(1);
+  await expect(list).toContainText("Release an expired reservation");
+  await page.locator(".workbench-case-filter").getByRole("button", { name: /Adopted/ }).click();
+  await list.getByRole("button", { name: /Reserve an available book/ }).click();
+  await expect(page.locator(".principle-inspector h2")).toHaveText("Reserve an available book");
+  await expect(list.locator(".draft-choice")).toHaveCount(0);
+  expect(changes).toHaveLength(2);
+  expect(writes).toEqual([]);
+});
+
+test("workspace tabs separate the review, plan, quality notes, search and collection playlists", async ({ page }) => {
+  await page.setViewportSize({ width: 1560, height: 950 });
+  const { changes, writes } = await openBatch(page, "en");
+  const tabs = page.getByRole("tablist", { name: "Case workspace" });
+  const tab = (name: string) => tabs.getByRole("tab", { name, exact: true });
+  await expect(tabs.getByRole("tab")).toHaveText(["Query cases", "Case review", "Test plan", "Quality", "Playlists"], { useInnerText: true });
+  await expect(tab("Case review")).toHaveAttribute("aria-selected", "true");
+  const results = page.getByRole("region", { name: "Candidate results" });
+  await expect(results.getByTestId("candidate-review-notice")).toHaveCount(0);
+  await results.getByRole("button", { name: /Adopted.*1/ }).click();
+  await results.getByRole("searchbox").fill("LIB-01");
+  await tab("Case review").press("ArrowRight");
+  await expect(tab("Test plan")).toBeFocused();
+  await expect(page.getByRole("tabpanel")).toContainText("Reservation status in the reader's account");
+  await expect(results).not.toBeVisible();
+  await tab("Quality").click();
+  await expect(page.getByTestId("candidate-review-notice")).toBeVisible();
+  await tab("Quality").press("Home");
+  await expect(tab("Query cases")).toBeFocused();
+  const query = page.getByRole("region", { name: "Query results" });
+  await query.getByRole("searchbox").fill("waitlist");
+  await expect(query.locator("tbody tr")).toHaveCount(1);
+  await expect(query).toContainText("Join the waitlist");
+  await tab("Query cases").press("End");
+  await expect(tab("Playlists")).toBeFocused();
+  const playlists = page.getByRole("region", { name: "Collection playlists" });
+  await playlists.getByText("Book smoke").click();
+  await expect(playlists).toContainText("Reserve an available book");
+  await expect(playlists).not.toContainText("Other collection");
+  await expect(playlists.getByRole("button", { name: /Preview playlist/ })).toHaveCount(0);
+  expect(changes).toHaveLength(0);
+  await tab("Case review").click();
+  await expect(results.getByRole("searchbox")).toHaveValue("LIB-01");
+  await expect(results.getByRole("button", { name: /Adopted.*1/ })).toHaveAttribute("aria-pressed", "true");
+  await results.getByRole("button", { name: "Select codex-batch-1" }).click();
+  await expect.poll(() => changes[0]).toEqual([{ kind: "case", case_ids: ["saved"] }]);
+  await tab("Playlists").click();
+  await playlists.getByRole("button", { name: "Preview playlist (1)" }).click();
+  await expect(page.getByRole("textbox", { name: "Playlist name" })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("narrow source filters support reuse and editing the requested draft", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { changes, writes } = await openBatch(page, "zh-CN");
+  await page.getByRole("button", { name: "结果与审阅" }).click();
+  const batch = page.locator(".task-result-cases");
+  const tags = batch.getByRole("group", { name: "按用例标签筛选" });
+  await tags.getByRole("button", { name: /复用/ }).click();
+  await expect(batch.locator("summary[data-review-item]")).toHaveCount(1);
+  await expect(batch.locator(".case-tags")).toHaveText("复用");
+  await tags.getByRole("button", { name: /已生成/ }).click();
+  await expect(batch.locator("summary[data-review-item]")).toHaveCount(4);
+  expect(await batch.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.getByRole("tablist", { name: "用例工作区" }).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("mobile.png"), animations: "disabled" });
+  await page.getByRole("tab", { name: "Playlists" }).click();
+  await expect(page.getByText("Book smoke")).toBeVisible();
+  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await expect(tags.getByRole("button", { name: /已生成/ })).toHaveAttribute("aria-pressed", "true");
+  await batch.getByRole("button", { name: "对话修改 codex-batch-3" }).click();
+  await expect(page.getByRole("textbox", { name: "对话消息" })).toBeFocused();
+  await expect(page.locator(".principle-target-context, .principle-targets")).toHaveCount(0);
+  await expect.poll(() => changes).toEqual([[{ kind: "case", candidate_refs: ["codex-batch-3"] }]]);
+  expect(writes).toEqual([]);
+});
+
+test("natural-language edits keep the open review and sync the latest draft with and without a selection", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1560, height: 950 });
+  const { requests, changes, writes } = await openBatch(page, "en", true);
+  const batch = page.locator(".task-result-cases");
+  const rows = batch.locator("summary[data-review-item]");
+  const chat = page.getByRole("textbox", { name: "Conversation message" });
+  const placeholder = await chat.getAttribute("placeholder");
+  const detail = page.getByRole("dialog", { name: "Case details" });
+  const instruction = "Rename this draft to Waitlist a checked-out book";
+  await chat.fill(instruction);
+  await batch.getByRole("button", { name: /Generate.*4/ }).click();
+  await rows.first().locator("strong").click();
+  await detail.getByRole("button", { name: "Edit in chat" }).click();
+  await expect(chat).toBeFocused();
+  await expect(chat).toHaveValue(instruction);
+  await expect(chat).toHaveAttribute("placeholder", placeholder!);
+  await expect(page.locator(".principle-target-context, .principle-targets")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Rewrite/ })).toHaveCount(0);
+  await chat.press("Enter");
+  await expect(detail.locator("h2")).toHaveText("Waitlist a checked-out book");
+  await expect(detail).toContainText("V2");
+  await expect(rows.first()).toContainText("Waitlist a checked-out book");
+  await expect(rows.nth(1)).toContainText("Cancel an active reservation");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.first().locator(".case-tags")).toHaveText("Generate");
+  await expect(rows.first().getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(chat).toHaveValue("");
+  expect(requests[0]).toMatchObject({ content: instruction, selection_version: 1,
+    targets: [{ kind: "case", candidate_refs: ["codex-batch-2"] }] });
+  expect(requests[0]).not.toHaveProperty("workbench_action");
+  await page.screenshot({ path: info.outputPath("revised.png"), animations: "disabled" });
+
+  await batch.getByRole("searchbox").fill("Cancel");
+  await expect(rows).toHaveCount(1);
+  await rows.first().getByRole("button", { name: "Select codex-batch-3" }).click();
+  const hiddenTargets = batch.locator(".task-hidden-targets");
+  await expect(hiddenTargets).toContainText("2 selected for revision or reference · 1 outside these results");
+  await hiddenTargets.getByRole("button", { name: "Clear selection" }).click();
+  await expect(hiddenTargets).toHaveCount(0);
+  await expect(batch.getByRole("button", { name: /collection \(5\)/ })).toBeEnabled();
+  await batch.getByRole("searchbox").clear();
+  await rows.first().locator("strong").click();
+  const second = "Rename Cancel an active reservation to Cancel a reservation online";
+  await chat.fill(second);
+  await chat.press("Enter");
+  await expect(rows.nth(1)).toContainText("Cancel a reservation online");
+  await expect(detail.locator("h2")).toHaveText("Cancel a reservation online");
+  await expect(detail).toContainText("V2");
+  await detail.getByRole("button", { name: "Previous case" }).click();
+  await expect(detail.locator("h2")).toHaveText("Waitlist a checked-out book");
+  await expect(rows.nth(1).getByRole("button", { name: "Select codex-batch-3" })).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.first().getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "false");
+  await expect(rows.nth(1).locator(".case-tags")).toHaveText("Generate");
+  await expect(rows.first().locator(".case-tags")).toHaveText("Generate");
+  expect(changes.at(-1)).toEqual([]);
+  expect(requests[1]).toMatchObject({ content: second, selection_version: 4, targets: [] });
+  expect(requests[1]).not.toHaveProperty("workbench_action");
+  await page.getByRole("button", { name: "View updated draft" }).last().click();
+  await expect(page.locator(".principle-inspector h2")).toHaveText("Cancel a reservation online");
+  await page.reload();
+  await expect(page.getByRole("checkbox", { name: "Revise or reference · Cancel a reservation online" })).toBeChecked();
+  await expect(chat).toHaveValue("");
+  expect(writes).toEqual([]);
+});
+
+test("current collection query finds existing formal cases and stable draft numbers after adoption", async ({ page }) => {
+  await page.setViewportSize({ width: 1560, height: 950 });
+  await openBatch(page, "en");
+  await page.getByRole("tab", { name: "Query cases", exact: true }).click();
+  const query = page.getByRole("region", { name: "Query results" });
+  await query.getByRole("searchbox").fill("Draft 2");
+  await expect(query.locator("tbody tr")).toHaveCount(1);
+  await expect(query).toContainText("Join the waitlist");
+  await query.getByRole("searchbox").fill("LIB-02");
+  await expect(query.locator("tbody tr")).toHaveCount(1);
+  await query.getByRole("button", { name: "Locate case" }).click();
+  await expect(page.locator(".principle-inspector")).toContainText("LIB-02");
+  await expect(page.getByRole("checkbox", { name: "Show existing cases too" })).toBeChecked();
+  const rows = page.locator(".principle-case-row");
+  await expect(rows).toHaveCount(7);
+  await page.locator(".workbench-case-filter").getByRole("searchbox").fill("Draft 2");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Join the waitlist");
+});
+
+test.describe("workspace display language", () => {
+  test.use({ locale: "zh-CN", viewport: { width: 1560, height: 950 } });
+
+  test("new case defaults use the display language", async ({ page }) => {
+    await openBatch(page);
+    await page.goto("/cases/library");
+    const editor = page.getByRole("dialog");
+    await page.getByRole("button", { name: "New case", exact: true }).first().click();
+    await expect(editor.getByLabel("Case type", { exact: true })).toHaveValue("Functional");
+    await expect(editor.getByLabel("Source", { exact: true })).toHaveValue("Manual");
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator(".language-switcher").click();
+    await page.getByRole("button", { name: "新建用例", exact: true }).first().click();
+    await expect(editor.getByLabel("用例类型", { exact: true })).toHaveValue("功能");
+    await expect(editor.getByLabel("来源", { exact: true })).toHaveValue("人工创建");
+  });
+
+  test("English by default, with the user's explicit choice retained across reloads", async ({ page }, info) => {
+    await openBatch(page);
+    const language = page.locator("html");
+    const changeLanguage = page.locator(".language-switcher");
+    await expect(page.getByRole("tab", { name: "Case review", exact: true })).toBeVisible();
+    await expect(language).toHaveAttribute("lang", "en");
+    await page.getByRole("button", { name: "Edit Draft 2", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Case details" });
+    await expect(editor.getByLabel("Title", { exact: true })).toHaveValue("Join the waitlist for a book on loan");
+    await expect(editor.getByRole("button", { name: "Save and edit next" })).toBeEnabled();
+    await expect(editor).toContainText("Current request");
+    await page.screenshot({ path: info.outputPath("candidate-editor-en.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Results & review" }).click();
+    await page.getByRole("button", { name: "Edit Draft 2", exact: true }).click();
+    await expect(editor.getByRole("button", { name: "Save and edit next" })).toBeInViewport();
+    await page.screenshot({ path: info.outputPath("mobile-candidate-editor-en.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1560, height: 950 });
+    await changeLanguage.click();
+    await expect(language).toHaveAttribute("lang", "zh-CN");
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "用例审阅", exact: true })).toBeVisible();
+    await expect(language).toHaveAttribute("lang", "zh-CN");
+    await changeLanguage.click();
+    await expect(language).toHaveAttribute("lang", "en");
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "Case review", exact: true })).toBeVisible();
+    await expect(language).toHaveAttribute("lang", "en");
+  });
+});

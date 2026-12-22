@@ -9,6 +9,7 @@ from casepilot_agent.compact_generation import (
     BatchAudit,
     CaseContent,
     ContentBatch,
+    PointSemanticChecks,
     ReviewContentBatch,
 )
 from casepilot_agent.contracts import GenerationRequest
@@ -351,7 +352,7 @@ def test_parallel_fatal_error_stops_new_batches_and_joins_inflight(monkeypatch):
     assert set(calls) <= {1, 6}
 
 
-def test_action_without_observable_expectation_is_repaired():
+def test_setup_and_independent_checkpoints_survive_without_model_retry():
     attempts = []
 
     def independent(stage, instruction, payload, result_type, model_id):
@@ -360,19 +361,61 @@ def test_action_without_observable_expectation_is_repaired():
 
             return OutputQuantity()
         result = execute(stage, instruction, payload, result_type, model_id)
-        if issubclass(result_type, ContentBatch) and not attempts:
+        if issubclass(result_type, ContentBatch):
             attempts.append(payload["retry_attempt"])
-            for case in result.test_cases:
-                case.steps = [
-                    CaseStep(action="Open login", expected="Session is established"),
-                    CaseStep(action="Submit credentials", expected=""),
-                ]
+            row = result.test_cases[0].model_dump()
+            row.pop("preconditions")
+            row["steps"] = [
+                {"action": "Open login"},
+                {"action": " ", "expected": ""},
+                {"action": "Submit credentials", "expected": ""},
+                {"expected": "Session is established"},
+            ]
+            return result_type.model_validate({"test_cases": [row]})
         return result
 
     result = run(request(1), independent)
     assert result.quality.passed
     assert attempts == [0]
-    assert all(step.expected for step in result.test_cases[0].steps if step.action)
+    assert result.test_cases[0].preconditions == []
+    assert result.test_cases[0].steps == [
+        CaseStep(action="Open login", expected=""),
+        CaseStep(action="Submit credentials", expected=""),
+        CaseStep(action="", expected="Session is established"),
+    ]
+
+
+@pytest.mark.parametrize("size", [5, 100])
+def test_long_flows_keep_all_setup_and_checkpoints_through_review(size):
+    steps = [{"action": f"打开登录入口 {i}", "expected": ""} for i in range(size - 1)]
+    steps.append({"action": "提交凭据", "expected": "建立会话"})
+    setup = [f"测试账号 {i} 已注册" for i in range(50)]
+    row = {"title": "登录成功", "slot": 1, "steps": steps, "preconditions": setup}
+    reviewed = []
+
+    def generate(stage, instruction, payload, result_type, model_id):
+        if stage == "test_case.generated":
+            assert "建议用 1–4 行" in instruction and payload["retry_attempt"] == 0
+            return result_type.model_validate({"test_cases": [row]})
+        if result_type is PointSemanticChecks:
+            assert payload["test_cases"][0]["steps"] == steps
+            return PointSemanticChecks(checks=[{"slot": 1, "assertion_risks": ["核对会话"]}])
+        result = execute(stage, instruction, payload, result_type, model_id)
+        if result_type is BatchAudit:
+            assert payload["test_cases"][0]["steps"] == steps
+            reviewed.extend(item.step for item in result.reviews[0].assertions)
+        return result
+
+    case = GenerationPipeline(SimpleNamespace(name="scripted")).run(
+        request(1), context={}, answers={}, execute_stage=generate
+    ).test_cases[0]
+    assert reviewed == [size]
+    assert [step.model_dump() for step in case.steps] == steps
+    assert case.preconditions == setup
+    with pytest.raises(ValidationError):
+        CaseContent.model_validate({**row, "steps": [steps[0]] * 101})
+    with pytest.raises(ValidationError):
+        CaseContent.model_validate({**row, "preconditions": setup + ["多余条件"]})
 
 
 def test_count_requires_independent_allocation_not_recycling_confirmed_points():
@@ -532,7 +575,7 @@ def test_batch_configuration_preserves_coverage(size, concurrency, count):
 
             return OutputQuantity()
         calls.append(payload)
-        assert payload["prompt_version"] == "case-batch-v16-scoped-sources"
+        assert payload["prompt_version"] == "case-batch-v17-independent-checkpoints"
         assert payload["batch_count"] <= size
         return execute(stage, instruction, payload, result_type, model_id)
 
@@ -977,7 +1020,7 @@ def test_content_schema_allows_source_without_setup_requirements():
         "steps": [{"action": "查询该记录", "expected": "返回指定记录"}]})
     assert supported.preconditions == ["用户指定的测试租户已有一条记录"]
     schema = CaseContent.model_json_schema()["properties"]["preconditions"]
-    assert schema.get("minItems", 0) == 0 and schema["maxItems"] == 12
+    assert schema.get("minItems", 0) == 0 and schema["maxItems"] == 50
 
 
 def test_empty_preconditions_pass_production_postprocessing_but_blank_entries_do_not():

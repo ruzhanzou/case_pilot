@@ -1,0 +1,102 @@
+import { expect, test, type Page } from "@playwright/test";
+
+test.use({ viewport: { width: 1600, height: 960 } });
+
+const points = [
+  { id: "p1", point: "预约可借图书", status: "covered", reason: "已有成功预约场景", refs: ["asset:book"] },
+  { id: "p2", point: "取消预约", status: "partial", reason: "缺少库存恢复校验", refs: ["asset:book"] },
+  { id: "p3", point: "拒绝重复预约", status: "missing", reason: "未找到重复提交场景", refs: [] },
+  { id: "p4", point: "预约自动过期", status: "unknown", reason: "过期时长尚未确定", refs: [] },
+];
+
+async function openConversation(page: Page, scenario: "current" | "superseded" | "other-collection") {
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  const collection = { id: "books", space_id: "space", name: "图书预约", lifecycle_status: "maintenance",
+    case_count: 1, mind_map_notes: [] };
+  const source = { id: "book", case_key: "LIB-01", title: "预约成功后取消", module: "预约", priority: "P1",
+    case_type: "功能", tags: [], source_refs: [], preconditions: [], source: "manual",
+    steps: [{ action: "取消预约", expected: "预约记录已取消" }], current_revision_id: "r1",
+    revision_number: 1, collection_ids: [collection.id] };
+  const selection = { schema_version: 1, version: 3, targets: [], items: [] };
+  const events = [{ kind: "coverage", at: "2026-01-01T12:00:00Z", count: points.length }];
+  if (scenario === "superseded") events.push({ kind: "search", at: "2026-01-01T12:01:00Z", count: 1 });
+  const coverage = { id: "report", selection_version: selection.version, points, observed_count: 1,
+    partial_search: false, sources: [{ ref: "asset:book", version: "r1", title: source.title }] };
+  const flowId = scenario === "other-collection" ? "other" : collection.id;
+  const workspace = {
+    id: "conversation", space_id: collection.space_id, collection_id: collection.id, status: "active",
+    context: { active_view: "plan", phase: "maintenance", workbench_selection: selection,
+      codex_flows: { [flowId]: { events, coverage } } },
+    messages: [], candidates: [], workflow_runs: [], test_briefs: [], operation_history: [],
+  };
+  const submissions: unknown[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    let data: unknown = [];
+    if (path.endsWith("/auth/me")) data = { id: "user", display_name: "QA",
+      spaces: [{ id: "space", name: "图书馆", role: "owner" }] };
+    else if (path.endsWith("/generation-models")) data = { workbench_agent_enabled: true,
+      models: [{ id: "auto", label: "Auto", provider: "Codex App Server" }], default_model_id: "auto" };
+    else if (path.endsWith("/collections")) data = [collection];
+    else if (path.endsWith("/collections/books")) data = collection;
+    else if (path.endsWith("/test-cases")) data = [source];
+    else if (path.endsWith("/messages") && request.method() === "POST") {
+      submissions.push(request.postDataJSON());
+      data = { conversation_id: workspace.id, intent: "KNOWLEDGE_QA", action: { type: "workbench_agent" },
+        assistant_message: { id: "reply", role: "assistant", content: "收到", metadata: {}, citations: [], status: "completed" } };
+    } else if (path.endsWith("/conversations/conversation") || path.endsWith("/workspaces/conversation")) {
+      data = workspace;
+    }
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/workbench/conversations/conversation");
+  return { selection, submissions };
+}
+
+test("restore all test points, keep them across tabs and only submit gaps on confirmation", async ({ page }) => {
+  const { submissions } = await openConversation(page, "current");
+  const plan = page.getByRole("tab", { name: "测试计划" });
+  const report = page.getByRole("region", { name: "测试点", exact: true });
+  await expect(plan).toHaveAttribute("aria-selected", "true");
+  await expect(report.getByRole("heading")).toHaveText("测试点 · 4");
+  await expect(report.getByRole("listitem")).toHaveText(points.map((point, i) =>
+    point.point + ["已覆盖", "部分覆盖", "缺失", "待确认"][i] + point.reason));
+  const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2", exact: true });
+  await expect(confirm).toBeEnabled();
+  await page.getByRole("tab", { name: "查询用例" }).click();
+  await expect(report).toBeHidden();
+  await plan.click();
+  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  expect(submissions).toEqual([]);
+  await confirm.click();
+  await expect.poll(() => submissions).toEqual([expect.objectContaining({
+    workbench_action: "fill_gaps", coverage_report_id: "report", selection_version: 3,
+  })]);
+});
+
+test("a changed selection keeps the report readable but blocks draft generation", async ({ page }) => {
+  const { selection, submissions } = await openConversation(page, "current");
+  const report = page.getByRole("region", { name: "测试点", exact: true });
+  const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2" });
+  await expect(confirm).toBeEnabled();
+  selection.version++;
+  await page.reload();
+  await expect(report.getByRole("status")).toContainText("选择范围已变化");
+  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(confirm).toBeDisabled();
+  expect(submissions).toEqual([]);
+});
+
+for (const scenario of ["superseded", "other-collection"] as const) {
+  test(`${scenario} reports cannot take over the active plan or trigger generation`, async ({ page }) => {
+    const { submissions } = await openConversation(page, scenario);
+    const plan = page.getByRole("tab", { name: "测试计划" });
+    await expect(plan).toHaveAttribute("aria-selected", "false");
+    await plan.click();
+    await expect(plan).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("region", { name: "测试点", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
+    expect(submissions).toEqual([]);
+  });
+}

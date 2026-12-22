@@ -1,4 +1,4 @@
-"""Codex review-only formal case proposals using the existing workbench workflow."""
+"""Codex review-only case proposals using the existing workbench workflow."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ strings. For a single action: {"steps":["准备审阅"],"plan_actions":["CASE_MO
 "CASE_DELETE" for deletion). Do not use tool names or objects inside plan_actions.
 These tools only prepare existing review
 artifacts; edits and deletions require the separate human confirmation in the workspace.
+To discard private drafts, query_candidates and select their exact observed versions,
+then prepare_delete for those drafts only. Never mix drafts with formal cases.
 For vague requests, ask a clarifying question instead of proposing a broader scope.
 """
 
@@ -27,11 +29,11 @@ class FormalCasePrepareArguments(DomainPrepareArguments):
     base_version: int = Field(ge=0, description="Observed workbench selection version.")
     sources: list[AgentSourceIdentity] = Field(
         min_length=1, max_length=100,
-        description="Exact observed asset refs and revisions within the formal selection.",
+        description="Observed asset refs and revisions, or draft refs and versions for discard.",
     )
 
 
-def formal_case_tools(bridge):
+def formal_case_tools(bridge, revisions):
     def handler(intent):
         def prepare(raw):
             try:
@@ -50,12 +52,22 @@ def formal_case_tools(bridge):
             state = selection_state(bridge.conversation)
             if state is None or state["version"] != args.base_version:
                 return {"error_code": "workbench_selection_version_conflict", "applied": False}
+            requested = {item.ref: item.version for item in args.sources}
+            if intent == "CASE_DELETE" and payload.target_candidate_snapshots:
+                drafts = {
+                    f"candidate:{item.ref}": item.version
+                    for item in payload.target_candidate_snapshots
+                }
+                if (payload.target_scope != "selected" or len(requested) != len(args.sources)
+                        or requested != {ref: str(version) for ref, version in drafts.items()}
+                        or not revisions.matches_observed_selection(payload, drafts)):
+                    return {"error_code": "query_and_select_exact_candidates", "applied": False}
+                return bridge.prepare(intent, plan=args.plan)
             targets = {f"asset:{target}" for target in payload.target_case_ids}
             resolved = {
                 item["ref"]: item["version"]
                 for item in state["items"] if item["ref"] in targets and item["kind"] == "asset"
             }
-            requested = {item.ref: item.version for item in args.sources}
             if (not targets or payload.target_scope != "selected"
                     or payload.target_candidate_snapshots or len(requested) != len(args.sources)
                     or targets != set(resolved) or resolved != requested):
@@ -75,8 +87,8 @@ def formal_case_tools(bridge):
         ),
         CodexTool(
             "prepare_delete",
-            "Prepare soft deletion review for exactly selected formal test cases, not application. "
-            "Never deletes cases or collections in this tool call.",
+            "Prepare a review for soft deletion of selected formal cases OR discard of selected "
+            "drafts. Never deletes cases or collections in this tool call.",
             schema, handler("CASE_DELETE"), effect="prepare",
         ),
     ]

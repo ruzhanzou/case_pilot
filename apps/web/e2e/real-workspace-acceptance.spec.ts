@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import type { TestCaseDto, ConversationDto, WorkspaceCandidateDto } from '../lib/casepilot-api';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -43,8 +44,18 @@ test('real chat → review → mind map → confirmed changes → generation', a
   const save = () => writeFileSync(`${evidence}/result.json`, JSON.stringify({ collection, conversation_id: cid, url: `http://localhost:3105/workbench/collections/${collection.id}`, records, errors }, null, 2));
   save();
   async function send(content: string, intent: string) {
-    const removers = page.getByRole('button', { name: /Remove rewrite target|移除修改目标/ });
-    while (await removers.count()) await removers.first().click();
+    const views = page.locator('.principle-viewbar');
+    const previousView = (await views.locator('button.is-active').innerText()).trim();
+    const wasCases = /^(Test cases|测试用例)$/.test(previousView);
+    const wasMap = wasCases && await page.getByRole('tab', { name: /^(Mind map|用例脑图)$/ }).getAttribute('aria-selected') === 'true';
+    await openCaseView(page, 'list');
+    const filters = page.locator('.workbench-case-filter');
+    await expect(filters).toBeVisible();
+    const clear = filters.getByRole('button', { name: /^(Clear selection|Clear drafts selected for revision or reference|清空选择|清空改写和参考选择)$/ });
+    if (await clear.isVisible()) await clear.click();
+    await expect(clear).toHaveCount(0);
+    if (wasMap) await openCaseView(page, 'map');
+    else if (!wasCases) await views.getByRole('button', { name: previousView, exact: true }).click();
     await page.locator('.principle-composer textarea').fill(content);
     const responsePromise = page.waitForResponse(r => r.url().includes(`/conversations/${cid}/messages`) && r.request().method() === 'POST');
     await page.locator('.principle-composer button[type="submit"]').click();
@@ -102,7 +113,7 @@ test('real chat → review → mind map → confirmed changes → generation', a
   expect(modified.find((c: TestCaseDto) => c.id === cases[2].id).title).toBe('库存不足时拒绝创建订单');
   expect(modified.find((c: TestCaseDto) => c.id === cases[2].id).revision_number).toBe(cases[2].revision_number + 1);
   expect(modified.filter((c: TestCaseDto) => c.id !== cases[2].id)).toEqual(cases.slice(0, 2));
-  await page.getByRole('button', { name: /Mind map|用例脑图/, exact: true }).click();
+  await openCaseView(page, 'map');
   await expect(page.locator(`[data-id="case-${cases[2].id}"]`)).toContainText('库存不足时拒绝创建订单');
 
   await send(`删除用例 ${cases[1].case_key}，保留其他全部用例。`, 'CASE_DELETE');
@@ -112,7 +123,7 @@ test('real chat → review → mind map → confirmed changes → generation', a
   await expect(review).toHaveCount(0);
   expect((await readCases()).map((c: TestCaseDto) => c.id).sort()).toEqual([cases[0].id, cases[2].id].sort());
   await page.reload();
-  await page.getByRole('button', { name: /Mind map|用例脑图/, exact: true }).click();
+  await openCaseView(page, 'map');
   await expect(page.locator(`[data-id="case-${cases[1].id}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-id="case-${cases[2].id}"]`)).toContainText('库存不足时拒绝创建订单');
   records.push({ check: 'modify-delete-confirmation-and-reload', passed: true }); save();
@@ -130,7 +141,7 @@ test('real chat → review → mind map → confirmed changes → generation', a
   await page.getByRole('button', { name: /Add selected|纳入已选用例/, exact: true }).click();
   await expect.poll(async () => (await readCases()).length).toBe(2 + generatedState.candidates.filter((c: WorkspaceCandidateDto) => c.included).length);
   await expect(page).toHaveURL(new RegExp(collection.id));
-  await page.getByRole('button', { name: /Mind map|用例脑图/, exact: true }).click();
+  await openCaseView(page, 'map');
   await page.reload();
   await expect(page.locator('.principle-workbench')).toBeVisible();
   await page.screenshot({ path: `${evidence}/04-final-workspace.png`, fullPage: true });

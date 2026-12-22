@@ -51,12 +51,13 @@ for (const saved of [false, true]) {
     await expect(page.getByRole("alert")).toContainText("用例选择未能保存");
     await expect(b).not.toBeChecked();
     await expect(a).toBeChecked({ checked: saved });
-    const pins = page.locator(".principle-target-context");
-    if (saved) await expect(pins).toContainText(first.title);
-    else await expect(pins).toHaveCount(0);
+    const selected = page.locator(".principle-case-row").filter({ has: page.getByRole("checkbox", { name: /^选择 LIB-/, checked: true }) });
+    await expect(selected).toHaveCount(saved ? 1 : 0);
+    if (saved) await expect(selected).toContainText(first.title);
+    await expect(page.locator(".principle-composer .principle-target-context")).toHaveCount(0);
 
     const sent = page.waitForResponse(r => r.url() === api + path + "/messages" && r.request().method() === "POST");
-    const input = page.locator(".principle-composer textarea");
+    const input = page.getByRole("textbox", { name: "对话消息", exact: true });
     await input.fill(saved ? "只查询选中用例的标题，不要修改。" : "查询当前集合用例数量，不要修改。");
     await input.press("Enter");
     const response = await sent;

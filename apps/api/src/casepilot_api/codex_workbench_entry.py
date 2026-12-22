@@ -34,22 +34,31 @@ results. Drafts and proposals require separate human approval. Never claim execu
 _READ = """Prefer search_case_assets for discovery, get_case_asset for details. Asset IDs are
 ref without asset: and version is revision_id. Use scope=selection for selected cases.
 Display the observed case_key as the case number. Never use internal UUIDs as numbers.
+For a case lookup or list request return kind=action, effect=read after querying.
+For questions answered using case data as background return kind=answer instead.
 """
 _EVIDENCE = """Read relevant attachments before drafting. Inspect required screenshots first.
 Cite I- IDs for visible facts and document excerpts for behavior. Never substitute sample
 names or counts for unreadable UI. If a required detail cannot be read, ask for that
 specific detail instead of staging guesses. Flag conflicts. Do not infer product rules.
 """
-_GENERATE = """For a requested new batch use the draft tool. Read selected examples before
-reference=true. Use existing coverage for follow-ups. Supply gap_ids only for missing or
-partial points. Zero gaps means no supplement. Never replace a draft by adding a batch.
+_GENERATE = """For an independent new batch, including the next numbered batch, use the
+draft tool directly once required inputs are available. No coverage analysis is needed.
+Read selected examples before reference=true. Use existing coverage for gap-filling
+follow-ups. Supply gap_ids only for missing or partial points. Zero gaps means no
+supplement. Never replace a draft by adding a batch.
 Respect the requested number of NEW cases. For a target total, query current cases in
 scope and add only the difference. Do not count examples, steps or business values.
 Never pad with duplicates or unsupported expectations. If evidence cannot support the
-count, explain the gap. Each draft must be independently runnable with 1–4 steps.
-Use priority P0, P1 or P2. Combine setup actions when necessary. Make initial data
-explicit for exact totals. Give every step an observable expected result. Put evidence
-IDs only in structured citation fields. Use readable titles and filenames in review notes.
+count, explain the gap. Each draft must be independently runnable. Prefer 1–4 steps
+for simple cases and keep the necessary steps for longer scenarios.
+Use priority P0, P1 or P2. Make initial data explicit for exact totals. Each case needs
+at least one action and one observable result. Setup actions without a separate result
+use expected="" and evidence_ids=[]. Cite every non-empty expected result in evidence_ids
+only. Use readable titles and filenames in review notes.
+Once the draft tool returns status=staged, finish immediately with kind=action,
+effect=prepare and its receipt ID. Make no further tool calls. Re-reading drafts
+cannot verify this batch because it is saved only after the turn completes.
 """
 _REVISE = """To edit private drafts query_candidates (scope=selection if selected), then
 revise_case_drafts in place using the latest observed numeric versions. For local edits
@@ -57,8 +66,9 @@ prefer step_updates with zero-based step_index. Omit unchanged fields. Preserve 
 edits, independent checks and citations. Use full steps for insertions, deletions,
 reordering or regeneration. Retain voice turn order, triggers and timing definitions.
 """
-_COVERAGE = """Compare requirements against actual case steps. Record findings via
-analyze_coverage after querying assets. Clarify unsupported expectations.
+_COVERAGE = """When asked to analyze coverage, compare requirements against actual case
+steps. Record findings via analyze_coverage after querying assets. Clarify unsupported
+expectations.
 """
 _INSTRUCTIONS = _BASE + _READ + _EVIDENCE + _COVERAGE + _GENERATE + _REVISE + """
 For multi-step requests outline_work once before starting. Only declare public steps,
@@ -80,7 +90,7 @@ _SHORTCUTS = {
     "reference_excel": _EVIDENCE + _GENERATE + """
 Use read_attachment_evidence to read the attached Excel examples. Use their format and
 coverage as references. Set excel_reference_id on each case to a returned Excel
-evidence_id. For each step cite REQ-1 for current user rules or the actual supporting
+evidence_id. For each expectation cite REQ-1 for current user rules or the actual supporting
 specification in evidence_ids. Never cite a style example as proof of an expected result.
 No case selection is required. Do not copy cases.
 """,
@@ -182,7 +192,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         drafts.evidence_tool(),
         *case_asset_tools(bridge),
         *(review_only(tool) if tool.effect == "prepare" else tool
-          for tool in [*formal_case_tools(bridge), *execution.tools()]),
+          for tool in [*formal_case_tools(bridge, revisions), *execution.tools()]),
     ]
     if images := drafts.images.list():
         messages.insert(-1, {"role": "system_observation", "available_screenshots": images})

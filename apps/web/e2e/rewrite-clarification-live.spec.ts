@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { writeFileSync } from 'node:fs';
 import type { ConversationTurnDto, TestCaseDto, CaseChangeSetDto } from '../lib/casepilot-api';
 
@@ -110,7 +111,7 @@ test('unresolved scope keeps direction and resumes after choosing a case', async
   expect(reply.assistant_message?.metadata.modification_confirmation).not.toBe(true);
   expect(await s.read()).toEqual(s.originals);
   await page.reload();
-  await page.getByRole('button', { name: '用例列表', exact: true }).click();
+  await openCaseView(page, 'list');
   const row = page.locator('.principle-case-row').filter({ hasText: s.originals[0].title });
   await row.getByRole('checkbox').check();
   const result = await send(page, '');
@@ -129,7 +130,7 @@ test('changed selection requires a fresh preview and saves only the reconfirmed 
   expect(first.assistant_message?.metadata.modification_confirmation).toBe(true);
   expect(new Set(first.assistant_message?.target_case_ids)).toEqual(new Set(s.originals.map(c => c.id)));
   await page.reload();
-  await page.getByRole('button', { name: '用例列表', exact: true }).click();
+  await openCaseView(page, 'list');
   const row = page.locator('.principle-case-row').filter({ hasText: s.originals[1].title });
   await row.getByRole('checkbox').uncheck();
   await expect(row.getByRole('checkbox')).not.toBeChecked();
@@ -195,7 +196,7 @@ test('clearing selected cases blocks confirmation and cancellation leaves cases 
     first = await response.json();
   }
   expect(first.assistant_message?.metadata.modification_confirmation).toBe(true);
-  await page.getByRole('button', { name: '用例列表', exact: true }).click();
+  await openCaseView(page, 'list');
   await page.locator('.principle-case-row').filter({ hasText: s.originals[0].title }).getByRole('checkbox').uncheck();
   const requests: string[] = [];
   page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/resume')) requests.push(request.url()); });

@@ -25,10 +25,10 @@ def run(req, stage):
     )
 
 
-def test_compact_schema_pairs_actions_without_changing_shared_editing_schema():
+def test_compact_and_editing_schemas_allow_independent_checkpoints():
     for result_type in (ReviewContentBatch, BatchAudit):
         schema = json.dumps(result_type.model_json_schema(), ensure_ascii=False)
-        assert "同一行填写" in schema and "无对应项时留空" not in schema
+        assert CaseStep.model_fields["expected"].description in schema
     assert "无对应项时留空" in CaseStep.model_fields["expected"].description
 
 
@@ -109,11 +109,11 @@ def test_local_failures_skip_model_review_and_only_retry_invalid_slots(count):
             batches.append(payload["batch_slots"])
             if not payload["retry_attempt"]:
                 result.test_cases[0].steps[0].expected = "符合预期。"
-                result.test_cases[1].steps.append(CaseStep(action=" ", expected=" "))
+                result.test_cases[1].steps = [CaseStep(action="提交", expected=" ")]
             else:
                 assert payload["validation_feedback"] == {
                     1: "vague_test_validation",
-                    2: "empty_case_step",
+                    2: "empty_case_operations_or_expectations",
                 }
         return result
 

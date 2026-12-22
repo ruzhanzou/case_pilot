@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { expectExcelRewrite } from './expect-excel-rewrite';
 import { readFileSync } from 'node:fs';
 
 test.skip(!process.env.CASEPILOT_SAVED_EXCEL_FIXTURE, 'Requires a persisted synthetic Excel acceptance fixture');
@@ -12,14 +13,6 @@ test('applied candidate review opens updated candidates after reload', async ({ 
   expect(login.ok()).toBeTruthy();
   await page.goto(`/workbench/collections/${fixture.collection_id}`);
   await page.getByRole('button', {name: '查看更新后的候选', exact: true}).click();
-  const candidates = page.getByTestId('workspace-case-sources');
-  await expect(candidates).toBeVisible();
-  await expect(candidates).toContainText('旧版用例.xlsx');
-  await expect(candidates).toContainText('参考改写');
-  // Source identity lives in expandable provenance, not raw internal JSON.
-  const source = candidates.getByTestId('case-source-details').filter({hasText: '旧版用例.xlsx'});
-  await candidates.locator(':scope > details').filter({hasText: 'OLD-001'}).locator(':scope > summary').click();
-  await source.locator('summary').click();
-  await expect(source).toContainText('OLD-001');
+  await expectExcelRewrite(page);
   await page.screenshot({path: info.outputPath('updated-candidates.png'), fullPage: true});
 });

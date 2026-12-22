@@ -13,7 +13,9 @@ type CaseEditorDialogProps = {
   inline?: boolean;
   saving: boolean;
   onClose: () => void;
-  onSave: (input: TestCaseInput) => Promise<void>;
+  onSave: (input: TestCaseInput, next?: boolean) => Promise<void>;
+  onNext?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 type EditableStep = {
@@ -41,8 +43,12 @@ export function CaseEditorDialog({
   saving,
   onClose,
   onSave,
+  onNext,
+  onDirtyChange,
 }: CaseEditorDialogProps) {
-  const { pick } = useI18n();
+  const { pick, t } = useI18n();
+  // Keep a language change from marking an untouched form as edited.
+  const [defaults] = useState(() => ({ type: t("case.defaultType"), source: t("case.manualSource") }));
   const [caseKey, setCaseKey] = useState(testCase?.case_key ?? "");
   const [title, setTitle] = useState(testCase?.title ?? "");
   const [description, setDescription] = useState(testCase?.description ?? "");
@@ -50,9 +56,9 @@ export function CaseEditorDialog({
   const [priority, setPriority] = useState<TestCaseInput["priority"]>(
     testCase?.priority ?? "P1",
   );
-  const [caseType, setCaseType] = useState(testCase?.case_type ?? "功能");
+  const [caseType, setCaseType] = useState(testCase?.case_type ?? defaults.type);
   const [tags, setTags] = useState(testCase?.tags.join("，") ?? "");
-  const [source, setSource] = useState(testCase?.source ?? "人工创建");
+  const [source, setSource] = useState(testCase?.source ?? defaults.source);
   const nextPreconditionId = useRef(0);
   const [preconditions, setPreconditions] = useState<EditablePrecondition[]>(() =>
     testCase?.preconditions.length
@@ -77,9 +83,9 @@ export function CaseEditorDialog({
     description: testCase?.description ?? "",
     module: testCase?.module ?? initialModule ?? "",
     priority: testCase?.priority ?? "P1",
-    caseType: testCase?.case_type ?? "功能",
+    caseType: testCase?.case_type ?? defaults.type,
     tags: testCase?.tags.join("，") ?? "",
-    source: testCase?.source ?? "人工创建",
+    source: testCase?.source ?? defaults.source,
     preconditions: testCase?.preconditions.length
       ? testCase.preconditions
       : [""],
@@ -101,6 +107,8 @@ export function CaseEditorDialog({
   });
   const isDirty = initialSnapshot !== currentSnapshot;
 
+  useEffect(() => { onDirtyChange?.(isDirty); }, [isDirty, onDirtyChange]);
+
   useEffect(() => {
     if (!isDirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -111,6 +119,7 @@ export function CaseEditorDialog({
   }, [isDirty]);
 
   const requestClose = () => {
+    if (saving) return;
     if (
       isDirty &&
       !window.confirm(
@@ -127,6 +136,9 @@ export function CaseEditorDialog({
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
+    const next = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next";
+    if (next && !isDirty && onNext) return onNext();
     setError("");
     const normalizedPreconditions = preconditions
       .map((item) => item.value.trim())
@@ -151,22 +163,26 @@ export function CaseEditorDialog({
       );
       return;
     }
-    await onSave({
-      case_key: caseKey.trim() || undefined,
-      title: title.trim(),
-      description: description.trim(),
-      module: module.trim(),
-      priority,
-      case_type: caseType.trim() || "功能",
-      tags: tags
-        .split(/[,，]/)
-        .map((tag) => tag.trim())
-        .filter(Boolean),
-      preconditions: normalizedPreconditions,
-      steps: normalizedSteps,
-      source: source.trim() || "人工创建",
-      source_refs: testCase?.source_refs,
-    });
+    try {
+      await onSave({
+        case_key: caseKey.trim() || undefined,
+        title: title.trim(),
+        description: description.trim(),
+        module: module.trim(),
+        priority,
+        case_type: caseType.trim() || defaults.type,
+        tags: tags
+          .split(/[,，]/)
+          .map((tag) => tag.trim())
+          .filter(Boolean),
+        preconditions: normalizedPreconditions,
+        steps: normalizedSteps,
+        source: source.trim() || defaults.source,
+        source_refs: testCase?.source_refs,
+      }, next);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : pick("Save failed", "保存失败"));
+    }
   };
 
   const dialog = (
@@ -200,7 +216,13 @@ export function CaseEditorDialog({
           </button>
         </header>
 
-        <form className="case-editor__form" onSubmit={submit}>
+        <form className="case-editor__form" onSubmit={submit} onKeyDown={event => {
+          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+            event.preventDefault();
+            if (!event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
+                !saving && (!testCase || isDirty)) event.currentTarget.requestSubmit();
+          }
+        }}>
           <div className="case-editor__grid">
             <label>
               {pick("Case ID", "用例编号")}
@@ -334,22 +356,26 @@ export function CaseEditorDialog({
             <CaseContentFields steps={steps} onChange={rows => setSteps(rows.map((row, index) => ({ ...row, clientId: `content-${index}` })))} />
           </fieldset>
 
-          {error && <div className="management-inline-error">{error}</div>}
-
           <footer className="management-modal__footer">
-            <button type="button" className="management-button" onClick={requestClose}>
+            {error && <div role="alert" className="management-inline-error">{error}</div>}
+            <button type="button" disabled={saving} className="management-button" onClick={requestClose}>
               {pick("Cancel", "取消")}
             </button>
             <button
               type="submit"
               className="management-button management-button--primary"
-              disabled={saving}
+              disabled={saving || (inline && !isDirty)}
+              aria-keyshortcuts="Control+s Meta+s"
+              title={pick("Save (Ctrl/⌘ + S)", "保存 (Ctrl/⌘ + S)")}
             >
               {saving && <LoaderCircle className="auth-spinner" size={16} />}
               {testCase
                 ? pick("Save as new revision", "保存为新版本")
                 : pick("Create test case", "创建用例")}
             </button>
+            {onNext && <button type="submit" value="next" disabled={saving} className="management-button">
+              {isDirty ? pick("Save and next", "保存并下一条") : pick("Next case", "下一条")}
+            </button>}
           </footer>
         </form>
       </section>

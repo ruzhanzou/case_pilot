@@ -162,6 +162,49 @@ def test_concrete_status_with_normal_text_and_unpaired_steps_remain_valid():
     assert result.step_evidence_ids == (((), ("REQ-1",)),)
 
 
+def test_format_cleanup_keeps_siblings_and_step_evidence_without_filling_in_product_facts():
+    original = valid_output()["cases"][0]
+    row = {
+        **original,
+        "title": "现场命中主题发起提醒",
+        "priority": " p0 ",
+        "tags": None,
+        "preconditions": ["", "设备已连接", " "],
+        "steps": [
+            {"action": "开启录音", "expected": None, "evidence_ids": None},
+            {},
+            {"action": "现场说出主题句", "expected": ""},
+            {"action": " ", "expected": " ", "evidence_ids": []},
+            {"action": None, "expected": "产生提醒事件", "evidence_ids": ["REQ-1"]},
+        ],
+    }
+    result = validate_generation_output({"cases": [original, row]}, request())
+    first, second = result.cases
+    assert first.title == original["title"] and second.priority.value == "P0"
+    assert not second.tags and second.preconditions == ["设备已连接"]
+    assert [(s.action, s.expected) for s in second.steps] == [
+        ("开启录音", ""), ("现场说出主题句", ""), ("", "产生提醒事件"),
+    ]
+    assert result.step_evidence_ids == ((("REQ-1", "SPEC-2"),), ((), (), ("REQ-1",)))
+    assert result.review_notes == []
+
+
+@pytest.mark.parametrize("steps", [
+    [{}],
+    [{"action": "开启录音"}],
+    [{"expected": "产生提醒事件", "evidence_ids": ["REQ-1"]}],
+    [{"action": "发言", "expected": "产生提醒事件"}],
+    [{"action": "发言", "expected": "产生提醒事件", "evidence_ids": ["REQ-1"]},
+     {"evidence_ids": ["REQ-1"]}],
+    [{"action": "发言", "expected": "产生提醒事件", "evidence_ids": ["REQ-1"]},
+     {"status": "approved"}],
+])
+def test_missing_content_dangling_citations_and_extra_fields_are_not_padding(steps):
+    row = {**valid_output()["cases"][0], "steps": steps}
+    with pytest.raises(VoiceGenerationError):
+        validate_generation_output({"cases": [row]}, request())
+
+
 def test_duplicate_execution_warns_without_losing_cases_or_provenance():
     output = valid_output()
     first = output["cases"][0]
@@ -248,5 +291,24 @@ def test_transport_entrypoint_starts_thread_and_uses_schema():
     result = generate_voice_cases(FakeServer(), request())
     assert len(result.cases) == 1
     dumped = result.cases[0].model_dump(mode="json")
+    assert len(CaseDraft.model_validate({**dumped, "steps": dumped["steps"] * 5}).steps) == 5
     with pytest.raises(ValidationError):
-        CaseDraft.model_validate({**dumped, "steps": dumped["steps"] * 5})
+        CaseDraft.model_validate({**dumped, "steps": dumped["steps"] * 101})
+
+
+def test_generated_steps_and_setup_use_management_limits_without_truncating_evidence():
+    schema = request().output_schema["$defs"]["_Case"]["properties"]
+    assert schema["steps"]["maxItems"] == 100 and schema["preconditions"]["maxItems"] == 50
+    output = valid_output()
+    row = output["cases"][0]
+    row["preconditions"] = [f"准备样本 {i}" for i in range(50)]
+    row["steps"] = [{"action": f"选择样本 {i}"} for i in range(99)] + row["steps"]
+    result = validate_generation_output(output, request())
+    assert len(result.cases[0].steps) == 100
+    assert result.cases[0].preconditions == row["preconditions"]
+    assert result.step_evidence_ids[0] == ((),) * 99 + (("REQ-1", "SPEC-2"),)
+    for field in ("steps", "preconditions"):
+        row[field].append(row[field][0])
+        with pytest.raises(VoiceGenerationError, match="generation_output_invalid"):
+            validate_generation_output(output, request())
+        row[field].pop()

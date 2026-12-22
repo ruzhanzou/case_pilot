@@ -80,7 +80,7 @@ type MindMapNodeData = {
   isRewriteTarget?: boolean;
   showRewriteBadge?: boolean;
   rewriteStatus?: "selected" | "running" | "review" | "applied";
-  onCreateCase: (module?: string) => void;
+  onCreateCase?: (module?: string) => void;
   onCancelDraft?: () => void;
   onSaveDraft?: (input: TestCaseInput) => Promise<void>;
   onEditCase: (caseId: string) => void;
@@ -107,7 +107,7 @@ const MindMapCard = memo(function MindMapCard({
   data,
   selected,
 }: NodeProps<MindMapNode>) {
-  const { pick } = useI18n();
+  const { pick, t } = useI18n();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -169,9 +169,10 @@ const MindMapCard = memo(function MindMapCard({
     }
   };
 
-  const canQuickAdd = data.kind !== "detail" && data.kind !== "draft";
-  const quickAddLabel =
-    data.kind === "case"
+  const canQuickAdd = (data.onCreateCase || data.onCreateText) && data.kind !== "detail" && data.kind !== "draft";
+  const quickAddLabel = !data.onCreateCase
+    ? pick(`Add a text node under ${data.title}`, `在${data.title}下新增文本节点`)
+    : data.kind === "case"
       ? pick(`Add a test case after ${data.title}`, `在${data.title}后新增同模块用例`)
       : pick(`Add a test case under ${data.title}`, `在${data.title}下新增用例`);
   const rewriteLabel =
@@ -189,18 +190,18 @@ const MindMapCard = memo(function MindMapCard({
     const setup = draftSetup.split("\n").map((line) => line.trim()).filter(Boolean);
     const procedure = draftProcedure.split("\n").map((line) => line.trim()).filter(Boolean);
     const validation = draftValidation.split("\n").map((line) => line.trim()).filter(Boolean);
-    if (!title || !setup.length || !procedure.length || procedure.length !== validation.length) {
-      setSaveError(pick("Enter a title, setup, and matching procedure and validation lines", "请填写标题、前置条件，以及逐行对应的操作和预期结果"));
+    if (!title || !procedure.length || !validation.length) {
+      setSaveError(pick("Enter a title, at least one action and one checkpoint", "请填写标题、至少一项操作和一项校验点"));
       return;
     }
     setSaving(true);
     setSaveError("");
     try {
       await data.onSaveDraft({
-        title, description: draftDescription.trim(), module: draftModule.trim(), priority: "P1", case_type: "功能",
+        title, description: draftDescription.trim(), module: draftModule.trim(), priority: "P1", case_type: t("case.defaultType"),
         tags: [], preconditions: setup,
-        steps: procedure.map((action, index) => ({ action, expected: validation[index] })),
-        source: "人工创建",
+        steps: caseContentRows(draftProcedure, draftValidation),
+        source: t("case.manualSource"),
       });
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : pick("Save failed. Try again.", "保存失败，请重试"));
@@ -284,9 +285,9 @@ const MindMapCard = memo(function MindMapCard({
           <textarea autoFocus aria-label={pick("New case title", "新用例标题")} placeholder={pick("Case title", "用例标题")} value={draftTitle} onChange={(event) => setDraftTitle(event.target.value)} rows={2} />
           <textarea aria-label={pick("Case description (optional)", "用例描述（选填）")} placeholder={pick("Case description (optional)", "用例描述（选填）")} maxLength={4000} value={draftDescription} onChange={(event) => setDraftDescription(event.target.value)} rows={3} />
           <input aria-label={pick("Case module", "所属模块")} placeholder={pick("Module (optional)", "所属模块（可选）")} value={draftModule} onChange={(event) => setDraftModule(event.target.value)} />
-          <textarea aria-label="test_setup" placeholder={pick("Setup, one item per line", "前置条件，每行一条")} value={draftSetup} onChange={(event) => setDraftSetup(event.target.value)} rows={2} />
+          <textarea aria-label="test_setup" placeholder={pick("Setup (optional), one item per line", "前置条件（选填），每行一条")} value={draftSetup} onChange={(event) => setDraftSetup(event.target.value)} rows={2} />
           <textarea aria-label="test_procedure" placeholder={pick("Procedure, one step per line", "操作步骤，每行一条")} value={draftProcedure} onChange={(event) => setDraftProcedure(event.target.value)} rows={2} />
-          <textarea aria-label="test_validation" placeholder={pick("Expected result, one per step", "预期结果，与操作逐行对应")} value={draftValidation} onChange={(event) => setDraftValidation(event.target.value)} rows={2} />
+          <textarea aria-label="test_validation" placeholder={pick("Checkpoints, one per line", "用例校验点，每行一条")} value={draftValidation} onChange={(event) => setDraftValidation(event.target.value)} rows={2} />
           {saveError && <span role="alert">{saveError}</span>}
           <div className="case-map-node__draft-actions">
             <button type="button" onClick={data.onCancelDraft} disabled={saving}>{pick("Cancel", "取消")}</button>
@@ -391,7 +392,7 @@ const MindMapCard = memo(function MindMapCard({
               {saveError && <span role="alert">{saveError}</span>}
             </form>
           ) : <>
-            <button type="button" onClick={() => { setAddMenu(false); data.onCreateCase(data.module); }}>{pick("New test case", "新建用例")}</button>
+            {data.onCreateCase && <button type="button" onClick={() => { setAddMenu(false); data.onCreateCase?.(data.module); }}>{pick("New test case", "新建用例")}</button>}
             <button type="button" disabled={!data.onCreateText} onClick={() => setAddingText(true)}>{pick("New text node", "新建文本节点")}</button>
           </>}
         </div>
@@ -402,7 +403,7 @@ const MindMapCard = memo(function MindMapCard({
           className="case-map-node__quick-add nodrag"
           aria-label={quickAddLabel}
           aria-expanded={addMenu}
-          title={data.kind === "case" ? pick("Add sibling test case", "新增同级用例") : pick("Add test case", "新增用例")}
+          title={quickAddLabel}
           onClick={(event) => {
             event.stopPropagation();
             setAddMenu((value) => !value);
@@ -551,7 +552,7 @@ type CaseMindMapProps = {
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
   onSelectCase: (caseId: string, source: "navigation" | "node") => void;
-  onCreateCase: (module?: string) => void;
+  onCreateCase?: (module?: string) => void;
   onCreateCaseInline?: (input: TestCaseInput) => Promise<void>;
   onEditCase: (testCase: TestCaseDto) => void;
   onSaveCase?: (testCase: TestCaseDto, input: TestCaseInput) => Promise<void>;
@@ -661,7 +662,7 @@ export function CaseMindMap({
     } finally { notesSaving.current = false; }
   }, [collection.id, pick]);
   const [draft, setDraft] = useState<{ module: string; parentId: string } | null>(null);
-  const startCreateCase = useCallback((module?: string) => {
+  const handleCreateCase = useCallback((module?: string) => {
     if (!onCreateCaseInline) {
       onCreateCase(module);
       return;
@@ -671,6 +672,7 @@ export function CaseMindMap({
     const moduleExists = cases.some((item) => isModuleWithin(item.module || "未分类", moduleName));
     setDraft({ module: name, parentId: moduleExists ? moduleNodeId(moduleName) : "collection-root" });
   }, [cases, onCreateCase, onCreateCaseInline]);
+  const startCreateCase = createCaseProp || onCreateCaseInline ? handleCreateCase : undefined;
   const saveDraft = useCallback(async (input: TestCaseInput) => {
     if (!onCreateCaseInline) return;
     await onCreateCaseInline(input);
@@ -941,7 +943,8 @@ export function CaseMindMap({
         position: { x: 290 + (path.length - 1) * 250, y: (branch.top + branch.bottom) / 2 - moduleHeight(moduleName.split("/").at(-1)!) / 2 },
         data: {
           kind: "module",
-          title: moduleName.split("/").at(-1)!,
+          title: moduleName === "未分类" && groupedCases.get(moduleName)?.every(row => !row.module.trim())
+            ? pick("Uncategorized", "未分类") : moduleName.split("/").at(-1)!,
           eyebrow: pick(`${branch.count} test cases`, `${branch.count} 条用例`),
           module: moduleName === "未分类" ? "" : moduleName,
           leavesHidden: branch.leaves.every((name) => hiddenLeafModules.has(name)),

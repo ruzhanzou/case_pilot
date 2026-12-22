@@ -285,7 +285,8 @@ def generate_with_phases(
         payload = {
             "task": "Produce case drafts only for supported points. Link every case to point_ids. "
             "Cover each issued point or explain the gap in review_notes. Each nonempty "
-            "expected needs evidence_ids from its linked points. Do not invent outcomes.",
+            "expected needs evidence_ids from its linked points. Do not invent outcomes. "
+            "Prefer 1–4 steps per case. Keep additional steps when the scenario requires them.",
             "scope": source["requirement"], "points": target_points,
             "evidence": [item for item in source["evidence"] if item["id"] in relevant_ids],
             "max_cases": request.max_cases - reserved,

@@ -9,7 +9,7 @@ import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
 import { KnowledgeSearchToggle } from "@/components/knowledge-search-toggle";
 import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
-import { WorkbenchAgentActivity, WorkbenchAnswerBoundary } from "@/components/workbench-agent-activity";
+import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
@@ -579,7 +579,7 @@ export function NewConversation({
                     disabled={saving || sendingFiles}
                     removableIds={activeAttachments.map(file => file.id)}
                     onRemove={id => { void onRemoveAttachment(id); }} />
-                  {message.role === "assistant" && <WorkbenchAnswerBoundary value={message.metadata.workbench_agent} />}
+                  {message.role === "assistant" && <WorkbenchAgentActivity value={message.metadata.workbench_agent} />}
                   {message.status === "running" && !message.content ? (
                     <span className="new-conversation__thinking">
                       <LoaderCircle className="auth-spinner" size={15} />
@@ -606,7 +606,6 @@ export function NewConversation({
                     && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id === parseExecutionProposal(conversation.context.codex_execution_proposal)?.id
                     && <ExecutionProposalConfirmation key={parseExecutionProposal(conversation.context.codex_execution_proposal)?.id}
                       value={conversation.context.codex_execution_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
-                  {message.role === "assistant" && <WorkbenchAgentActivity value={message.metadata.workbench_agent} />}
                   {message.status === "awaiting_intent" && (
                     <div className="conversation-intent-confirmation">
                       <span>{t("conversation.intentUnknown")}</span>

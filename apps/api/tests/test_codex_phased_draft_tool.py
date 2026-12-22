@@ -126,6 +126,27 @@ def test_schema_hints_exclude_values_and_arbitrary_field_names():
     assert not drafts.snapshots
 
 
+def test_long_setup_preserves_late_checks_and_oversize_drafts_get_accurate_limits():
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(content="测试发言"),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        authorize=lambda: None,
+    )
+    drafts = module.CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    case = draft("静音")
+    case["steps"] = [{"action": "准备", "expected": ""}] * 4 + case["steps"]
+    drafts.record_asset_coverage({
+        "tool": "query_assets", "receipt": {"id": "seen"},
+        "result": {"cases": [{"ref": "asset:1", "version": 1, "snapshot": case}]},
+    })
+    assert drafts.observed_asset_coverage["asset:1"]["checks"] == ["无提醒"]
+    case["steps"] = [case["steps"][-1]] * 101
+    outcome = drafts.stage({"cases": [case]})
+    assert outcome["error_code"] == "generation_output_invalid"
+    assert "1–100 steps" in outcome["message"] and "50 preconditions" in outcome["message"]
+    assert not drafts.snapshots
+
+
 def test_feature_flag_rejects_missing_skill_root():
     settings = SimpleNamespace(codex_voice_skill_root="", codex_voice_phases_enabled=True)
     with pytest.raises(module.VoiceGenerationError, match="voice_phases_require_configured_skills"):

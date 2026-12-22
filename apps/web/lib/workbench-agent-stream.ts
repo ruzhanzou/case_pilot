@@ -1,14 +1,11 @@
-import { progressFields } from "./workbench-progress";
+import { agentTerminalEvents, publicAgentEvent } from "./workbench-progress";
 import type { AgentEvent } from "./workbench-agent-activity";
 export type AgentStreamState = "connecting" | "live" | "reconnecting" | "unavailable" | "terminal";
 type Source = { addEventListener(type: string, listener: EventListener): void; removeEventListener(type: string, listener: EventListener): void; close(): void };
-export const agentTerminalEvents = new Set(["run_completed", "run_awaiting_input", "run_failed", "run_cancelled"]);
-const safeTypes = new Set(["run_started", "model_started", "tool_started", "tool_completed", "tool_rejected", "tool_failed", "tool_replayed", "plan_continuation", "final_correction", ...agentTerminalEvents]);
+export { agentTerminalEvents };
 export function parseAgentStreamEvent(data: string): AgentEvent | null {
   try {
-    const raw = JSON.parse(data);
-    if (!raw || !Number.isSafeInteger(raw.sequence) || raw.sequence < 0 || raw.sequence > 1000 || !safeTypes.has(raw.type)) return null;
-    return { sequence: raw.sequence, type: raw.type, ...progressFields(raw), ...(typeof raw.tool === "string" ? { tool: raw.tool.slice(0, 80) } : {}) };
+    return publicAgentEvent(JSON.parse(data));
   } catch { return null; }
 }
 

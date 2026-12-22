@@ -593,6 +593,28 @@ def test_explicit_rewrite_does_not_assign_module_from_a_later_title_value():
     )  # Scope/guard prose is handled semantically, never guessed as an assignment.
 
 
+@pytest.mark.parametrize("scope", ["所选正式用例", "选中的正式用例"])
+def test_selected_formal_case_priority_changes_only_the_assigned_field(scope):
+    from casepilot_agent.contracts import Priority
+    from casepilot_agent.pipeline import _explicit_rewrite_candidate
+
+    base = MockProvider().generate(GenerationRequest(prompt="图书预约测试用例")).test_cases[0]
+    base.priority = Priority.P0
+    request = RewriteRequest(test_case=base, instruction=f"将{scope}的优先级改为 P1")
+    candidate = _explicit_rewrite_candidate(request)
+    assert candidate is not None
+    assert candidate.proposed == base.model_copy(update={"priority": Priority.P1})
+    assert [field.field for field in candidate.diff] == ["priority"]
+    for instruction in (
+        "将所有正式用例的优先级改为 P1",
+        f"将{scope}中已过期的优先级改为 P1",
+        f"将{scope}的优先级改为 P1，同时补充重复预约检查",
+        f"不要将{scope}的优先级改为 P1",
+    ):
+        guarded = request.model_copy(update={"instruction": instruction})
+        assert _explicit_rewrite_candidate(guarded) is None
+
+
 def test_explicit_module_assignment_still_changes_only_the_module():
     from casepilot_agent.pipeline import _explicit_rewrite_candidate
 
@@ -664,11 +686,10 @@ def test_rewrite_preserves_legal_existing_case_shape(count):
     assert len(result.proposed.steps) == count
     assert result.proposed.steps == original.steps
     assert RewriteCandidate.model_validate(result.model_dump()).proposed.title == "现有用例标题调整"
-    if count <= 4:
-        assert TestCaseDraft.model_validate(base).preconditions == []
-    else:
-        with pytest.raises(ValidationError):
-            TestCaseDraft.model_validate(base)
+    generated = TestCaseDraft.model_validate(base)
+    assert generated.preconditions == [] and generated.steps == original.steps
+    with pytest.raises(ValidationError):
+        TestCaseDraft.model_validate({**base, "steps": [base["steps"][0]] * 101})
 
 
 @pytest.mark.parametrize("authorized", [True, False])

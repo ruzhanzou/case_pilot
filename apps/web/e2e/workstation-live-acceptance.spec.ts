@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -174,7 +175,7 @@ test('02 query, rewrite case, rewrite module, add feature, delete confirmation a
   await page.reload(); await expect(composer).toBeEnabled();
   const afterGeneration = await readCases();
   expect(afterGeneration.filter((c: {module:string}) => c.module === '账号登录')).toHaveLength(4);
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+  await openCaseView(page, 'map');
   await shot(page, '15-feature-added-and-persisted');
   const target = original.find((c: {title:string}) => c.title === '错误密码登录失败');
   await send(`删除用例 ${target.case_key}，保留其他全部用例。`, 'CASE_DELETE');
@@ -193,7 +194,7 @@ test('02 query, rewrite case, rewrite module, add feature, delete confirmation a
   await page.reload(); await expect(composer).toBeEnabled();
   const final = await readCases();
   expect(final.some((c: {id:string}) => c.id === target.id)).toBe(false);
-  await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+  await openCaseView(page, 'map');
   await shot(page, '17-final-workspace');
   records.push({ passed: ['query-and-filter', 'case-rewrite', 'module-rewrite', 'module-feature-generation', 'delete-cancel', 'delete-confirm', 'refresh-persistence'], finalCases: final }); save();
   expect(errors).toEqual([]);

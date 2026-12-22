@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Browser timing observations are retained as acceptance evidence. */
 import { expect, test } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 test.skip(process.env.CASEPILOT_CAPACITY_ACCEPTANCE !== '1', 'Opt in to a 1000-case isolated fixture');
@@ -40,7 +41,7 @@ test('NL-PER-04 exploratory thousand-case list, map and small-window interaction
     await expect(page.getByText('1000 条用例 · 50 个模块', { exact: true })).toBeVisible();
     evidence.timings.push({ action: 'initial_workspace_ready', ms: Date.now() - started });
     started = Date.now();
-    await page.getByRole('button', { name: '用例列表', exact: true }).click();
+    await openCaseView(page, 'list');
     await expect(page.locator('.principle-case-row')).toHaveCount(1000);
     evidence.timings.push({ action: 'list_1000_rows', ms: Date.now() - started });
     started = Date.now();
@@ -49,7 +50,7 @@ test('NL-PER-04 exploratory thousand-case list, map and small-window interaction
     evidence.timings.push({ action: 'reach_last_row', ms: Date.now() - started });
     await page.screenshot({ path: info.outputPath('thousand-list.png'), fullPage: false });
     started = Date.now();
-    await page.getByRole('button', { name: '用例脑图', exact: true }).click();
+    await openCaseView(page, 'map');
     const search = page.getByRole('textbox', { name: '搜索用例资产', exact: true });
     await expect(search).toBeVisible();
     evidence.timings.push({ action: 'map_search_available', ms: Date.now() - started });

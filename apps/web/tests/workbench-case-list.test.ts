@@ -70,3 +70,14 @@ test("case conditions combine with search and priority while preserving the orde
   assert.deepEqual(filterWorkbenchCases(rows, "", "P1", { conditions: [...conditions], mode: "or" }), [rows[1]]);
   assert.deepEqual(filterWorkbenchCases(rows, "", "", { conditions: [conditions[4]], mode: "or" }), rows);
 });
+
+test("draft searches use the visible number independently of hidden batch IDs", () => {
+  const rows = cases.map((row, i) => ({ ...row, case_key: `codex-batch-2-${i}` }));
+  const numbers = new Map([["a", 2], ["b", 20]]);
+  for (const search of ["候选 2", "Draft 2", "候选２"]) {
+    assert.deepEqual(filterWorkbenchCases(rows, search, "", undefined, undefined, numbers), [rows[0]]);
+  }
+  assert.deepEqual(filterWorkbenchCases(rows, "", "", {
+    conditions: [{ id: 1, field: "case_key", operator: "equals", value: "候选 20" }], mode: "and",
+  }, undefined, numbers), [rows[1]]);
+});

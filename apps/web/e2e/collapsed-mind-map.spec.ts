@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -38,7 +39,8 @@ test(`collapse reflows titles and restores details: ${longTitles ? "142 long tit
     await route.fulfill({ json: data });
   });
   await page.goto(entry);
-  await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/ }).click();
+  if (entry.startsWith("/workbench/")) await openCaseView(page, "map");
+  else await page.getByRole("button", { name: /^(Case mind map|Mind map|用例脑图)$/ }).click();
   const map = page.locator(".case-mind-map");
   const collapse = map.getByRole("button", { name: /Collapse all test cases|折叠所有用例/ });
   const overviewFits = () => map.evaluate((element) => {

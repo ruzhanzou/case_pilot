@@ -189,13 +189,13 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseWorkbench, /纳入正式集合/);
   assert.match(caseWorkbench, /用例脑图/);
   assert.match(caseWorkbench, /用例列表/);
-  assert.match(caseWorkbench, /修改目标/);
+  assert.doesNotMatch(caseWorkbench, /principle-target-context|修改目标|singleRewriteTarget/);
   assert.match(caseWorkbench, /AI 改写状态/);
   assert.match(caseWorkbench, /正在处理/);
   assert.match(caseWorkbench, /改写完成，等待审阅/);
   assert.match(caseWorkbench, /修改已应用/);
-  assert.match(caseWorkbench, /描述你希望如何修改/);
-  assert.match(caseWorkbench, /用自然语言修改选中用例/);
+  assert.match(caseWorkbench, /用编号、标题说明要修改的用例和内容/);
+  assert.match(caseWorkbench, /aria-label=\{pick\("Conversation message", "对话消息"\)\}/);
   assert.match(caseWorkbench, /type="submit"\s+className="chat-send"[^>]*"发送"/);
   assert.match(caseWorkbench, /sendConversationMessage/);
   assert.match(caseWorkbench, /watchGeneration/);
@@ -252,7 +252,7 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(css, /\.new-conversation/);
   assert.match(css, /\.principle-new-conversation/);
   assert.match(css, /\.principle-rewrite-status/);
-  assert.match(css, /\.principle-composer \.principle-targets button/);
+  assert.doesNotMatch(css, /\.principle-targets|\.principle-target-context/);
   assert.match(css, /text-overflow: ellipsis/);
   assert.match(css, /field-sizing: content/);
   assert.match(css, /principle-rewrite-track/);
@@ -284,9 +284,9 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(executionWorkspace, /管理 Playlist/);
   assert.match(caseLibrary, /创建 Playlist 执行/);
   assert.match(caseLibrary, /从 Excel 导入用例/);
-  assert.match(caseImport, /Test_Case_Name \{pick\("required", "必填"\)\}/);
-  assert.match(caseImport, /Test Procedure \{pick\("required", "必填"\)\}/);
-  assert.match(caseImport, /Test Validation \{pick\("required", "必填"\)\}/);
+  assert.match(caseImport, /Test_Case_Name \/ 用例标题 \/ 用例名称 \{pick\("required", "必填"\)\}/);
+  assert.match(caseImport, /Test Procedure \/ 操作步骤 \/ 测试步骤 \{pick\("required", "必填"\)\}/);
+  assert.match(caseImport, /Test Validation \/ 预期结果 \{pick\("required", "必填"\)\}/);
   assert.match(excelParser, /parseTestCaseExcel/);
   assert.match(excelParser, /Test Setup/);
   assert.match(excelParser, /Level/);

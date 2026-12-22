@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 const requirement =
   "为豆包 App 实时语音通话生成测试用例。范围：用户点击语音通话，首次请求麦克风权限；建立低延迟双向流式会话；说话时实时显示聆听、思考、回答状态并支持打断播报；支持听筒、扬声器、蓝牙和有线耳机切换；覆盖来电、闹钟、耳机插拔、切后台、锁屏、弱网、断网、抖动、重连与超时；结束后释放麦克风并按隐私策略保存文本摘要。验收阈值：首包音频不超过 800ms，端到端语音响应不超过 1500ms，重连不超过 3 秒，重复点击不创建多个会话。请覆盖正常、权限、异常、边界、性能、兼容性、稳定性与隐私场景。";
@@ -95,7 +96,7 @@ test("a real model completes the Doubao voice requirement-to-library journey", a
   expect(generatedCount).toBeGreaterThan(0);
   await demoPause(page, 1800);
 
-  await page.getByRole("button", { name: "用例列表" }).click();
+  await openCaseView(page, "list");
   await expect(page.getByText(/弱网|网络抖动|重连/).first()).toBeVisible();
   await demoPause(page, 1200);
   await commitButton.click();

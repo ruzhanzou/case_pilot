@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import { AgentTimeline } from "./agent-timeline";
 import { workbenchAgentEventsUrl } from "@/lib/casepilot-api";
 import { watchDurableSegments, type DurableSegmentActivity as Activity } from "@/lib/workbench-durable-segments";
 import type { DurableRun } from "@/lib/workbench-durable-run";
@@ -34,11 +36,17 @@ export function DurableSegmentActivity({conversationId, run}: {conversationId: s
     run_awaiting_input: pick("Segment yielded control; see plan state", "片段已交还控制，请查看计划状态"),
     run_failed: pick("Segment failed", "片段失败"), run_cancelled: pick("Segment stopped", "片段停止"),
   }[type] ?? pick("Recorded event", "已记录事件"));
-  return <details open={run.status === "running"} aria-label={pick("Current SDK segment activity", "当前 SDK 片段活动")}>
-    <summary>{pick("Actual execution events", "实际执行事件")} · {events.length}</summary>
-    {events.length === 0 && <p role="status">{pick("Waiting for recorded segment events; no progress is inferred.", "等待实际片段事件，不推测执行进度。")}</p>}
-    <ol>{events.slice(-24).map(event => <li key={event.sequence}>{eventLabel(event.type)}{event.tool && <span> · {names[event.tool] ?? pick("Authorized tool", "授权工具")}</span>}</li>)}</ol>
+  if (!events.length && run.status !== "running") return null;
+  return <>
+    <AgentTimeline events={events} live={run.status === "running" && activity?.connection === "live"} />
+    {!!events.length && <details className="agent-events" aria-label={pick("Current SDK segment activity", "当前 SDK 片段活动")}>
+      <summary><ChevronRight size={13} />{pick("Execution events", "执行事件")} · {events.length}</summary>
+      <ol>{events.map(event => <li key={event.sequence}>
+        <span>{eventLabel(event.type)}</span>
+        {event.tool && <small title={event.tool}>{event.skill_id || names[event.tool] || pick("Authorized tool", "授权工具")}</small>}
+      </li>)}</ol>
+    </details>}
     {activity?.connection === "reconnecting" && <p role="status">{pick("Reconnecting from the last received event.", "从最后收到的事件位置重连。")}</p>}
     {activity?.connection === "unavailable" && <p role="status">{pick("Segment events unavailable; saved plan polling continues.", "片段事件暂不可用，仍在读取已保存计划状态。")}</p>}
-  </details>;
+  </>;
 }

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openCaseView } from './open-case-view';
 import { mkdirSync } from 'node:fs';
 const evidence = '../../artifacts/deep-acceptance-2026-10-07/controlled';
 test.use({ viewport: { width: 1600, height: 1000 }, video: 'on', trace: 'on' });
@@ -47,7 +48,7 @@ test('intent clarification offers every supported intent in conversation', async
   await setup(page, 'ambiguous'); const choices = page.locator('.conversation-intent-confirmation');
   await expect(choices.getByRole('button')).toHaveCount(9);
   await page.screenshot({ path: `${evidence}/03-intent-clarification.png`, fullPage: true });
-  await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+  await openCaseView(page, 'list');
   await choices.getByRole('button', { name: 'Query test cases', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Case workspace', exact: true })).toHaveClass(/is-active/);
   await expect(page.locator('.case-task-detail > header')).toContainText('Completed');
@@ -55,7 +56,11 @@ test('intent clarification offers every supported intent in conversation', async
 
 test('no-change result releases input and is not labeled as an unapplied historical proposal', async ({ page }) => {
   await setup(page, 'no_changes'); await expect(page.locator('.case-task-detail')).toContainText('No changes needed');
-  await expect(page.locator('.case-task-detail')).toContainText('Requirements already met — case unchanged');
+  const review = page.getByRole('tabpanel', { name: 'Case review' });
+  await review.locator('summary[data-review-item]').filter({ hasText: 'Unchanged' }).click();
+  await expect(review.getByRole('dialog')).toContainText('Requirements already met — case unchanged');
+  await expect(review.getByRole('dialog')).not.toContainText('Historical proposal — not applied');
+  await page.keyboard.press('Escape');
   await expect(page.locator('.case-task-detail')).toContainText('without changing cases or creating revisions');
   await expect(page.locator('.case-task-detail')).not.toContainText('Historical proposal — not applied');
   await expect(page.locator('.case-task-detail').getByRole('button', { name: 'Apply selected changes' })).toHaveCount(0);
@@ -78,7 +83,7 @@ test('new task replaces selected historical detail and opens workspace', async (
   await setup(page, 'history');
   await page.getByRole('button', { name: /Result history/ }).click();
   await page.locator('.case-task-history > button').click();
-  await page.getByRole('button', { name: 'Test case list', exact: true }).click();
+  await openCaseView(page, 'list');
   await page.locator('.principle-composer textarea').fill('查询账号登录用例'); await page.locator('.principle-composer button[type="submit"]').click();
   await expect(page.getByRole('button', { name: 'Case workspace', exact: true })).toHaveClass(/is-active/);
   await expect(page.locator('.case-task-detail > header')).toContainText('Query results');
@@ -111,7 +116,11 @@ test('query results keep a direct link to the open edit without accepting it', a
 test('accepted no-change result states completion without claiming an unapplied proposal', async ({ page }) => {
   await setup(page, 'applied_no_changes');
   const detail = page.locator('.case-task-detail');
-  await expect(detail).toContainText('Accepted — no case changes needed');
+  const review = page.getByRole('tabpanel', { name: 'Case review' });
+  await review.locator('summary[data-review-item]').filter({ hasText: 'Unchanged' }).click();
+  await expect(review.getByRole('dialog')).toContainText('Accepted — no case changes needed');
+  await expect(review.getByRole('dialog')).not.toContainText('Historical proposal — not applied');
+  await page.keyboard.press('Escape');
   await expect(detail).not.toContainText('Historical proposal — not applied');
   await expect(detail.getByRole('button', { name: 'Accept current result' })).toHaveCount(0);
   await expect(page.locator('.principle-composer textarea')).toBeEnabled();

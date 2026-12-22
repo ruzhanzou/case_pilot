@@ -48,10 +48,15 @@ async def test_only_exact_batch_is_persisted(sandbox, monkeypatch, received):  #
             cases = tools["stage_case_drafts"]["properties"]["cases"]
             assert cases["minItems"] == cases["maxItems"] == 2
             assert "exactly 2 NEW cases" in kwargs["developer_instructions"]
+            assert 'expected="" and evidence_ids=[]' in kwargs["developer_instructions"]
             return "count"
 
         def run_turn(self, thread_id, text, *, on_tool, **kwargs):
             cases = [draft(name) for name in ["回放录音", "播放音乐", "接听电话"][:received]]
+            cases[0]["steps"] = [
+                {"action": action, "expected": "", "evidence_ids": []}
+                for action in ("开启提醒", "打开录音列表", "选择录音", "回放录音")
+            ] + [{"action": "", "expected": "无提醒", "evidence_ids": ["REQ-1"]}]
             result = on_tool({
                 "tool": "stage_case_drafts", "callId": "submitted",
                 "arguments": {"cases": cases, "review_notes": []},
@@ -77,6 +82,9 @@ async def test_only_exact_batch_is_persisted(sandbox, monkeypatch, received):  #
     state = (await client.get(path)).json()
     if received == 2:
         assert len(state["candidates"]) == 2
+        snapshot = state["candidates"][0]["snapshot"]
+        assert len(snapshot["steps"]) == 5 and snapshot["steps"][-1]["expected"] == "无提醒"
+        assert snapshot["step_evidence_ids"] == [[], [], [], [], ["REQ-1"]]
         assert turn["action"]["candidate_count"] == turn["action"]["requested_case_count"] == 2
     else:
         assert not state["candidates"]

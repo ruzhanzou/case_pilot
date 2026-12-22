@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 const apiUrl = process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000";
 
@@ -57,7 +58,7 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
       await page.getByRole("button", { name: "Display language: English" }).click();
     }
     await expect(page.getByText("1 条用例 · 1 个模块")).toBeVisible();
-    await page.getByRole("button", { name: "用例脑图" }).click();
+    await openCaseView(page, "map");
     const map = page.getByLabel(`${collectionName} 用例脑图`);
     await expect(map).toBeVisible();
     await map.getByRole("button", { name: "展开全部用例详情" }).click();
@@ -162,7 +163,7 @@ test("大量导入用例默认收起，展开后展示完整结构，并可按�
       await page.getByRole("button", { name: "Display language: English" }).click();
     }
     await expect(page.getByText("31 条用例 · 1 个模块")).toBeVisible();
-    await page.getByRole("button", { name: "用例脑图" }).click();
+    await openCaseView(page, "map");
     const map = page.getByLabel(`${name} 用例脑图`);
     await expect(map).toBeVisible();
     await expect(map.locator(".case-map-node--case")).toHaveCount(31);

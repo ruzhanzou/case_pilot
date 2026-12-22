@@ -5403,6 +5403,21 @@ def _candidate_source_refs(snapshot: dict) -> Any:
     ]
 
 
+def _preserve_candidate_evidence(candidate, snapshot):
+    """Rebuild server-owned lineage after manual edits or partial proposal acceptance."""
+    original = getattr(candidate, "snapshot", None) or {}
+    for key in ("source_provenance", "source_version"):
+        snapshot.pop(key, None)
+        if key in original:
+            snapshot[key] = copy.deepcopy(original[key])
+    snapshot.pop("step_evidence_ids", None)
+    if "step_evidence_ids" in original or getattr(candidate, "ref", "").startswith("codex-"):
+        from casepilot_api.codex_draft_revision import aligned_step_evidence
+
+        snapshot["step_evidence_ids"] = aligned_step_evidence(original, snapshot["steps"])
+        snapshot["source_refs"] = _candidate_source_refs(original)
+
+
 @router.patch(
     "/workspace-candidates/{candidate_id}",
     response_model=WorkspaceCandidateView,
@@ -5454,7 +5469,7 @@ def update_workspace_candidate(
                 detail="invalid_workspace_candidate",
             ) from error
         normalized = validated.model_dump(mode="json")
-        candidate.snapshot = {
+        updated = {
             **snapshot,
             "title": normalized["title"],
             "module": normalized["module"],
@@ -5465,6 +5480,8 @@ def update_workspace_candidate(
             "steps": normalized["steps"],
             "source_refs": normalized["source_refs"],
         }
+        _preserve_candidate_evidence(candidate, updated)
+        candidate.snapshot = updated
         candidate.version += 1
         from casepilot_api.workbench_selection import refresh_selection_after_candidate_edit
 
@@ -5862,10 +5879,17 @@ def commit_workspace_candidates(
                 and approval_bindings[generation_job_id] is not None
             },
         )
+    adopted = [
+        {
+            "candidate_id": str(row.id),
+            "version": row.version,
+            "case_id": str(case.id),
+            "revision_id": str(case.current_revision_id),
+            "title": row.snapshot.get("title") or row.ref,
+        }
+        for row, case in zip(candidates, created, strict=True)
+    ]
     if codex_batch:
-        adopted = [{"candidate_id": str(row.id), "version": row.version, "case_id": str(case.id),
-                    "revision_id": str(case.current_revision_id), "title": row.snapshot["title"]}
-                   for row, case in zip(candidates, created, strict=True)]
         record_step(conversation, "adopt", count=len(created), adopted=adopted,
                     adopted_selection_version=(selection_state(conversation) or {}).get("version"))
     conversation.updated_at = datetime.now(UTC)
@@ -5890,7 +5914,8 @@ def commit_workspace_candidates(
             citations=[],
             message_metadata={
                 "action": "candidates_committed",
-                **({"adopted": adopted} if codex_batch else {}),
+                "collection_id": str(conversation.collection_id),
+                "adopted": adopted,
                 "generation_review_states": {
                     job_id: {"status": review.status, "independent_quality_verified": False}
                     for job_id, review in review_states.items()
@@ -7112,6 +7137,11 @@ def _send_message(
             },
             requires_confirmation=bool(draft.get("requires_confirmation")),
         )
+        if conversation.context.get("workbench_selection"):
+            # Pin the first round before it can become the source of a later rewrite.
+            from casepilot_api.workbench_selection import stamp_operation_binding
+
+            stamp_operation_binding(conversation, operation)
         db.add(operation)
         operations.append(operation)
     db.flush()
@@ -7357,7 +7387,25 @@ def confirm_conversation_operation_collection(
         from casepilot_api.reuse_destination import apply_destination
 
         apply_destination(db, account, conversation, operation, collection, request)
-    conversation.collection_id = collection.id
+    elif conversation.collection_id is None and conversation.context.get("workbench_selection"):
+        # A cleared selection still has a version. Only this confirmed operation
+        # can follow an empty workspace to its first destination.
+        from casepilot_api.workbench_selection import _write, stamp_operation_binding
+
+        _assert_workbench_selection(db, conversation, operation, account=account)
+        state = conversation.context["workbench_selection"]
+        if state.get("active_collection_id") is not None or state.get("items") != []:
+            raise HTTPException(409, "workbench_destination_changed")
+        version = state["version"] + 1
+        conversation.collection_id = collection.id
+        _write(conversation, [], version, str(collection.id), "user")
+        operation.payload = {
+            **operation.payload,
+            "prepared_request": {**request, "selection_version": version},
+        }
+        stamp_operation_binding(conversation, operation)
+    else:
+        conversation.collection_id = collection.id
     conversation.context = {
         **dict(conversation.context),
         "phase": "maintenance",
@@ -8929,11 +8977,7 @@ def apply_change_set(
 
         if item["target_type"] == "candidate":
             candidate = candidate_cases[item["ref"]]
-            # Source lineage is server-owned metadata, not a rewritable case field.
-            # Worker draft normalization intentionally excludes these extra keys.
-            for key in ("source_provenance", "source_version"):
-                if key in candidate.snapshot:
-                    merged[key] = copy.deepcopy(candidate.snapshot[key])
+            _preserve_candidate_evidence(candidate, merged)
             candidate.snapshot = merged
             candidate.version += 1
             candidate.updated_at = datetime.now(UTC)

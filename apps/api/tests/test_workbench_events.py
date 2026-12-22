@@ -198,8 +198,10 @@ def test_malformed_optional_event_fields_are_dropped():
     }
 
 
-@pytest.mark.parametrize("tool", ["query_uploaded_cases", "preview_uploaded_cases"])
-def test_uploaded_case_tool_events_expose_name_not_file_content(tool):
+@pytest.mark.parametrize(
+    "tool", ["query_uploaded_cases", "preview_uploaded_cases", "inspect_screenshot"]
+)
+def test_attachment_tool_events_expose_name_not_file_content(tool):
     channel = store()
     channel.publish({"sequence": 1, "type": "tool_completed", "tool": tool,
                      "arguments": {"file_content": "synthetic private evidence"},

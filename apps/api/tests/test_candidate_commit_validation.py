@@ -41,7 +41,7 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
     conversation = SimpleNamespace(id=uuid4(), space_id=uuid4(), collection_id=uuid4(), context={})
     candidates = [
         SimpleNamespace(
-            id=uuid4(), generation_job_id=uuid4(), ref=f"TC-{i}", status="candidate",
+            id=uuid4(), generation_job_id=uuid4(), ref=f"TC-{i}", status="candidate", version=1,
             snapshot={
                 "title": f"候选 {i}",
                 "steps": [{"action": "执行操作", "expected": "符合需求"}],
@@ -71,7 +71,9 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
     monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
     monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
     monkeypatch.setattr(conversations, "ensure_collection", lambda *args: SimpleNamespace())
-    create = Mock(side_effect=lambda *args, **kwargs: SimpleNamespace(id=uuid4()))
+    create = Mock(
+        side_effect=lambda *args, **kwargs: SimpleNamespace(id=uuid4(), current_revision_id=uuid4())
+    )
     monkeypatch.setattr(conversations, "create_test_case_record", create)
     monkeypatch.setattr(conversations, "case_to_view", lambda db, case: case)
     monkeypatch.setattr(
