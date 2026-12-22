@@ -38,7 +38,8 @@ export function DurableSegmentActivity({conversationId, run}: {conversationId: s
   }[type] ?? pick("Recorded event", "已记录事件"));
   if (!events.length && run.status !== "running") return null;
   return <>
-    <AgentTimeline events={events} live={run.status === "running" && activity?.connection === "live"} />
+    <AgentTimeline events={events} live={run.status === "running" && activity?.connection !== "terminal"}
+      disconnected={activity?.connection === "unavailable" || activity?.connection === "reconnecting"} />
     {!!events.length && <details className="agent-events" aria-label={pick("Current SDK segment activity", "当前 SDK 片段活动")}>
       <summary><ChevronRight size={13} />{pick("Execution events", "执行事件")} · {events.length}</summary>
       <ol>{events.map(event => <li key={event.sequence}>

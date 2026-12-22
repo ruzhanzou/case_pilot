@@ -8,7 +8,7 @@ export type AgentReceipt = { id: string; tool: string; effect: "read" | "plan" |
 export type BusinessOutcome = { plan_coverage?: "not_planned" | "pending_steps" | "steps_verified"; activity: "not_executed" | "context_observed" | "read_completed" | "workspace_updated" | "planned" | "preparation_verified"; run_id: string; receipt_ids: string[]; authority: "server_tool_records" };
 export type ExecutionSection = { receipt_id: string; tool: string; effect: "read" | "plan" | "prepare"; state: string };
 export type AnswerSections = { actions: ExecutionSection[]; read_results: { receipt_id: string; kind: string; rows: unknown[]; truncated: boolean; has_more: boolean }[] };
-export type AgentActivity = { answer_sections?: AnswerSections; business_outcome?: BusinessOutcome; status: string; durable_run?: DurableRun; domain_status?: string; agent_turn_status?: string; events: AgentEvent[]; receipts: AgentReceipt[]; final: { kind: "answer" | "clarify" | "action"; effect: "none" | "read" | "prepare"; message: string; receipt_ids: string[] } | null };
+export type AgentActivity = { elapsed_ms?: number; answer_sections?: AnswerSections; business_outcome?: BusinessOutcome; status: string; durable_run?: DurableRun; domain_status?: string; agent_turn_status?: string; events: AgentEvent[]; receipts: AgentReceipt[]; final: { kind: "answer" | "clarify" | "action"; effect: "none" | "read" | "prepare"; message: string; receipt_ids: string[] } | null };
 export function parseAgentActivity(value: unknown): AgentActivity | null {
   if (!value || typeof value !== "object") return null;
   const input = value as Record<string, unknown>;
@@ -31,7 +31,16 @@ export function parseAgentActivity(value: unknown): AgentActivity | null {
     && (business.activity !== "preparation_verified" || business.receipt_ids.some(id => receipts.some(receipt => receipt.id === id && receipt.effect === "prepare")))
     ? {activity: business.activity, run_id: business.run_id, receipt_ids: [...business.receipt_ids], authority: business.authority, ...(["not_planned", "pending_steps", "steps_verified"].includes(business.plan_coverage ?? "") ? {plan_coverage: business.plan_coverage} : {})} : undefined;
   const sections = parseAnswerSections(input.answer_sections, input.run_id, receipts);
-  return { status: input.status, ...(sections ? {answer_sections: sections} : {}), ...(businessOutcome ? {business_outcome: businessOutcome} : {}), ...(durable ? { durable_run: durable } : {}), ...(typeof input.domain_status === "string" ? {domain_status: input.domain_status} : {}), ...(typeof input.agent_turn_status === "string" ? {agent_turn_status: input.agent_turn_status} : {}), events, receipts, final };
+  const elapsed = input.elapsed_ms;
+  return {
+    status: input.status, events, receipts, final,
+    ...(typeof elapsed === "number" && Number.isSafeInteger(elapsed) && elapsed >= 0 ? { elapsed_ms: elapsed } : {}),
+    ...(sections ? { answer_sections: sections } : {}),
+    ...(businessOutcome ? { business_outcome: businessOutcome } : {}),
+    ...(durable ? { durable_run: durable } : {}),
+    ...(typeof input.domain_status === "string" ? { domain_status: input.domain_status } : {}),
+    ...(typeof input.agent_turn_status === "string" ? { agent_turn_status: input.agent_turn_status } : {}),
+  };
 }
 export function verifiedAgentEffect(activity: AgentActivity): "read" | "prepare" | null {
   const final = activity.final;

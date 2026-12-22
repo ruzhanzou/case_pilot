@@ -19,8 +19,9 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
       }
     };
   });
-  const step = (sequence: number, type: string, tool: string, extra: Record<string, unknown> = {}) =>
-    page.evaluate(detail => { window.dispatchEvent(new CustomEvent("test-agent-step", { detail })); }, { sequence, type, tool, ...extra });
+  let sequence = 0;
+  const step = (type: string, tool?: string, extra: Record<string, unknown> = {}) =>
+    page.evaluate(detail => { window.dispatchEvent(new CustomEvent("test-agent-step", { detail })); }, { ...extra, sequence: ++sequence, type, tool });
   const collection = { id: "alpha", space_id: "space", name: "登录与注册", lifecycle_status: "empty", case_count: 0, mind_map_notes: [] };
   const message = (id: string, role: string, content: string, metadata = {}, status = "completed") => ({
     id, role, content, metadata, status, intent: "UNRESOLVED", created_at: "2026-12-16T02:39:50Z",
@@ -47,7 +48,16 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
     { sequence: 5, type: "tool_started", tool: "query_assets" },
     { sequence: 6, type: "tool_completed", tool: "query_assets", returned_count: 2, has_more: true },
   ].map(event => ({ ...event, arguments: { input: "PRIVATE_TOOL_ARGUMENTS" }, text: "PRIVATE_MODEL_TEXT" }));
-  workspace.messages.push(message("saved", "assistant", "找到了两条可复用用例。", {
+  workspace.messages.push(message("answer", "assistant", "可以从正常流程和异常场景入手。", {
+    workbench_agent: {
+      run_id: "answer", status: "completed", elapsed_ms: 65820, receipts: [],
+      events: [
+        { sequence: 1, type: "run_started" },
+        { sequence: 2, type: "model_started", text: "PRIVATE_MODEL_TEXT" },
+        { sequence: 3, type: "run_completed" },
+      ],
+    },
+  }), message("saved", "assistant", "找到了两条可复用用例。", {
     workbench_agent: { run_id: "prior", status: "completed", events: calls, receipts: [] },
   }), failure);
   const submissions: unknown[] = [];
@@ -77,8 +87,17 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
   await expect(flow).toBeInViewport();
   await expect(messages.getByText("任务已停止 · 未执行业务操作")).toBeVisible();
   await expect(messages.getByText("执行证据 · 0")).toHaveCount(0);
-  const saved = messages.locator("details.workbench-agent-activity");
+  const answer = messages.locator("#case-message-answer details.workbench-agent-activity");
+  await expect(answer).toHaveJSProperty("open", false);
+  await expect(answer.locator(":scope > summary")).toContainText(/处理过程.*1 分 5 秒/);
+  await answer.locator(":scope > summary").click();
+  await expect(answer).toContainText("模型处理 1 轮", { useInnerText: true });
+  await expect(answer.locator(".agent-call")).toHaveCount(0);
+  await expect(answer).not.toContainText("PRIVATE_");
+  await answer.locator(":scope > summary").click();
+  const saved = messages.locator("#case-message-saved details.workbench-agent-activity");
   await expect(saved).toHaveJSProperty("open", false);
+  await expect(saved.locator("summary")).not.toContainText("秒");
   await expect(saved.locator("summary")).toContainText(/Skill 1.*MCP 1.*Tool 1/);
   await saved.locator("summary").click();
   await expect(saved.locator(".agent-call")).toHaveCount(3);
@@ -106,34 +125,61 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
     await flow.getByRole("button", { name: "需求生成" }).click();
     const live = messages.getByRole("region", { name: "Agent 实时进度" });
     await expect(live).toBeVisible();
-    await step(1, "tool_completed", "outline_work", { plan: ["search", "generate", "review"] });
-    await step(2, "tool_started", "search_case_assets");
+    const process = live.locator("details.agent-process");
+    const summary = process.locator(":scope > summary");
+    await expect(process).toHaveJSProperty("open", true);
+    await step("run_started");
+    await step("model_started", undefined, { text: "PRIVATE_MODEL_TEXT" });
+    await expect(summary).toContainText("正在思考");
+    await expect(summary).toContainText(/已用\s*[1-9]\d*\s*秒/);
+    await expect(process.locator(".agent-model-step")).toContainText("正在分析你的请求");
+    await step("reasoning_delta", undefined, { delta: "PRIVATE_REASONING" });
+    await expect(live).not.toContainText("PRIVATE_");
+    const stop = live.getByRole("button", { name: "停止 Agent 任务" });
+    await expect(stop).toBeEnabled();
+    expect(Math.abs((await stop.boundingBox())!.y - (await summary.boundingBox())!.y)).toBeLessThan(4);
+    await summary.click();
+    await expect(process).toHaveJSProperty("open", false);
+    await step("tool_completed", "outline_work", { plan: ["search", "generate", "review"] });
+    await step("tool_started", "search_case_assets");
     await expect(live.locator('[data-state="running"]')).toContainText("检索用例资产");
-    await step(3, "tool_completed", "search_case_assets");
-    await step(4, "tool_started", "generate_case_drafts");
+    await expect(process).toHaveJSProperty("open", false);
+    await expect(process.locator(".agent-plan")).toBeHidden();
+    await summary.click();
+    await expect(process.locator(".agent-plan")).toBeVisible();
+    await expect(process.locator(".agent-plan li")).toHaveText(["查找用例", "生成候选", "审阅"]);
+    await step("tool_completed", "search_case_assets");
+    await step("model_started");
+    await expect(process.locator(".agent-model-step")).toContainText("正在分析已返回的结果 · 第 2 轮");
+    await step("tool_started", "generate_case_drafts");
     await expect(live.locator(".agent-call")).toHaveCount(2);
     await expect(live.locator('[data-state="done"]')).toContainText("检索用例资产");
     await expect(live.locator('[data-state="running"]')).toContainText("生成待审用例");
+    await expect(summary).toContainText("正在生成待审用例");
     await expect(live).toBeInViewport({ ratio: 0.95 });
     await expect(flow).toBeHidden();
     expect(submissions).toMatchObject([{ workbench_action: "generate", requested_case_count: 10 }]);
     await page.screenshot({ path: info.outputPath("workflow-progress.png"), animations: "disabled" });
     await messages.evaluate(el => { el.scrollTop = 0; });
     await expect(live).not.toBeInViewport();
-    await step(5, "tool_completed", "generate_case_drafts");
-    await step(6, "tool_started", "revise_case_drafts");
+    await step("tool_completed", "generate_case_drafts");
+    await step("tool_started", "revise_case_drafts");
     await expect(live.locator('[data-state="running"]')).toContainText("更新候选版本");
     await expect(live).not.toBeInViewport();
-    await step(7, "tool_completed", "revise_case_drafts");
+    await step("tool_completed", "revise_case_drafts");
     for (const event of calls.slice(0, 4)) {
-      const { sequence, type, tool, ...extra } = event;
-      await step(7 + sequence, type, tool, extra);
+      await step(event.type, event.tool, event);
     }
     await expect(live.locator('[data-kind="Skill"]')).toContainText("inspect_reuse");
     await expect(live.locator('[data-kind="MCP"]')).toContainText("已返回");
     await expect(live).not.toContainText("PRIVATE_");
     await expect(live).not.toBeInViewport();
     expect(await messages.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await step("run_failed");
+    await expect(process).toHaveJSProperty("open", false);
+    await expect(summary).toContainText("任务未完成");
+    await expect(summary.getByRole("timer")).toHaveCount(0);
+    await expect(stop).toHaveCount(0);
   } finally { finish(); }
   await expect(flow.getByRole("button", { name: "用例工作流" })).toHaveAttribute("aria-expanded", "false");
   await expect(flow).toContainText("新增 10 条候选");

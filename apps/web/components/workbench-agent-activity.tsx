@@ -5,7 +5,7 @@ import { ChevronRight, CircleAlert } from "lucide-react";
 import { AgentTimeline } from "./agent-timeline";
 import { type AgentActivity, parseAgentActivity, verifiedAgentEffect } from "@/lib/workbench-agent-activity";
 import { agentToolLabels } from "@/lib/workbench-agent-tool-labels";
-import { callKind, toolCalls } from "@/lib/workbench-progress";
+import { agentDuration, callKind, toolCalls } from "@/lib/workbench-progress";
 import { useI18n } from "@/lib/i18n";
 import "./workbench-activity.css";
 
@@ -19,7 +19,9 @@ export function WorkbenchAgentActivity({ value }: { value: unknown }) {
   const business = activity.business_outcome;
   const steps = activity.durable_run?.plan.steps;
   const actions = activity.answer_sections?.actions ?? [];
-  if (!calls.length && !steps?.length && !actions.length && !activity.receipts.length) {
+  const hasModelActivity = activity.events.some(event =>
+    ["model_started", "plan_continuation", "final_correction"].includes(event.type));
+  if (!hasModelActivity && !calls.length && !steps?.length && !actions.length && !activity.receipts.length) {
     if (!interrupted && business?.activity !== "not_executed") return null;
     return <div className="workbench-agent-activity workbench-activity" role="status">
       {interrupted && <><CircleAlert size={14} aria-hidden="true" />{pick("Task stopped", "任务已停止")}</>}
@@ -37,7 +39,7 @@ export function WorkbenchAgentActivity({ value }: { value: unknown }) {
     : status === "paused" ? pick("Paused", "已暂停")
     : ["awaiting_input", "waiting_approval"].includes(status) ? pick("Awaiting input", "等待确认")
     : ["queued", "running", "active", "waiting_job"].includes(status) ? pick("In progress", "处理中")
-    : pick("Activity", "执行记录");
+    : pick("Activity", "处理过程");
   const businessLabel = business ? {
     not_executed: pick("No business operation executed", "未执行业务操作"),
     context_observed: pick("Context read only", "仅读取上下文"),
@@ -48,8 +50,11 @@ export function WorkbenchAgentActivity({ value }: { value: unknown }) {
   }[business.activity] : null;
   return <details className="workbench-agent-activity workbench-activity" data-interrupted={interrupted}>
     <summary>
-      <ChevronRight size={14} />
-      <span>{heading}</span>
+      <ChevronRight size={14} aria-hidden="true" />
+      <span className="agent-heading">{heading}</span>
+      {activity.elapsed_ms !== undefined && <span className="agent-total" title={pick("Agent turn duration", "本轮处理耗时")}>
+        {agentDuration(activity.elapsed_ms, pick)}
+      </span>}
       {Object.entries(counts).map(([kind, count]) => count > 0 && <span className="agent-total" key={kind}>{kind} {count}</span>)}
     </summary>
     <AgentTimeline events={activity.events} />

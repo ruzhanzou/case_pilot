@@ -100,6 +100,8 @@ async def test_live_progress_cancel_and_replay_are_exact_submission_scoped(
         assert response.status_code == 202, response.text
         body = response.json()
         assert body["assistant_message"]["metadata"]["workbench_agent"]["status"] == "cancelled"
+        elapsed = body["assistant_message"]["metadata"]["workbench_agent"]["elapsed_ms"]
+        assert type(elapsed) is int and elapsed >= 0
         calls = provider.calls
         replay = await client.post(url, json=request)
         assert replay.json() == body
@@ -108,6 +110,7 @@ async def test_live_progress_cancel_and_replay_are_exact_submission_scoped(
         stream = await client.get(f"/api/v1/conversations/{cid}/agent-runs/{request_id}/events")
         assert stream.status_code == 200
         assert "event: workbench.activity" in stream.text and "run_cancelled" in stream.text
+        assert "elapsed_ms" not in stream.text
         assert "image_url" not in stream.text and "arguments" not in stream.text
         with get_session_factory()() as db:
             assert db.get(ConversationSubmission, (UUID(cid), UUID(request_id))) is not None

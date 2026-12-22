@@ -17,6 +17,32 @@ export function planLabel(step: PlanStep, pick: (en: string, zh: string) => stri
   return pick(en, zh);
 }
 
+export function agentDuration(ms: number, pick: (en: string, zh: string) => string) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 1) return pick("<1s", "不到 1 秒");
+  if (seconds < 60) return pick(`${seconds}s`, `${seconds} 秒`);
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? pick(`${minutes}m ${rest}s`, `${minutes} 分 ${rest} 秒`) : pick(`${minutes}m`, `${minutes} 分`);
+}
+
+// Only describe observed phases. A model turn can start without any tool call.
+export function modelProgress(events: AgentEvent[], live: boolean, pick: (en: string, zh: string) => string) {
+  const turns = events.filter(event => event.type === "model_started").length;
+  const parts = [];
+  if (live && events.at(-1)?.type === "model_started") {
+    const returned = events.some(event => event.type === "tool_completed" || event.type === "tool_replayed");
+    parts.push(returned ? pick("Analyzing the returned results", "正在分析已返回的结果")
+      : pick("Analyzing your request", "正在分析你的请求"));
+    if (turns > 1) parts.push(pick(`Turn ${turns}`, `第 ${turns} 轮`));
+  } else if (turns) {
+    parts.push(pick(`${turns} model ${turns === 1 ? "turn" : "turns"}`, `模型处理 ${turns} 轮`));
+  }
+  if (events.some(event => event.type === "plan_continuation")) parts.push(pick("Plan continuation", "继续执行计划"));
+  if (events.some(event => event.type === "final_correction")) parts.push(pick("Response check", "核对回复与工具结果"));
+  return parts.join(" · ");
+}
+
 export function progressFields(raw: Record<string, unknown>) {
   const result: { skill_id?: string; plan?: PlanStep[] } = {};
   if (raw.tool === "outline_work" && Array.isArray(raw.plan) && raw.plan.length > 0 &&

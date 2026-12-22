@@ -7,6 +7,7 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic_ns
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -1304,6 +1305,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         reserved_segment_base,
     )
 
+    # Time just this segment, excluding any wait between durable continuations.
+    segment_started_ns = monotonic_ns()
     if payload.workbench_action == "build_context":
         # Reserve the initial structured review plus at most 15 lookup follow-ups.
         settings = settings.model_copy(update={"workbench_agent_max_turns": 16})
@@ -1558,6 +1561,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             durable_run.status = "completed"
     from casepilot_api.workbench_continuation import project_run
     state["durable_run"] = project_run(durable_run)
+    state["elapsed_ms"] = (monotonic_ns() - segment_started_ns) // 1_000_000
     conversation.context = {**dict(conversation.context), "workbench_agent": state}
 
     def publish_terminal():

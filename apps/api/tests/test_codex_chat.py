@@ -150,10 +150,14 @@ async def test_model_and_plan_skill_roundtrip(sandbox, monkeypatch):  # noqa: F8
         "run_codex_workbench",
         lambda **kw: runtime.run_codex_workbench(make_server=Server, **kw),
     )
-    await post(endpoint, {"content": "先查再审", "model_id": "other-model"})
+    ticks = iter((10_000_000_000, 11_234_500_000))
+    monkeypatch.setattr("casepilot_api.workbench_tools.monotonic_ns", ticks.__next__)
+    turn = await post(endpoint, {"content": "先查再审", "model_id": "other-model"})
+    assert turn["assistant_message"]["metadata"]["workbench_agent"]["elapsed_ms"] == 1234
     assert seen == ["other-model"]
     assert cfg.codex_app_server_model == "default-model"
     msg = (await c.get(f"/conversations/{wid}")).json()["messages"][-1]
+    assert msg["metadata"]["workbench_agent"]["elapsed_ms"] == 1234
     events = msg["metadata"]["workbench_agent"]["events"]
     public = [safe_event(event) for event in events if event["type"] == "tool_completed"]
     assert public[0]["plan"] == ["search", "review"]

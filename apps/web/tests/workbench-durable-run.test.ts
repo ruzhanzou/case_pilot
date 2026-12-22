@@ -89,6 +89,33 @@ test("finished SDK segment cannot fabricate an approval prompt while worker is r
   // Event history remains honest about the segment; the primary status describes the durable task.
   assert.match(html,/<strong>Agent segment ended/);
 });
+
+test("disconnected progress reports the last observation and keeps stop available until the turn ends", () => {
+  const events = [
+    { sequence: 1, type: "model_started" },
+    { sequence: 2, type: "tool_started", tool: "query_assets" },
+  ];
+  const render = (connection: "reconnecting" | "unavailable" | "terminal") =>
+    renderToStaticMarkup(createElement(I18nProvider, null, createElement(LiveAgentProgress, {
+      run: { conversationId: "chat", requestId: "request", events, connection, cancellation: "none" },
+      onCancel: () => undefined,
+    })));
+  for (const state of ["reconnecting", "unavailable"] as const) {
+    const html = render(state);
+    assert.ok(html.includes(state === "reconnecting" ? "Reconnecting" : "Live updates unavailable"));
+    assert.ok(html.includes("Awaiting update"));
+    assert.ok(html.includes("Stop agent run"));
+    assert.ok(html.includes('role="timer"'));
+    assert.ok(!html.includes(">Running<"));
+  }
+  events.push({ sequence: 3, type: "tool_completed", tool: "query_assets" }, { sequence: 4, type: "run_completed" });
+  const ended = render("terminal");
+  assert.match(ended, /<details class="agent-process">/);
+  assert.ok(ended.includes("Agent turn finished"));
+  assert.ok(!ended.includes("Stop agent run"));
+  assert.ok(!ended.includes('role="timer"'));
+});
+
 test("stop after reload sends durable identifier to existing cancel endpoint only",async()=>{
   const original=globalThis.fetch;const calls:{url:string;method:string}[]=[];
   globalThis.fetch=async(url,init)=>{calls.push({url:String(url),method:init?.method??"GET"});return new Response(JSON.stringify({status:"requested",transport_aborted:false}),{status:200});};
