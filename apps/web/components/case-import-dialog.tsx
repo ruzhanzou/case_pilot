@@ -1,5 +1,6 @@
 "use client";
 
+import { CollectionFields, useCollectionFields } from "@/components/collection-fields";
 import { ImportQuestions, type AttachmentImport } from "@/components/excel-attachment-import";
 import { extensions } from "@/extensions/installed";
 import type { CaseCollectionDto, TestCaseInput } from "@/lib/casepilot-api";
@@ -27,7 +28,7 @@ type CaseImportDialogProps = {
   attachment?: AttachmentImport;
   saving: boolean;
   onClose: () => void;
-  onImport: (cases: TestCaseInput[], collectionId: string, newName: string) => Promise<unknown>;
+  onImport: (cases: TestCaseInput[], collectionId: string, newName: string, customFields?: Record<string, string>) => Promise<unknown>;
 };
 
 const EXCEL_ACCEPT =
@@ -48,6 +49,7 @@ export function CaseImportDialog({
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [target, setTarget] = useState(collections.length ? "" : "new");
   const [newName, setNewName] = useState("");
+  const collectionFields = useCollectionFields();
   const targetId = collection?.id ?? target;
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState("");
@@ -123,6 +125,9 @@ export function CaseImportDialog({
             {target === "new" && <label>{pick("Collection name", "集合名称")}
               <input value={newName} disabled={saving} maxLength={160} onChange={event => setNewName(event.target.value)} />
             </label>}
+            {target === "new" && (
+              <CollectionFields {...collectionFields.inputs} disabled={saving} />
+            )}
           </div>}
           {!preview && <button
             type="button"
@@ -276,7 +281,8 @@ export function CaseImportDialog({
               if (!preview || !canImport) return;
               setError("");
               try {
-                await onImport(preview.cases.map(withDefaults), targetId, newName.trim());
+                await onImport(preview.cases.map(withDefaults), targetId, newName.trim(),
+                  targetId === "new" ? collectionFields.changes : undefined);
               } catch (caught) {
                 setError(caught instanceof Error ? caught.message : pick("Failed to import test cases", "用例导入失败"));
               }

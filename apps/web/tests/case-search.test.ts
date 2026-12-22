@@ -65,3 +65,9 @@ test("matches collections by target and creator", () => {
   assert.equal(matchesCollectionSearch(collection, "007920 zhangsan"), true);
   assert.equal(matchesCollectionSearch(collection, "fr-2026 李四"), false);
 });
+
+test("matches collection field values with the name, including leading zeros", () => {
+  const linked = { ...collection, custom_fields: { ticket: "Ticket-00042" } };
+  assert.equal(matchesCollectionSearch(linked, "ticket-00042 登录"), true);
+  assert.equal(matchesCollectionSearch(linked, "ticket-42 登录"), false);
+});

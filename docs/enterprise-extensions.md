@@ -9,6 +9,8 @@
 | --- | --- | --- |
 | 工作台按钮 | `enterprise/web/register.tsx` 的 `workbenchActions` | 新对话顶栏、集合工作区工具栏、会话与选择上下文 |
 | 独立页面 | 同一文件的 `routes` | 登录态、空间切换、导航、标题、刷新、浏览器前进与后退 |
+| 用例资产视图 | 路由的 `libraryHome` | 定制集合列表，沿用内置侧栏入口与详情页 |
+| 集合文本字段 | 同一文件的 `collectionFields` | 创建、编辑、确认新建、摘要展示和集合搜索 |
 | Excel 用例扩展列 | 同一文件的 `caseImportFields` | 集合和对话导入时识别列名、补充空值、预览、存储和集合导出 |
 | HTTP API | `enterprise/api/register.py` 的 `router` | 固定路径前缀、账号会话和空间成员校验 |
 | Agent 只读查询 | 同一 Python 文件的 `agent_tools` | 两个运行时共用注册、会话范围、角色检查、只读事务和工具回执 |
@@ -42,10 +44,18 @@ Docker 构建分别复制 `enterprise/web` 和 `enterprise/api`。变更后重�
   也可以直接请求 API。窄屏工具栏会隐藏带图标按钮里的 `span`，建议同时提供图标、`title` 和 `aria-label`。
 - 所有组件都能读取 `accountId`、`spaceId`、`spaceRole`、`locale`。按钮额外获得
   [WorkbenchScope](../apps/web/extensions/sdk.ts) 中的会话、集合、选择及忙碌状态。
-- 页面声明顶级 `slug`、中英文 `title` 和 `component`。提供 `icon` 就会增加侧栏入口。
+- 页面声明顶级 `slug`、中英文 `title` 和 `component`。独立页面提供 `icon` 就会增加侧栏入口。
   页面通过 `segments` 读取已解码的后续路径段。更换路径或空间时会重新挂载页面。
   `slug` 以小写字母开头，可含小写字母、数字和连字符。重复注册或占用系统路径会报错。
 - 内部 Web 依赖放入 `enterprise/web/package.json` 并提交更新后的锁文件。保持 React 版本与主线一致。
+
+### 用例资产视图与集合字段
+
+最多一条路由可声明 `libraryHome: true`，让侧栏原有的用例资产入口打开扩展提供的集合列表。主路径为 `/cases`，通过 `openPage(slug, ...segments)` 切换到 `/cases/views/<segments>`，旧链接 `/<slug>/<segments>` 仍然可用。该路由不会额外占用侧栏位置。没有设置时沿用内置列表。
+
+扩展页可调用 `onCreateCollection()` 打开集合创建表单，或调用 `openCollection(collectionId)` 打开内置集合详情。集合和用例的详情路径仍为 `/cases/<collectionId>` 与 `/cases/<collectionId>/<caseId>`。
+
+每个 [CollectionField](../apps/web/extensions/sdk.ts) 声明唯一的 `key`、中英文 `label` 和可选的 `placeholder`。集合最多保存 16 个文本字段，每个值最多 200 个字符，去掉首尾空白后忽略空值。创建、编辑和工作台创建提案确认使用 `custom_fields`，对话确认新建使用 `create_collection_fields`。编辑时省略字段保留原值，传入对象替换全部字段，清空传 `{}`。字段与同名的 Excel 导入列各自保存。集合字段对空间成员可见，请勿写入凭据。
 
 ### Excel 用例扩展列
 

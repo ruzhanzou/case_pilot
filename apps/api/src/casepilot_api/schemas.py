@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -88,9 +89,18 @@ class AccountView(BaseModel):
     spaces: list[SpaceView]
 
 
+CustomFieldKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+CollectionFields = Annotated[
+    dict[CustomFieldKey, Annotated[str, Field(max_length=200, pattern=r"^[^\x00]*$")]],
+    Field(max_length=16),
+    AfterValidator(lambda fields: {k: v.strip() for k, v in fields.items() if v.strip()}),
+]
+
+
 class CaseCollectionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=2000)
+    custom_fields: CollectionFields = Field(default_factory=dict)
 
 
 class MindMapNote(BaseModel):
@@ -111,6 +121,7 @@ class MindMapNote(BaseModel):
 class CaseCollectionUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=2000)
+    custom_fields: CollectionFields | None = None
     mind_map_notes: list[MindMapNote] | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
@@ -157,6 +168,7 @@ class CaseCollectionView(BaseModel):
     space_id: UUID
     name: str
     description: str
+    custom_fields: dict[str, str] = Field(default_factory=dict)
     mind_map_notes: list[MindMapNote] = Field(default_factory=list)
     case_count: int
     lifecycle_status: CaseCollectionLifecycleStatus
@@ -232,7 +244,7 @@ class AutomationCaseUpload(RootModel[list[AutomationCaseBinding]]):
 
 
 ImportFields = dict[
-    Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")],
+    CustomFieldKey,
     Annotated[str, Field(max_length=32767, pattern=r"^[^\x00]*$")],
 ]
 
@@ -551,9 +563,16 @@ class ConversationBindingUpdate(BaseModel):
     collection_id: UUID
 
 
+class WorkbenchCollectionConfirmRequest(BaseModel):
+    name: str
+    collection_id: str | None = None
+    custom_fields: CollectionFields = Field(default_factory=dict)
+
+
 class ConversationOperationCollectionConfirmRequest(BaseModel):
     collection_id: UUID | None = None
     create_collection_name: str | None = Field(default=None, min_length=1, max_length=160)
+    create_collection_fields: CollectionFields = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def require_exactly_one_collection_choice(
@@ -563,6 +582,8 @@ class ConversationOperationCollectionConfirmRequest(BaseModel):
             raise ValueError("exactly_one_collection_choice_required")
         if self.create_collection_name is not None:
             self.create_collection_name = self.create_collection_name.strip()
+        elif self.create_collection_fields:
+            raise ValueError("collection_fields_require_new_collection")
         return self
 
 

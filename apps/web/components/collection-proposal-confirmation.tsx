@@ -1,5 +1,6 @@
 "use client";
 import { useLayoutEffect, useRef, useState } from "react";
+import { CollectionFields, useCollectionFields } from "@/components/collection-fields";
 import { confirmWorkbenchCollectionProposal, rejectWorkbenchCollectionProposal } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import { collectionReceiptMatches, parseCollectionProposal } from "@/lib/workbench-collection-proposal";
@@ -9,6 +10,7 @@ export function CollectionProposalConfirmation({ value, conversationId, busy, on
   const proposal = parseCollectionProposal(value);
   const lock = useRef(false);
   const [pending, setPending] = useState(false);
+  const fields = useCollectionFields(proposal?.id);
   const [result, setResult] = useState<"confirmed" | "rejected" | null>(null);
   const [error, setError] = useState("");
   const identity = useRef({ active: false });
@@ -26,7 +28,11 @@ export function CollectionProposalConfirmation({ value, conversationId, busy, on
     lock.current = true; setPending(true); setError("");
     try {
       if (approve) {
-        const collection = await confirmWorkbenchCollectionProposal(conversationId, proposal.id, {name: proposal.name, ...(proposal.collection_id ? {collection_id: proposal.collection_id} : {})});
+        const collection = await confirmWorkbenchCollectionProposal(conversationId, proposal.id, {
+          name: proposal.name,
+          collection_id: proposal.collection_id,
+          custom_fields: proposal.action === "create" ? fields.changes : undefined,
+        });
         if (!isCurrent()) return;
         if (!collectionReceiptMatches(proposal, collection)) throw new Error(pick("Unexpected confirmation result. Refresh before continuing.", "确认结果与方案不一致，请刷新后继续。"));
       } else {
@@ -49,6 +55,9 @@ export function CollectionProposalConfirmation({ value, conversationId, busy, on
     </> : <>
       {proposal.base_name && <p>{pick("Current name", "原名称")}：{proposal.base_name}</p>}
       <p>{pick("New name", "新名称")}：<strong>{proposal.name}</strong></p>
+      {proposal.action === "create" && proposal.status === "pending" && !result && (
+        <CollectionFields {...fields.inputs} disabled={busy || pending} />
+      )}
       <small>{pick("Confirm this exact proposal. It does not switch your current collection.", "确认这份具体方案，不会自动切换当前集合。")}</small>
     </>}
     {result ? <p role="status">{result === "confirmed" ? pick("Collection change confirmed by the server.", "服务器已确认集合变更。") : pick("Proposal rejected. No collection change applied.", "方案已拒绝，未应用集合变更。")}</p> : proposal.status === "pending" && <div>

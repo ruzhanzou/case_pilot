@@ -128,6 +128,7 @@ from casepilot_api.schemas import (
     TestBriefCreate,
     TestCaseCreate,
     TestCaseView,
+    WorkbenchCollectionConfirmRequest,
     WorkspaceCandidateCommitRequest,
     WorkspaceCandidateUpdate,
     WorkspaceCandidateView,
@@ -4273,7 +4274,7 @@ def bind_conversation_collection(
 def approve_workbench_collection_proposal(
     conversation_id: UUID,
     proposal_id: UUID,
-    payload: dict,
+    payload: WorkbenchCollectionConfirmRequest,
     account: CurrentAccount,
     db: DbSession,
 ):
@@ -7296,6 +7297,9 @@ def confirm_conversation_operation_collection(
     conversation = _ensure_conversation(db, account.id, operation.conversation_id)
     db.refresh(conversation, with_for_update=True)
     choice = payload.model_dump(mode="json")
+    # Receipts created before collection fields shipped have no key for empty fields.
+    if not payload.create_collection_fields:
+        choice.pop("create_collection_fields")
     receipt = dict(operation.payload).get("collection_confirmation_receipt")
     if receipt:
         if dict(operation.payload).get("collection_confirmation_request") != choice:
@@ -7369,6 +7373,7 @@ def confirm_conversation_operation_collection(
             space_id=conversation.space_id,
             name=str(payload.create_collection_name).strip(),
             description="由 CasePilot 对话创建",
+            custom_fields=payload.create_collection_fields,
         )
         db.add(collection)
         db.flush()

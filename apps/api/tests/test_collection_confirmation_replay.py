@@ -48,13 +48,19 @@ async def test_collection_confirmation_replay_preserves_original_task(
         )
         assert response.status_code == 202, response.text
         op_id = response.json()["operation_plan"]["current_operation_id"]
-        choice = {"create_collection_name": f"Replay {uuid4().hex}"}
+        choice = {
+            "create_collection_name": f"Replay {uuid4().hex}",
+            "create_collection_fields": {"ticket": " 0003 "},
+        }
         if not create_new:
             collection = (
                 await client.post(f"/api/v1/spaces/{space}/collections", json={"name": "Existing"})
             ).json()
             choice = {"collection_id": collection["id"]}
         url = f"/api/v1/conversation-operations/{op_id}/confirm-collection"
+        if not create_new:
+            invalid = {**choice, "create_collection_fields": {"ticket": "0003"}}
+            assert (await client.post(url, json=invalid)).status_code == 422
         if concurrent:
             first, simultaneous = await asyncio.gather(
                 client.post(url, json=choice),
@@ -107,6 +113,12 @@ async def test_collection_confirmation_replay_preserves_original_task(
         assert counts() == before
         conflict = await client.post(url, json={"create_collection_name": "Different choice"})
         assert conflict.status_code == 409
+        if create_new:
+            changed = {**choice, "create_collection_fields": {"ticket": "0004"}}
+            assert (await client.post(url, json=changed)).status_code == 409
+            rows = (await client.get(f"/api/v1/spaces/{space}/collections")).json()
+            saved = [row for row in rows if row["name"] == choice["create_collection_name"]]
+            assert [row["custom_fields"] for row in saved] == [{"ticket": "0003"}]
         assert counts() == before
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as peer:
             await peer.post(

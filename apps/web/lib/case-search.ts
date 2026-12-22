@@ -31,6 +31,7 @@ export function matchesCollectionSearch(
   const document = [
     collection.name,
     collection.description,
+    ...Object.values(collection.custom_fields ?? {}),
     ...creatorValues,
     ...targetValues,
   ]

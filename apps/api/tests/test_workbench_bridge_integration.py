@@ -217,10 +217,17 @@ async def test_collection_creation_is_exact_human_approval_only(monkeypatch):
         url = f"/api/v1/workspaces/{cid}/collection-proposals/{proposal['id']}/confirm"
         wrong = await client.post(url, json={"name": "Other"})
         assert wrong.status_code == 409
-        confirmed = await client.post(url, json={"name": proposal["name"], "collection_id": None})
+        request = {"name": proposal["name"], "collection_id": None}
+        invalid = await client.post(url, json={**request, "custom_fields": {"ticket": 3}})
+        assert invalid.status_code == 422
+        request["custom_fields"] = {"ticket": " 0003 "}
+        confirmed = await client.post(url, json=request)
         assert confirmed.status_code == 200, confirmed.text
-        duplicate = await client.post(url, json={"name": proposal["name"], "collection_id": None})
+        assert confirmed.json()["custom_fields"] == {"ticket": "0003"}
+        duplicate = await client.post(url, json=request)
         assert duplicate.json() == confirmed.json()
+        changed = await client.post(url, json={**request, "custom_fields": {"ticket": "0004"}})
+        assert changed.status_code == 409
         collections = (await client.get(f"/api/v1/spaces/{space}/collections")).json()
         assert sum(item["name"] == "Requested collection" for item in collections) == 1
 

@@ -27,7 +27,11 @@ export type WorkbenchScope = {
 };
 
 export type WorkbenchActionProps = ExtensionContext & WorkbenchScope;
-export type ExtensionPageProps = ExtensionContext & { segments: readonly string[] };
+export type ExtensionPageProps = ExtensionContext & {
+  segments: readonly string[];
+  openCollection: (collectionId: string) => void;
+  onCreateCollection: () => void;
+};
 
 /** First header is used for display/export. A reply fills only empty cells. */
 export type CaseImportField = ExcelCaseColumn & {
@@ -35,8 +39,16 @@ export type CaseImportField = ExcelCaseColumn & {
   hint: Record<Locale, string>;
 };
 
+/** Optional plain-text collection metadata, independent of per-case import fields. */
+export type CollectionField = {
+  key: string;
+  label: Record<Locale, string>;
+  placeholder?: Record<Locale, string>;
+};
+
 export type WebExtensions = {
   caseImportFields?: readonly CaseImportField[];
+  collectionFields?: readonly CollectionField[];
   workbenchActions?: readonly {
     id: string;
     component: ComponentType<WorkbenchActionProps>;
@@ -44,8 +56,10 @@ export type WebExtensions = {
   routes?: readonly {
     slug: string;
     title: Record<Locale, string>;
-    /** Omit the icon to register a page without a sidebar entry. */
+    /** Omit for a page without its own sidebar entry. */
     icon?: LucideIcon;
+    /** Replace the collection index at /cases. Collection and case details stay built in. */
+    libraryHome?: boolean;
     component: ComponentType<ExtensionPageProps>;
   }[];
 };

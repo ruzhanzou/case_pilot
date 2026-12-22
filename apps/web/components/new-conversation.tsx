@@ -4,6 +4,7 @@ import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/compone
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
 import { CollectionProposalConfirmation } from "@/components/collection-proposal-confirmation";
+import { CollectionFields, useCollectionFields } from "@/components/collection-fields";
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
@@ -184,6 +185,7 @@ export function NewConversation({
   const collectionOperation = conversation?.operation_plan?.operations.find(
     (operation) => operation.status === "awaiting_collection",
   );
+  const collectionFields = useCollectionFields(collectionOperation?.id);
   const collectionPrompt = [...(conversation?.messages ?? [])]
     .reverse()
     .find((message) => message.status === "awaiting_collection");
@@ -307,6 +309,7 @@ export function NewConversation({
         await confirmConversationOperationCollection(collectionOperation.id, {
           collectionId: effectiveCollectionChoice || undefined,
           createCollectionName: newCollectionName.trim() || undefined,
+          createCollectionFields: newCollectionName.trim() ? collectionFields.changes : undefined,
         });
       confirmedCollectionRef.current = { operationId: collectionOperation.id, turn };
       setOpeningWorkbench(true);
@@ -521,6 +524,7 @@ export function NewConversation({
                 onChange={(event) => {
                   setCollectionChoice(event.target.value);
                   setNewCollectionName("");
+                  collectionFields.reset();
                 }}
               >
                 <option value="" disabled>{t("conversation.chooseCollection")}</option>
@@ -539,8 +543,12 @@ export function NewConversation({
                   onChange={(event) => {
                     setNewCollectionName(event.target.value);
                     if (event.target.value) setCollectionChoice("");
+                    else collectionFields.reset();
                   }}
                 />
+              )}
+              {allowCreateCollection && newCollectionName.trim() && (
+                <CollectionFields {...collectionFields.inputs} disabled={saving || confirmingCollection} />
               )}
               <button
                 type="submit"

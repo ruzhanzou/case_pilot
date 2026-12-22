@@ -11,6 +11,37 @@ from casepilot_api.models import CaseCollection
 
 
 @pytest.mark.asyncio
+async def test_collection_fields_round_trip_search_and_explicit_clear():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"fields-{uuid4().hex}@casepilot.test",
+                "display_name": "Collection fields",
+                "password": "CasePilot123!",
+            },
+        )
+        space = response.json()["spaces"][0]["id"]
+        url = f"/api/v1/spaces/{space}/collections"
+        created = await client.post(
+            url, json={"name": "Example", "custom_fields": {"ticket": "  Issue-0003 "}}
+        )
+        assert created.status_code == 201, created.text
+        row = created.json()
+        assert row["custom_fields"] == {"ticket": "Issue-0003"}
+        assert (await client.get(url, params={"q": "example issue-0003"})).json() == [row]
+        item = f"/api/v1/collections/{row['id']}"
+        renamed = await client.patch(item, json={"name": "Renamed"})
+        assert renamed.json()["custom_fields"] == row["custom_fields"]
+        changed = await client.patch(item, json={"custom_fields": {"ticket": "0004"}})
+        assert changed.json()["custom_fields"] == {"ticket": "0004"}
+        assert (await client.get(url, params={"q": "issue-0003"})).json() == []
+        cleared = await client.patch(item, json={"custom_fields": {}})
+        assert cleared.status_code == 200
+        assert (await client.get(item)).json()["custom_fields"] == {}
+
+
+@pytest.mark.asyncio
 async def test_collection_list_preserves_metadata_with_bounded_database_queries():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(

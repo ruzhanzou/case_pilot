@@ -46,6 +46,7 @@ import {
   type Account,
   type AgentModelId,
   type CaseCollectionDto,
+  type CaseCollectionInput,
   type ConversationDto,
   type ConversationIntent,
   type ConversationSummaryDto,
@@ -56,6 +57,7 @@ import {
 import { casePilotPath, type CasePilotRoute, type ExtensionRoute } from "@/lib/casepilot-route";
 import { LanguageSwitcher, useI18n } from "@/lib/i18n";
 import {
+  ArrowLeft,
   BookOpen,
   Layers3,
   ListChecks,
@@ -121,7 +123,9 @@ export function CaseManagementApp({
   const internalRoutePathRef = useRef("");
   const loadedSpaceRef = useRef("");
   const collectionSelectionRef = useRef(0);
-  const routePath = casePilotPath(route);
+  const libraryHome = extensions.libraryHome;
+  const lastLibraryView = useRef<readonly string[]>([]);
+  const routePath = casePilotPath(route, libraryHome?.slug);
   const routePage = route.page === "extension" ? route : route.page;
   const routeConversationId =
     route.page === "workbench" ? route.conversationId : undefined;
@@ -371,9 +375,18 @@ export function CaseManagementApp({
     }
   };
 
+  const openLibrary = (segments: readonly string[] = []) => {
+    if (libraryHome) {
+      extensionContext.openPage(libraryHome.slug, ...segments);
+    } else if (confirmDiscardPageChanges()) {
+      setHistoryOpen(false);
+      setPage("library");
+    }
+  };
+
   const openLibraryWithFreshCases = async () => {
     if (!selectedCollectionId) {
-      setPage("library");
+      openLibrary();
       return;
     }
     setLoading(true);
@@ -777,6 +790,11 @@ export function CaseManagementApp({
       } else if (routePage === "library") {
         setWorkbenchMode("create");
         setDeepLinkedCollectionId(routeCollectionId ?? "");
+        if (routeCollectionId && routeCollectionId !== displayedCollectionRef.current) {
+          collectionSelectionRef.current++;
+          setCases([]);
+          setLoading(true);
+        }
         if (routeCollectionId) setSelectedCollectionId(routeCollectionId);
         setSelectedCaseId(routeCaseId ?? "");
       } else if (routePage === "execution") {
@@ -852,7 +870,7 @@ export function CaseManagementApp({
 
   useEffect(() => {
     if (applyingRouteRef.current) return;
-    const nextPath = casePilotPath(activeRoute);
+    const nextPath = casePilotPath(activeRoute, libraryHome?.slug);
     if (window.location.pathname === nextPath) return;
     internalRoutePathRef.current = nextPath;
     if (window.location.pathname === "/") {
@@ -860,10 +878,12 @@ export function CaseManagementApp({
     } else {
       router.push(nextPath, { scroll: false });
     }
-  }, [activeRoute, router]);
+  }, [activeRoute, router, libraryHome?.slug]);
 
+  const targetCollectionId = routePage === "library" && routeCollectionId ? routeCollectionId : deepLinkedCollectionId;
   useEffect(() => {
-    if (routePath === internalRoutePathRef.current && loadedSpaceRef.current === activeSpaceId) {
+    if (routePath === internalRoutePathRef.current &&
+        (typeof routePage === "object" || loadedSpaceRef.current === activeSpaceId)) {
       internalRoutePathRef.current = "";
       return;
     }
@@ -882,12 +902,12 @@ export function CaseManagementApp({
       }
       let availableCollections = await listCollections(activeSpaceId);
       if (!active) return;
-      if (deepLinkedCollectionId && !availableCollections.some(
-        (collection) => collection.id === deepLinkedCollectionId,
+      if (targetCollectionId && !availableCollections.some(
+        (collection) => collection.id === targetCollectionId,
       )) {
         // A shared collection link may belong to a different space than the
         // account's default. Resolve it before selecting any fallback collection.
-        const linkedCollection = await getCollection(deepLinkedCollectionId);
+        const linkedCollection = await getCollection(targetCollectionId);
         if (!active) return;
         if (linkedCollection.space_id !== activeSpaceId) {
           setSelectedSpaceId(linkedCollection.space_id);
@@ -897,7 +917,7 @@ export function CaseManagementApp({
       }
       const initialCollection =
         availableCollections.find(
-          (collection) => collection.id === deepLinkedCollectionId,
+          (collection) => collection.id === targetCollectionId,
         ) ?? availableCollections[0];
       const initialCases = initialCollection
         ? await listTestCases(initialCollection.id)
@@ -934,7 +954,7 @@ export function CaseManagementApp({
   }, [
     activeSpaceId,
     account.spaces.length,
-    deepLinkedCollectionId,
+    targetCollectionId,
     routeCaseId,
     routePlaylistId,
     routeRunId,
@@ -944,7 +964,7 @@ export function CaseManagementApp({
     pick,
   ]);
 
-  const isExtensionRoute = typeof routePage === "object";
+  const isExtensionRoute = typeof routePage === "object" && routePage.slug !== libraryHome?.slug;
   useEffect(() => {
     if (isExtensionRoute) return;
     const searchParams = new URLSearchParams(window.location.search);
@@ -1000,11 +1020,17 @@ export function CaseManagementApp({
     setPage("workbench");
     setLoading(true);
     setError("");
+    // A previous collection link must not switch us back to its owning space.
+    collectionSelectionRef.current++;
+    setDeepLinkedCollectionId("");
+    lastLibraryView.current = [];
     setCollections([]);
     setSelectedCollectionId("");
     setCases([]);
     setSelectedCaseId("");
     setCaseImport(undefined);
+    setCollectionEditor(null);
+    setCaseEditor(null);
     setSelectedSpaceId(spaceId);
   };
 
@@ -1028,10 +1054,12 @@ export function CaseManagementApp({
     [account.display_name],
   );
 
-  const saveCollection = async (input: {
-    name: string;
-    description: string;
-  }, startExecution = false) => {
+  const openCollection = (collectionId: string) => {
+    if (extension?.libraryHome && typeof page === "object") lastLibraryView.current = page.segments;
+    router.push(casePilotPath({ page: "library", collectionId }), { scroll: false });
+  };
+
+  const saveCollection = async (input: CaseCollectionInput, startExecution = false) => {
     if (!space || !collectionEditor) return;
     setSaving(true);
     setError("");
@@ -1040,10 +1068,18 @@ export function CaseManagementApp({
         collectionEditor.mode === "create"
           ? await createCollection(space.id, input)
           : await updateCollection(collectionEditor.collection.id, input);
+      if (collectionEditor.mode === "create" && extension && !startExecution) {
+        setCollectionEditor(null);
+        openCollection(result.id);
+        return;
+      }
       await refreshCollections(result.id);
       if (collectionEditor.mode === "create") {
         await selectCollection(result.id);
         if (startExecution) {
+          loadedSpaceRef.current = space.id;
+          setPlaylistId(undefined);
+          setRunId(undefined);
           setExecutionNavigation((current) => ({
             id: current.id + 1,
             mode: "create",
@@ -1077,6 +1113,8 @@ export function CaseManagementApp({
       const remaining = await refreshCollections();
       if (remaining[0]) {
         await selectCollection(remaining[0].id);
+      } else if (libraryHome) {
+        openLibrary(lastLibraryView.current);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to delete collection", "用例集合删除失败"));
@@ -1175,7 +1213,9 @@ export function CaseManagementApp({
     });
   };
 
-  const importExcel = async (inputs: TestCaseInput[], targetId: string, newName: string) => {
+  const importExcel = async (
+    inputs: TestCaseInput[], targetId: string, newName: string, customFields?: Record<string, string>,
+  ) => {
     if (!caseImport || caseImport.spaceId !== activeSpaceId || saving) return;
     const navigation = collectionDecisionNavigation.current;
     setSaving(true);
@@ -1183,7 +1223,9 @@ export function CaseManagementApp({
     try {
       let target = collections.find(item => item.id === targetId);
       if (!caseImport.collection && targetId === "new" && newName) {
-        target = await createCollection(caseImport.spaceId, { name: newName, description: "" });
+        target = await createCollection(caseImport.spaceId, {
+          name: newName, description: "", custom_fields: customFields,
+        });
         if (!navigation.active) return;
         const collection = target;
         setCollections(items => [collection, ...items]);
@@ -1254,16 +1296,12 @@ export function CaseManagementApp({
           </button>
           <button
             type="button"
-            className={page === "library" ? "is-active" : ""}
-            onClick={() => {
-              if (!confirmDiscardPageChanges()) return;
-              setHistoryOpen(false);
-              setPage("library");
-            }}
+            className={page === "library" || extension?.libraryHome ? "is-active" : ""}
+            onClick={() => openLibrary()}
             aria-label={t("page.library")}
           >
             <Layers3 size={20} />
-            <span>{t("nav.cases")}</span>
+            <span>{libraryHome?.title[locale] ?? t("nav.cases")}</span>
           </button>
           <button
             type="button"
@@ -1298,7 +1336,7 @@ export function CaseManagementApp({
             <PlayCircle size={20} />
             <span>{t("nav.execute")}</span>
           </button>
-          {space && Array.from(extensions.pages.values(), ({ slug, title, icon: Icon }) => Icon && (
+          {space && Array.from(extensions.pages.values(), ({ slug, title, icon: Icon, libraryHome }) => Icon && !libraryHome && (
             <button
               key={slug}
               type="button"
@@ -1353,11 +1391,17 @@ export function CaseManagementApp({
                 : page === "knowledge"
                   ? t("page.knowledge")
                 : page === "library"
-                  ? t("page.library")
+                  ? libraryHome?.title[locale] ?? t("page.library")
                 : page === "playlists" ? pick("Playlist management", "Playlist 管理")
                   : t("page.execution")}
             </strong>
           </div>
+          {libraryHome && page === "library" && (
+            <button className="management-button library-back" type="button"
+              onClick={() => openLibrary(lastLibraryView.current)}>
+              <ArrowLeft size={15} />{pick("Back to case assets", "返回用例资产")}
+            </button>
+          )}
           {page === "workbench" && workbenchMode === "create" && renderWorkbenchActions && (
             <div className="principle-canvas-actions">
               {renderWorkbenchActions({
@@ -1423,6 +1467,8 @@ export function CaseManagementApp({
               key={`${space.id}:${casePilotPath(page)}`}
               {...extensionContext}
               segments={page.segments}
+              onCreateCollection={() => setCollectionEditor({ mode: "create" })}
+              openCollection={openCollection}
             />
           ) : <div role="alert">{pick("Space access required", "需要加入质量空间")}</div>
         ) : (routeConversationId && landingConversation?.id !== routeConversationId) || (loading && !collections.length) ? (
@@ -1460,7 +1506,7 @@ export function CaseManagementApp({
             }}
             onImportExcel={openCaseImport}
             onUploadFiles={uploadNewConversationFiles}
-            onOpenLibrary={() => setPage("library")}
+            onOpenLibrary={() => openLibrary()}
             onOpenHistory={() => setHistoryOpen(true)}
             onConfirmCollection={confirmLandingCollection}
             onContinueInNewConversation={continueLandingInNewConversation}

@@ -76,6 +76,7 @@ export type MindMapNote = {
 
 export type CaseCollectionDto = {
   mind_map_notes?: MindMapNote[];
+  custom_fields?: Record<string, string>;
   id: string;
   space_id: string;
   name: string;
@@ -104,6 +105,8 @@ export type CaseCollectionDto = {
   } | null;
   created_at: string;
 };
+
+export type CaseCollectionInput = Pick<CaseCollectionDto, "name" | "description" | "custom_fields">;
 
 export type CaseProjectNavigationDto = {
   case_project_id: string;
@@ -1613,7 +1616,7 @@ export function resumeConversationOperation(
 
 export function confirmConversationOperationCollection(
   operationId: string,
-  input: { collectionId?: string; createCollectionName?: string },
+  input: { collectionId?: string; createCollectionName?: string; createCollectionFields?: Record<string, string> },
 ): Promise<ConversationTurnDto> {
   return apiRequest(
     `/api/v1/conversation-operations/${operationId}/confirm-collection`,
@@ -1622,6 +1625,7 @@ export function confirmConversationOperationCollection(
       body: JSON.stringify({
         collection_id: input.collectionId,
         create_collection_name: input.createCollectionName,
+        create_collection_fields: input.createCollectionName ? input.createCollectionFields : undefined,
       }),
     },
   );
@@ -1887,7 +1891,7 @@ export function getCaseProjectNavigation(
 
 export function createCollection(
   spaceId: string,
-  input: { name: string; description: string },
+  input: CaseCollectionInput,
 ): Promise<CaseCollectionDto> {
   return apiRequest(`/api/v1/spaces/${spaceId}/collections`, {
     method: "POST",
@@ -1897,7 +1901,7 @@ export function createCollection(
 
 export function updateCollection(
   collectionId: string,
-  input: { name?: string; description?: string; mind_map_notes?: MindMapNote[] },
+  input: Partial<CaseCollectionInput> & { mind_map_notes?: MindMapNote[] },
 ): Promise<CaseCollectionDto> {
   return apiRequest(`/api/v1/collections/${collectionId}`, {
     method: "PATCH",
@@ -2243,7 +2247,11 @@ export function confirmGenerationAssets(conversationId: string, version: number,
   });
 }
 
-export function confirmWorkbenchCollectionProposal(conversationId: string, proposalId: string, input: { name: string; collection_id?: string }): Promise<CollectionConfirmationReceipt> {
+export function confirmWorkbenchCollectionProposal(
+  conversationId: string,
+  proposalId: string,
+  input: { name: string; collection_id?: string; custom_fields?: Record<string, string> },
+): Promise<CollectionConfirmationReceipt> {
   return apiRequest(`/api/v1/workspaces/${conversationId}/collection-proposals/${proposalId}/confirm`, { method: "POST", body: JSON.stringify(input) });
 }
 export function rejectWorkbenchCollectionProposal(conversationId: string, proposalId: string): Promise<{status: string}> {

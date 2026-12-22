@@ -88,7 +88,11 @@ export function CaseLibrary({
   onSaveCase,
   onDeleteCase,
 }: CaseLibraryProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
+  const collectionFields = extensions.collectionFields.flatMap(({ key, label }) => {
+    const value = selectedCollection?.custom_fields?.[key];
+    return typeof value === "string" && value ? [{ key, label: label[locale], value }] : [];
+  });
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(emptyCaseFilters);
   const [filterCollection, setFilterCollection] = useState(selectedCollection?.id);
@@ -290,7 +294,13 @@ export function CaseLibrary({
               )}
             </div>
             <p title={selectedCollection?.description}>{selectedCollection?.description || pick("Manage structured test cases in this space", "管理当前空间中的结构化测试用例")}</p>
-
+            {collectionFields.length > 0 && (
+              <div className="case-library__summary">
+                {collectionFields.map(({ key, label, value }) => (
+                  <span key={key}>{label} <b title={value}>{value}</b></span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="case-library__header-actions">
             {selectedCollection && (

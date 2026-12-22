@@ -394,6 +394,7 @@ def _collection_view(collection, case_count, project, creator, latest_workspace_
         space_id=collection.space_id,
         name=collection.name,
         description=collection.description,
+        custom_fields=collection.custom_fields or {},
         mind_map_notes=collection.mind_map_notes or [],
         case_count=case_count or 0,
         lifecycle_status=collection_lifecycle_status(
@@ -466,7 +467,9 @@ def matches_collection_search(item: CaseCollectionView, query: str) -> bool:
         if item.creator
         else []
     )
-    document = " ".join([item.name, item.description, *creator_values, *target_values]).casefold()
+    document = " ".join(
+        [item.name, item.description, *item.custom_fields.values(), *creator_values, *target_values]
+    ).casefold()
     return all(term in document for term in query.strip().casefold().split())
 
 
@@ -717,6 +720,7 @@ def create_collection(
         space_id=space_id,
         name=payload.name.strip(),
         description=payload.description.strip(),
+        custom_fields=payload.custom_fields,
     )
     db.add(collection)
     db.flush()
@@ -757,6 +761,8 @@ def update_collection(
         collection.name = payload.name.strip()
     if payload.description is not None:
         collection.description = payload.description.strip()
+    if payload.custom_fields is not None:
+        collection.custom_fields = payload.custom_fields
     if payload.mind_map_notes is not None:
         collection.mind_map_notes = [note.model_dump() for note in payload.mind_map_notes]
     write_audit(

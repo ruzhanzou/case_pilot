@@ -1781,11 +1781,19 @@ def confirm_collection_proposal(db, account, conversation, proposal_id, payload)
     proposal = dict(conversation.context).get("workbench_collection_proposal") or {}
     if proposal.get("id") != str(proposal_id):
         raise HTTPException(404, "collection_proposal_not_found")
-    if payload.get("name") != proposal.get("name") or payload.get("collection_id") != proposal.get(
-        "collection_id"
+    if (
+        payload.name != proposal.get("name")
+        or payload.collection_id != proposal.get("collection_id")
     ):
         raise HTTPException(409, "collection_proposal_mismatch")
+    if proposal.get("action") != "create" and "custom_fields" in payload.model_fields_set:
+        raise HTTPException(422, "collection_fields_require_new_collection")
     if proposal.get("status") == "confirmed":
+        if (
+            proposal["action"] == "create"
+            and payload.custom_fields != proposal["result"].get("custom_fields", {})
+        ):
+            raise HTTPException(409, "collection_proposal_mismatch")
         return proposal["result"]
     if proposal.get("status") != "pending":
         raise HTTPException(409, "collection_proposal_not_pending")
@@ -1827,7 +1835,10 @@ def confirm_collection_proposal(db, account, conversation, proposal_id, payload)
         result = apply_soft_delete(db, transaction, account, conversation, proposal)
     elif proposal["action"] == "create":
         result = create_collection(
-            conversation.space_id, CaseCollectionCreate(name=proposal["name"]), account, transaction
+            conversation.space_id,
+            CaseCollectionCreate(name=proposal["name"], custom_fields=payload.custom_fields),
+            account,
+            transaction,
         )
     else:
         raise HTTPException(422, "unsupported_collection_operation")

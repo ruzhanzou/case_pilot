@@ -31,6 +31,21 @@ from casepilot_api.schemas import (
 )
 
 
+def test_collection_fields_normalize_text_and_bound_keys_and_values() -> None:
+    assert CaseCollectionUpdate().custom_fields is None
+    fields = {"ticket": " 0007 ", "blank": "\t　"}
+    assert CaseCollectionUpdate(custom_fields=fields).custom_fields == {"ticket": "0007"}
+    for invalid in [
+        {"invalid key": "x"},
+        {"ticket": "a\x00b"},
+        {"ticket": "a" * 201},
+        {"ticket": 7},
+        {f"key_{i}": "text" for i in range(17)},
+    ]:
+        with pytest.raises(ValidationError):
+            CaseCollectionUpdate.model_validate({"custom_fields": invalid})
+
+
 def test_collection_text_nodes_round_trip() -> None:
     notes = [
         {"id": "note-one", "parent_id": "module-Selective%20Logging%2FODP",

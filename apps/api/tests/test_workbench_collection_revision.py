@@ -62,6 +62,9 @@ async def test_exact_rename_row_revision_and_expiry(monkeypatch, conflict):
                 db.commit()
         url = f"/api/v1/workspaces/{cid}/collection-proposals/{proposed['id']}/confirm"
         request = {"name": proposed["name"], "collection_id": collection["id"]}
+        if not conflict:
+            invalid = {**request, "custom_fields": {"ticket": "0003"}}
+            assert (await client.post(url, json=invalid)).status_code == 422
         response = await client.post(url, json=request)
         if conflict:
             assert response.status_code == 409, response.text

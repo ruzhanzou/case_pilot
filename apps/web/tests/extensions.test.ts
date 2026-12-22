@@ -52,6 +52,39 @@ test("optional spreadsheet fields are isolated from built-in values", () => {
   }
 });
 
+test("a library home replaces only the collection index and preserves extension bookmarks", () => {
+  const home = { ...taskPage, libraryHome: true };
+  const { pages, libraryHome } = createRegistry({ routes: [home] });
+  assert.equal(libraryHome, home);
+  assert.equal(createRegistry({ routes: [taskPage] }).libraryHome, undefined);
+  assert.equal(parseCasePilotRoute(["cases"], pages).page, "library");
+  for (const segments of [[], ["recent"]]) {
+    const route = { page: "extension" as const, slug: home.slug, segments };
+    const path = segments.length ? "/cases/views/recent" : "/cases";
+    assert.equal(casePilotPath(route, home.slug), path);
+    assert.deepEqual(parseCasePilotRoute(path.slice(1).split("/"), pages, home.slug), route);
+    assert.deepEqual(parseCasePilotRoute([home.slug, ...segments], pages, home.slug), route);
+  }
+  assert.deepEqual(parseCasePilotRoute(["cases", "collection", "id"], pages, home.slug),
+    { page: "library", collectionId: "collection", caseId: "id" });
+  assert.throws(() => createRegistry({ routes: [home, { ...home, slug: "second" }] }), /Duplicate library home/);
+});
+
+test("collection fields have independent keys and bounded text metadata", () => {
+  const field = { key: "ticket", label: taskPage.title };
+  const importField = { ...field, headers: ["Ticket"], question: taskPage.title, hint: taskPage.title };
+  assert.deepEqual(createRegistry({}).collectionFields, []);
+  assert.deepEqual(createRegistry({
+    collectionFields: [field], caseImportFields: [importField],
+  }).collectionFields, [field]);
+  for (const invalid of [field, { ...field, key: "invalid key" }, { ...field, label: { ...field.label, en: "" } }]) {
+    assert.throws(() => createRegistry({ collectionFields: [field, invalid] }), /collection field/);
+  }
+  assert.throws(() => createRegistry({
+    collectionFields: Array.from({ length: 17 }, (_, i) => ({ ...field, key: `item_${i}` })),
+  }), /Too many collection fields/);
+});
+
 test("scoped API requests use the core session, encoding, errors and 204 handling", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(new URL(url).pathname, "/api/v1/spaces/s1/extensions/tasks/a%20b%3F");

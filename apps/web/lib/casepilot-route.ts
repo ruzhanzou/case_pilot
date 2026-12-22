@@ -31,6 +31,7 @@ function segment(value: string | undefined): string | undefined {
 export function parseCasePilotRoute(
   routeSegments: string[] | undefined,
   extensionRoutes?: ReadonlyMap<string, unknown>,
+  libraryHomeSlug?: string,
 ): CasePilotRoute {
   const [section, resource, id] = routeSegments ?? [];
   if (!section || section === "workbench") {
@@ -44,6 +45,9 @@ export function parseCasePilotRoute(
   }
   if (section === "knowledge") return { page: "knowledge" };
   if (section === "cases") {
+    if (libraryHomeSlug && (!resource || resource === "views")) {
+      return parseCasePilotRoute([libraryHomeSlug, ...(routeSegments ?? []).slice(2)], extensionRoutes);
+    }
     return {
       page: "library",
       collectionId: segment(resource),
@@ -71,10 +75,13 @@ function encode(value: string): string {
   return encodeURIComponent(value);
 }
 
-export function casePilotPath(route: CasePilotRoute): string {
+export function casePilotPath(route: CasePilotRoute, libraryHomeSlug?: string): string {
   if (route.page === "extension") {
     if (!isExtensionSlug(route.slug) || !route.segments.every(validSegment)) {
       throw new Error("Invalid extension route");
+    }
+    if (route.slug === libraryHomeSlug) {
+      return route.segments.length ? `/cases/views/${route.segments.map(encode).join("/")}` : "/cases";
     }
     return "/" + [route.slug, ...route.segments.map(encode)].join("/");
   }

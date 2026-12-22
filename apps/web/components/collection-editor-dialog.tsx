@@ -1,6 +1,7 @@
 "use client";
 
-import type { CaseCollectionDto } from "@/lib/casepilot-api";
+import { CollectionFields, useCollectionFields } from "@/components/collection-fields";
+import type { CaseCollectionDto, CaseCollectionInput } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import { ArrowRight, FolderPlus, LoaderCircle, X } from "lucide-react";
 import { useState } from "react";
@@ -10,7 +11,7 @@ type CollectionEditorDialogProps = {
   saving: boolean;
   onClose: () => void;
   onSave: (
-    input: { name: string; description: string },
+    input: CaseCollectionInput,
     startExecution?: boolean,
   ) => Promise<void>;
 };
@@ -24,6 +25,15 @@ export function CollectionEditorDialog({
   const { pick } = useI18n();
   const [name, setName] = useState(collection?.name ?? "");
   const [description, setDescription] = useState(collection?.description ?? "");
+  const fields = useCollectionFields(collection?.id, collection?.custom_fields);
+  const save = (startExecution = false) => {
+    if (saving || !name.trim()) return;
+    void onSave({
+      name: name.trim(),
+      description: description.trim(),
+      custom_fields: fields.changes,
+    }, startExecution);
+  };
 
   return (
     <div className="management-modal-backdrop" role="presentation">
@@ -53,12 +63,7 @@ export function CollectionEditorDialog({
           className="collection-editor"
           onSubmit={(event) => {
             event.preventDefault();
-            if (name.trim()) {
-              void onSave({
-                name: name.trim(),
-                description: description.trim(),
-              });
-            }
+            save();
           }}
         >
           <div className="collection-editor__intro">
@@ -82,6 +87,7 @@ export function CollectionEditorDialog({
               required
             />
           </label>
+          <CollectionFields {...fields.inputs} disabled={saving} />
           <label>
             {pick("Description", "集合说明")}
             <textarea
@@ -100,15 +106,7 @@ export function CollectionEditorDialog({
                 type="button"
                 className="management-button"
                 disabled={saving || !name.trim()}
-                onClick={() =>
-                  void onSave(
-                    {
-                      name: name.trim(),
-                      description: description.trim(),
-                    },
-                    true,
-                  )
-                }
+                onClick={() => save(true)}
               >
                 {pick("Create and execute", "创建并进入执行")} <ArrowRight size={15} />
               </button>

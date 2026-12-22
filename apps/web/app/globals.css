@@ -1416,14 +1416,6 @@ button { color: inherit; }
 .collection-history { display: flex; align-items: center; gap: 6px; margin-top: 13px; color: #58645f; font-size: 8px; }
 .collection-history svg { color: #74847d; }
 .collection-editor-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: rgba(3,6,7,.64); backdrop-filter: blur(8px); }
-.collection-editor { width: 380px; padding: 18px; border: 1px solid var(--border); border-radius: 11px; background: #121719; box-shadow: 0 24px 70px rgba(0,0,0,.4); }
-.collection-editor > div { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
-.collection-editor > div strong { font-size: 13px; }
-.collection-editor > div button { display: grid; place-items: center; width: 27px; height: 27px; border: 0; border-radius: 6px; background: rgba(255,255,255,.04); color: #78837f; cursor: pointer; }
-.collection-editor label { display: grid; gap: 6px; margin-top: 10px; color: #737f79; font-size: 9px; }
-.collection-editor input, .collection-editor textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; outline: 0; background: #0d1113; color: #d7e0dc; font-size: 10px; }
-.collection-editor textarea { min-height: 74px; resize: vertical; }
-.collection-editor .button-primary { justify-content: center; width: 100%; height: 34px; margin-top: 14px; }
 
 .excel-import { width: min(660px, calc(100vw - 32px)); overflow: hidden; border: 1px solid rgba(225,239,233,.14); border-radius: 13px; background: #111618; box-shadow: 0 30px 90px rgba(0,0,0,.52); }
 .excel-import > header, .space-manager > header { display: flex; align-items: flex-start; justify-content: space-between; padding: 18px 20px; border-bottom: 1px solid var(--border); }
@@ -1805,20 +1797,15 @@ button { color: inherit; }
 
 .collection-editor-backdrop,
 .account-overlay { background: rgba(15, 35, 70, .32); }
-.collection-editor,
 .excel-import,
 .space-manager,
 .account-panel { border-color: #d4e1f2; background: #ffffff; box-shadow: 0 30px 90px rgba(30, 64, 175, .2); }
-.collection-editor > div button,
 .excel-import > header button,
 .space-manager > header button,
 .space-editor > div button,
 .account-panel > header button { background: #f1f5f9; color: #64748b; }
-.collection-editor label,
 .space-editor label,
 .account-method label { color: #64748b; }
-.collection-editor input,
-.collection-editor textarea,
 .space-editor input,
 .space-editor textarea,
 .account-method input,
@@ -6622,12 +6609,34 @@ button.case-tag:hover {
 
 .collection-editor {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  overflow: auto;
   gap: 16px;
   padding: 22px;
 }
 
+.collection-editor :is(input, textarea) {
+  min-width: 0;
+}
+
 .collection-editor .management-modal__footer {
   margin: 4px -22px -22px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 520px), (max-height: 660px) {
+  .collection-editor {
+    gap: 12px;
+    padding: 16px;
+  }
+  .collection-editor .management-modal__footer {
+    margin: 0 -16px -16px;
+    padding: 12px;
+  }
+  .collection-editor .management-button {
+    padding-inline: 9px;
+  }
 }
 
 .case-import {
@@ -7772,6 +7781,8 @@ button.case-tag:hover {
 
 .case-library__summary span {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   color: #718198;
@@ -7779,6 +7790,9 @@ button.case-tag:hover {
 }
 
 .case-library__summary b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: #31445f;
   font-family: var(--font-geist-mono);
   font-size: 11px;
@@ -11424,6 +11438,23 @@ body.is-resizing-workbench {
   font-size: 12px;
 }
 
+.conversation-collection-picker .collection-field,
+.conversation-plan-approval .collection-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.conversation-plan-approval .collection-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid #d1dfd5;
+  border-radius: 6px;
+  background: white;
+}
+
 .conversation-collection-picker select,
 .conversation-collection-picker input {
   min-width: 220px;
@@ -12251,6 +12282,23 @@ body.is-resizing-workbench {
 .management-topbar {
   min-height: 60px;
   padding-inline: 22px;
+}
+
+.management-topbar .library-back {
+  margin-right: auto;
+  margin-left: 20px;
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .management-topbar:has(.library-back) {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .management-topbar .library-back { margin-left: 0; }
+  .management-topbar:has(.library-back) .management-topbar__status > span { display: none; }
 }
 
 .principle-workbench {
@@ -13592,7 +13640,8 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
   .case-library .collection-sidebar__head .management-kicker { display: none; }
   .case-library .collection-search { margin: 0 0 6px; }
   .case-library .collection-sidebar__list { display: flex; gap: 6px; overflow-x: auto; }
-  .case-library .collection-item { flex: 0 0 180px; padding: 8px; }
+  .case-library .collection-item { flex: 0 0 224px; padding: 6px 8px; }
+  .case-library .collection-item__content small { flex-wrap: nowrap; }
   .case-library > .case-library__divider { display: none; }
   .case-library__main { flex: 1; }
 }

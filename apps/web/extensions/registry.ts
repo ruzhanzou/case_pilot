@@ -1,11 +1,18 @@
 import { isExtensionSlug } from "@/lib/casepilot-route";
 import type { WebExtensions } from "./sdk";
 
-export function createRegistry({ routes = [], workbenchActions = [], caseImportFields = [] }: WebExtensions) {
+export function createRegistry({
+  routes = [], workbenchActions = [], caseImportFields = [], collectionFields = [],
+}: WebExtensions) {
   const pages = new Map<string, typeof routes[number]>();
+  let libraryHome: typeof routes[number] | undefined;
   for (const route of routes) {
     if (!isExtensionSlug(route.slug) || pages.has(route.slug)) {
       throw new Error(`Invalid, reserved or duplicate extension route: ${route.slug}`);
+    }
+    if (route.libraryHome) {
+      if (libraryHome) throw new Error("Duplicate library home");
+      libraryHome = route;
     }
     pages.set(route.slug, route);
   }
@@ -24,5 +31,14 @@ export function createRegistry({ routes = [], workbenchActions = [], caseImportF
     keys.add(key);
   }
   if (keys.size > 16) throw new Error("Too many import fields");
-  return { pages, workbenchActions, caseImportFields };
+  const collectionKeys = new Set<string>();
+  for (const { key, label } of collectionFields) {
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || collectionKeys.has(key) ||
+        !label.en.trim() || !label["zh-CN"].trim()) {
+      throw new Error(`Invalid or duplicate collection field: ${key}`);
+    }
+    collectionKeys.add(key);
+  }
+  if (collectionKeys.size > 16) throw new Error("Too many collection fields");
+  return { pages, libraryHome, workbenchActions, caseImportFields, collectionFields };
 }
