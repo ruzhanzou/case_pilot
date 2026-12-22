@@ -4,6 +4,8 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 
 [运行依赖](#运行依赖) · [Docker 启动](#使用-docker-启动) · [Windows 本机启动](./scripts/windows/README.md) · [Linux、macOS 或 WSL 2](#不使用-docker-启动linuxmacos-或-wsl-2) · [本地验证](#本地验证)
 
+[知识库、MCP 与 Skill 接入](#知识库mcp-与-skill-接入) · [用例知识库使用指南](./docs/case-knowledge/README.md) · [开放 API](./docs/open-api.md)
+
 [企业开发从这里开始](./enterprise/README.md) · [当前开发基线与验收优先级](./docs/upstream-development.md) · [企业扩展与上游同步](./docs/enterprise-extensions.md)
 
 常规生成路径为 `新对话 → 确认目标集合 → 按需澄清与规划 → 生成候选 → 人工采纳 → 正式用例 → QA 执行`。知识检索按需使用。以下原型与规格保留 V1.0 发布时的设计。
@@ -18,6 +20,8 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 
 - 本地账号注册、登录、退出与持久会话。
 - 登录后的默认入口是“今天想测试什么？”。从新对话生成用例时，先确认已有集合或新建集合，再进入对应工作台。
+- 在新对话点「查空间资产」并发送，或输入「查询 P0 登录用例」「查看我的进行中任务」。无需先选集合即可查询当前空间的正式用例、用例集、Playlist 和执行任务，按类别筛选、翻页或打开详情。查询保留在会话历史中，点刷新可查看当前结果。候选仍在原工作区审阅。
+- 从左下角带 API 标记的头像打开「开放接口」，可创建当前空间的个人令牌。通过 [HTTP API 或 MCP](./docs/open-api.md) 查询正式用例、用例集、Playlist 和执行任务，按需授权生成草稿。
 - 会话历史支持搜索、新建和恢复；恢复时一并恢复测试说明、候选结果与集合上下文。
 - 空间知识库支持 PDF、DOCX、XLSX/XLS/CSV、MD/TXT、PNG/JPEG；可检索来源保留
   页码、章节、Sheet、行号或段落定位。
@@ -42,7 +46,7 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 
 ## 验收账号
 
-本地开发环境启用 `CASEPILOT_SEED_DEMO_DATA=true` 时，API 会在首次启动时创建示例账号。
+本地开发环境启用 `CASEPILOT_SEED_DEMO_DATA=true` 时，API 会在首次启动时创建示例账号。此时可点击「进入示例空间」使用共享示例账号。登录和注册表单默认留空，生产环境关闭示例入口。
 
 ```text
 邮箱：demo@casepilot.local
@@ -477,6 +481,109 @@ pnpm dev:web
 .venv/bin/celery -A casepilot_api.workbench_run_executor:app inspect ping -t 4
 ```
 
+## 知识库、MCP 与 Skill 接入
+
+| 目标 | 从哪里开始 | 验收方法 |
+| --- | --- | --- |
+| 用需求、规则和缺陷资料设计用例 | [空间知识库](#接入空间知识库) | 在对话中查到刚上传的需求编号和文件名 |
+| 复用已入库的用例 | [用例知识库使用指南](./docs/case-knowledge/README.md#复用已有用例) | 在新对话查到目标用例，核对集合和修订 |
+| 让 CasePilot 查询已有知识服务 | [接入外部知识库 MCP](#让-casepilot-查询外部知识库) | 预检命中合成条目，工作台能看到工具调用 |
+| 让外部助手查询 CasePilot 或生成草稿 | [配置资产 MCP](#让外部客户端访问-casepilot) | 客户端能列出当前空间的用例集 |
+| 在 Codex 中使用用例生成规范 | [安装生成 Skill](#使用用例生成-skill) | 给出一段需求，检查候选的步骤、预期和待确认项 |
+
+### 接入空间知识库
+
+1. 按上文启动服务。API、Agent 和工作台 worker 需能访问同一份 `CASEPILOT_KNOWLEDGE_STORAGE_PATH`。Compose 已挂载共享卷，本机部署请使用同一个可读写目录。索引由 Agent worker 执行，beat 负责派发任务。
+2. 登录后确认当前空间，打开左侧书本图标 [空间知识库](http://localhost:3000/knowledge)。点击「选择资料」，选取 [支付需求样例](./apps/agent/tests/fixtures/blocking-payment-requirement.md)，填写来源名称，点击「上传并建立索引」。等待「已保存来源」显示「可检索」。
+3. 在普通生成模式下，回到 [AI 新对话](http://localhost:3000/workbench)，打开默认关闭的「搜索知识库」，发送「根据 REQ-PAY-001，重复提交同一业务标识时应保证什么？请说明资料出处。」本地 Mock 可用文件名和编号检查检索链路。实际规则请对照原文核实。
+
+长期来源对空间成员共享。上传、版本维护、引用核对与常见问题见[用例知识库使用指南](./docs/case-knowledge/README.md)。查正式资产可直接使用「查空间资产」，无需打开知识库搜索。使用 Codex App Server 时，「搜索知识库」取决于下节的外部 MCP 配置和空间授权。
+
+### 让 CasePilot 查询外部知识库
+
+此流程用于 **CasePilot 工作台 → 外部检索服务**。先按 [Codex App Server 工作区](#启用-codex-app-server-工作区) 准备 CLI 和服务账号。API 与 `workbench` worker 需要相同的运行时和 Redis。把以下配置写入仓库根目录的 `.env.local`，或注入两个进程的服务端环境。用实际服务地址替换示例地址，空间 UUID 取自登录后 `GET /api/v1/auth/me` 返回的 `spaces[].id`。
+
+```dotenv
+CASEPILOT_WORKBENCH_AGENT_ENABLED=true
+CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
+CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
+CASEPILOT_CODEX_KNOWLEDGE_MCP_URL=https://knowledge.example.test/mcp
+CASEPILOT_CODEX_KNOWLEDGE_MCP_TOOL=search_knowledge
+CASEPILOT_CODEX_KNOWLEDGE_MCP_SPACE_IDS=00000000-0000-4000-8000-000000000001
+CASEPILOT_CODEX_KNOWLEDGE_MCP_TIMEOUT_SECONDS=12
+```
+
+- 服务器需提供 Streamable HTTP MCP 端点。使用无账号、查询串和片段的 HTTPS 地址。仅开发环境的回环地址允许 HTTP。客户端直连，不跟随重定向。超时范围为 2–45 秒。
+- 多个空间 UUID 用英文逗号分隔。需要 Bearer 鉴权时，由服务端密钥管理注入 `CASEPILOT_CODEX_KNOWLEDGE_MCP_TOKEN`。**所有获准空间共用同一端点和凭据**，外发工具参数只有查询词与条数。上游可检索的资料应对这些空间的成员全部开放。
+- 重启 API 与工作台 worker。使用已装好 CLI 的 Compose 镜像时，更新环境配置后执行 `docker compose up -d --force-recreate api workbench`。个人 Codex 客户端的 MCP 配置不会自动加载进工作台。
+
+**检索工具契约**见 [MCP 适配器](./apps/api/src/casepilot_api/codex_knowledge_mcp.py)。工作台工具名为 `search_internal_knowledge`，它调用上方指定的远端工具，参数形如 `{"query":"CASEPILOT-SYNTHETIC-READ","limit":4}`。查询词为 1–300 字。远端工具返回结果的 `structuredContent` 字段应具有以下结构。
+
+```json
+{
+  "hits": [
+    {
+      "title": "CASEPILOT-SYNTHETIC-READ",
+      "revision": "v1",
+      "locator": "支付规则 / 幂等性",
+      "excerpt": "相同业务标识的重复请求不得重复扣款。"
+    }
+  ]
+}
+```
+
+只读取前 4 条，缺少任一非空字符串字段的条目会被跳过。无结果时返回 `{"hits":[]}`。仅返回文本无法通过校验。查询词会发往外部服务，请勿包含密钥、个人信息或整段对话。检索结果用于提示待核对的规则，不能直接作为正式用例的证据引用。
+
+**验证接入**时，在授权语料中准备一个标题或摘要含 `CASEPILOT-SYNTHETIC-READ` 的测试条目。以下命令在仓库根目录执行，将 `SPACE_ID` 替换为一个获准的空间 ID。
+
+```bash
+SPACE_ID=00000000-0000-4000-8000-000000000001
+PYTHONPATH="$PWD/apps/api/src:$PWD/apps/agent/src" .venv/bin/python \
+  scripts/qa/codex_workbench_preflight.py --mcp-space "$SPACE_ID" --mcp-marker CASEPILOT-SYNTHETIC-READ
+```
+
+确认输出中 `synthetic_mcp_marker` 为 `verified`。默认不发起模型对话。再到该空间的集合工作台，关闭「先梳理需求」，打开「搜索知识库」，发送「用 search_internal_knowledge 查询 CASEPILOT-SYNTHETIC-READ 一次，只回答是否命中，不生成用例」。展开执行事件，核对「查询内部知识库（MCP）」和返回状态。开关可用只表示配置和空间范围通过检查，实际命中需看预检和查询结果。开启「先梳理需求」时，普通开关隐藏，[Context 构建](#在-context-中组织生成依据)会按需检索。
+
+### 让外部客户端访问 CasePilot
+
+此流程用于 **外部客户端 → 本地 stdio MCP 进程 → CasePilot 开放 API**。服务端无需启用 Codex App Server。
+
+1. 登录目标空间，点击左下角带 **API** 标记的头像 →「开放接口」→「创建令牌」。默认只读，明文仅显示一次。通过客户端的密钥设置向 MCP 进程传入 `CASEPILOT_OPEN_TOKEN`。
+2. 客户端机器安装 [Python 依赖](#2-安装依赖)。按 [MCP 客户端配置示例](./docs/open-api.md#配置-mcp-客户端) 指定 Python 解释器、模块与环境变量。以下命令展示从仓库根目录启动子进程的方式。远程地址使用 HTTPS，填 API 服务根地址，不附加 `/api/open/v1`。
+
+   ```bash
+   CASEPILOT_OPEN_API_URL=http://127.0.0.1:8000 PYTHONPATH="$PWD/apps/api/src" \
+     .venv/bin/python -m casepilot_api.asset_mcp
+   ```
+
+3. 由 MCP 客户端启动进程。手动运行时进程会等待标准输入。调用 `query_space_catalog`，传入 `{"kind":"collections"}`，核对返回的集合名称。默认还提供 `get_case`、`get_playlist`、`get_task`。
+4. 要发起生成，签发令牌时勾选「额外允许生成草稿」，同时为客户端进程设置 `CASEPILOT_MCP_ENABLE_GENERATION=true` 并重启。用 `start_case_generation` 提交需求，`get_generation_job` 查询，同一令牌用 `answer_generation_questions` 补答。结果仅随任务返回，生成接口不检索空间知识库，也不自动入库。
+
+### 使用用例生成 Skill
+
+**在 CasePilot 服务内使用**时，Agents SDK 生成流程按阶段读取仓库内的 [SKILL.md](./apps/agent/skills/test-case-generation/SKILL.md)、[输出契约](./apps/agent/skills/test-case-generation/references/output-contract.md)和[质量检查项](./apps/agent/skills/test-case-generation/references/quality-gates.md)。工作台另有[内置流程指引](./apps/api/src/casepilot_api/workbench_skills/)用于复用、规划、生成与改写。常规部署无需在个人目录安装 Skill。
+
+**在个人 Codex 中使用**时，在仓库根目录运行[安装脚本](./scripts/install_casepilot_skill.py)。脚本固定写入当前用户的 `~/.codex/skills/casepilot-test-case-generation`，再次运行会替换整个同名目录。若做过本地修改，先备份。脚本会拒绝替换符号链接。
+
+```bash
+.venv/bin/python scripts/install_casepilot_skill.py
+```
+
+在新的 Codex 对话中输入以下请求。验收时检查每条候选是否有可执行的操作和可观察的预期，以及资料未说明的规则是否列为待确认项。
+
+> 使用 $casepilot-test-case-generation，依据 REQ-PAY-001 生成候选用例。相同业务标识重复提交不能重复扣款。请覆盖首次提交和重复提交，列出待确认项，不写入正式库。
+
+Skill 提供生成规范，访问 CasePilot 数据还需单独连接上节的 MCP。两者都配置好后，可以要求助手「先查当前空间的支付用例，读取相关步骤，再用 $casepilot-test-case-generation 只补缺失场景，标明参考用例和版本」。
+
+<details>
+<summary>可选配置 · Codex 工作区的分阶段生成 Skill 包</summary>
+
+部署方需自行提供 [加载器](./apps/agent/src/casepilot_agent/codex_voice_generation.py)要求的五份文件。在 API 和工作台 worker 上设置 `CASEPILOT_CODEX_VOICE_SKILL_ROOT` 为包含 `.agents` 的目录，开启 `CASEPILOT_CODEX_VOICE_PHASES_ENABLED=true`。每份文件路径为 `.agents/skills/<名称>/SKILL.md`，名称分别为 `context-builder`、`test-point-designer`、`test-case-generator`、`test-case-reviewer`、`context-maintainer`。
+
+文件需为 UTF-8，每份最多 16 KiB，使用实际文件，前两行分别为 `---` 和 `name: <名称>`。更新后重启相关服务，运行上面的预检脚本，确认 `configured_skill_bundle` 为 `verified`。没有完整包时保留默认关闭并留空根目录。个人安装脚本只复制用例生成 Skill。
+
+</details>
+
 ## 可选模型配置
 
 ### 启用 Codex App Server 工作区
@@ -544,7 +651,7 @@ CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使�
 
 开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 后，每轮最多识别两张截图。截图用于核对可见名称、状态和数量，行为规则需要需求文档或用户说明。若「生成依据」提示截图未能读取，可在对话中补充关键信息。
 
-知识库结果仅作线索。每轮可检索一次或直接提问，总计最多 15 轮。达到上限仍有缺口时可重新构建。修改引用、附件或选择范围后，按提示重新构建。生成后可继续对话修改候选。关闭 Context 后保留先前记录，直接生成不附加 Pack。
+外部知识库 MCP 结果仅作线索。每轮可检索一次或直接提问，总计最多 15 轮。达到上限仍有缺口时可重新构建。修改引用、附件或选择范围后，按提示重新构建。生成后可继续对话修改候选。关闭 Context 后保留先前记录，直接生成不附加 Pack。
 
 示例需求为「参考 Excel 的用例格式，已开启主题提醒并配置『火车换乘』，现场说出该主题只提醒一次，也要测试音箱回放」。
 若 Agent 询问回放规则，补充「只有外置音箱回放同一句话时不触发提醒」。核对两条规则后即可生成候选。
@@ -727,13 +834,13 @@ AI 生成：
 - `PATCH /api/v1/execution-runs/{run_id}`
 - `PATCH /api/v1/execution-records/{record_id}`
 
-所有业务接口都要求登录 Cookie，并校验当前账号是否属于目标空间。
+除注册、登录等认证入口外，上述站内接口使用登录会话，并按资源校验权限。外部应用使用个人 Bearer 令牌访问 [`/api/open/v1`](./docs/open-api.md)，可查询正式用例、用例集、Playlist 和执行任务，按权限生成草稿。
 
 ## 验收路径
 
 1. 打开 <http://localhost:3000>。
-2. 使用示例账号登录。
-3. 需要知识检索时，在“空间知识库”上传需求并等待状态变为“可检索”。
+2. 注册并登录，或在已启用示例数据的本地环境使用示例账号。
+3. 需要本地知识检索时，在「空间知识库」上传需求并等待「可检索」，回到新对话开启「搜索知识库」。使用 Codex App Server 时先[配置外部 MCP](#让-casepilot-查询外部知识库)。
 4. 从新对话发送生成需求，选择已有集合或输入新集合名，点击“确认并进入工作台”。
 5. 若提示信息不足，在对话中补齐测试对象和成功标准。审阅规划，确认选择并生成候选。
 6. 评审候选并点击“纳入正式集合”，刷新后确认对应集合可查到正式用例。
