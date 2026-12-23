@@ -99,6 +99,7 @@ from casepilot_api.schemas import (
     CaseChangeSetApplyView,
     CaseChangeSetView,
     ChangeSetApplyRequest,
+    ChatPreviewConfirmation,
     ChatPreviewDestination,
     ConversationBindingUpdate,
     ConversationCreate,
@@ -203,6 +204,8 @@ CHANGE_FIELDS = {
     "steps",
     "source_refs",
 }
+# A candidate editor can change case content, never its generation or reuse binding.
+CANDIDATE_EDIT_FIELDS = CHANGE_FIELDS - {"source_refs"}
 GENERATE_TERMS = (
     "生成",
     "新增用例",
@@ -821,6 +824,8 @@ def public_error_code(error_code: str | None) -> str | None:
 
 
 def _message_view(message: ConversationMessage) -> ConversationMessageView:
+    from casepilot_api.chat_preview import public_preview_metadata
+
     return ConversationMessageView(
         id=message.id,
         role=message.role,
@@ -831,7 +836,7 @@ def _message_view(message: ConversationMessage) -> ConversationMessageView:
         target_case_ids=list(message.target_case_ids),
         related_job_id=message.related_job_id,
         citations=list(message.citations),
-        metadata={k: v for k, v in message.message_metadata.items() if k != "chat_preview_data"},
+        metadata=public_preview_metadata(message.message_metadata),
         created_at=message.created_at,
     )
 
@@ -4311,6 +4316,23 @@ def prepare_chat_preview(
     return view
 
 
+@router.post("/conversations/{conversation_id}/chat-preview/{message_id}/confirm",
+             response_model=ConversationView)
+def confirm_chat_preview(
+    conversation_id: UUID, message_id: UUID, payload: ChatPreviewConfirmation,
+    account: CurrentAccount, db: DbSession,
+) -> ConversationView:
+    from casepilot_api.chat_preview import confirm_preview
+
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    _require_idle_conversation(db, conversation)
+    confirm_preview(db, account, conversation, message_id, payload)
+    db.flush()
+    view = _conversation_view(db, conversation)
+    db.commit()
+    return view
+
+
 @router.patch(
     "/conversations/{conversation_id}/collection",
     response_model=ConversationView,
@@ -5475,19 +5497,21 @@ def _candidate_source_refs(snapshot: dict) -> Any:
     ]
 
 
-def _preserve_candidate_evidence(candidate, snapshot):
-    """Rebuild server-owned lineage after manual edits or partial proposal acceptance."""
-    original = getattr(candidate, "snapshot", None) or {}
-    for key in ("source_provenance", "source_version"):
-        snapshot.pop(key, None)
-        if key in original:
-            snapshot[key] = copy.deepcopy(original[key])
-    snapshot.pop("step_evidence_ids", None)
-    if "step_evidence_ids" in original or getattr(candidate, "ref", "").startswith("codex-"):
+def _edited_candidate_snapshot(candidate: WorkspaceCandidate, changes: dict) -> dict:
+    """Keep the generation binding even when an editor or proposal sends a partial snapshot."""
+    original = candidate.snapshot
+    snapshot = {**original, **{key: changes[key] for key in CHANGE_FIELDS if key in changes}}
+    has_evidence = (
+        "step_evidence_ids" in original or getattr(candidate, "ref", "").startswith("codex-")
+    )
+    if has_evidence:
         from casepilot_api.codex_draft_revision import aligned_step_evidence
 
         snapshot["step_evidence_ids"] = aligned_step_evidence(original, snapshot["steps"])
+    if has_evidence or original.get("test_point_ids"):
+        # A planning reference may identify a pinned asset being reused at commit.
         snapshot["source_refs"] = _candidate_source_refs(original)
+    return snapshot
 
 
 @router.patch(
@@ -5520,40 +5544,27 @@ def update_workspace_candidate(
     if candidate.version != payload.base_version:
         raise HTTPException(status_code=409, detail="candidate_changed")
     if payload.snapshot is not None:
-        snapshot = dict(payload.snapshot)
+        snapshot = candidate.snapshot
+        changes = {
+            key: value for key, value in payload.snapshot.items() if key in CANDIDATE_EDIT_FIELDS
+        }
         try:
-            validated = TestCaseCreate.model_validate(
-                {
-                    "title": snapshot.get("title", ""),
-                    "module": snapshot.get("module", ""),
-                    "priority": snapshot.get("priority", "P1"),
-                    "case_type": snapshot.get("case_type", "功能"),
-                    "tags": snapshot.get("tags", []),
-                    "preconditions": snapshot.get("preconditions", []),
-                    "steps": snapshot.get("steps", []),
-                    "source": snapshot.get("source", "CasePilot 工作区候选"),
-                    "source_refs": _candidate_source_refs(snapshot),
-                }
-            )
+            validated = TestCaseCreate.model_validate({
+                **{key: snapshot[key] for key in CANDIDATE_EDIT_FIELDS if key in snapshot},
+                **changes,
+                "source": snapshot.get("source", "CasePilot 工作区候选"),
+                "source_refs": _candidate_source_refs(snapshot),
+            })
         except ValueError as error:
             raise HTTPException(
                 status_code=422,
                 detail="invalid_workspace_candidate",
             ) from error
         normalized = validated.model_dump(mode="json")
-        updated = {
-            **snapshot,
-            "title": normalized["title"],
-            "module": normalized["module"],
-            "priority": normalized["priority"],
-            "case_type": normalized["case_type"],
-            "tags": normalized["tags"],
-            "preconditions": normalized["preconditions"],
-            "steps": normalized["steps"],
+        candidate.snapshot = _edited_candidate_snapshot(candidate, {
+            **{key: normalized[key] for key in changes},
             "source_refs": normalized["source_refs"],
-        }
-        _preserve_candidate_evidence(candidate, updated)
-        candidate.snapshot = updated
+        })
         candidate.version += 1
         from casepilot_api.workbench_selection import refresh_selection_after_candidate_edit
 
@@ -9256,7 +9267,7 @@ def apply_change_set(
 
         if item["target_type"] == "candidate":
             candidate = candidate_cases[item["ref"]]
-            _preserve_candidate_evidence(candidate, merged)
+            merged = _edited_candidate_snapshot(candidate, merged)
             candidate.snapshot = merged
             candidate.version += 1
             candidate.updated_at = datetime.now(UTC)

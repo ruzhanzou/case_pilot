@@ -158,6 +158,34 @@ def test_case_cannot_link_unissued_point(monkeypatch):
         generate_with_phases(Server(), build_generation_request("已确认需求"), skills)
 
 
+@pytest.mark.parametrize(("gaps", "links", "error"), [
+    (["G1"], [], "missing_or_invalid_gap_ids"),
+    (["G1", "G1"], [], "missing_or_invalid_gap_ids"),
+    (["G1", "G3"], [], "missing_or_invalid_gap_ids"),
+    (["G1", "G2"], [["TP-1"]], "one_gap_id_per_case_required"),
+    (["G1", "G2"], [["TP-1"], ["TP-1"]], "one_gap_id_per_case_required"),
+    (["G1", "G2"], [["TP-1", "TP-2"]], "one_gap_id_per_case_required"),
+    (["G1", "G2"], [["TP-1", "TP-1"], ["TP-2"]], "one_gap_id_per_case_required"),
+])
+def test_gap_generation_rejects_missing_duplicate_or_ambiguous_links(gaps, links, error):
+    class GapServer(Server):
+        def run_turn(self, thread_id, text, **kwargs):
+            outputs = [
+                {"points": [{"objective": "目标", "gap_id": gap, "evidence_ids": ["REQ-1"]}
+                            for gap in gaps]},
+                {"checks": ["范围"]},
+                {"cases": [{**CASE, "point_ids": ids} for ids in links], "review_notes": []},
+            ]
+            return SimpleNamespace(text=json.dumps(outputs[int(thread_id) - 1]))
+
+    skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
+    with pytest.raises(VoiceGenerationError, match=error):
+        generate_with_phases(
+            GapServer(), build_generation_request("补充缺口"), skills, workbench_context={},
+            coverage_gaps={"G1": {"point": "现场"}, "G2": {"point": "对照"}},
+        )
+
+
 def test_one_bounded_rework_keeps_the_review_veto():
     server = Server()
     skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
@@ -173,7 +201,8 @@ def test_one_bounded_rework_keeps_the_review_veto():
 
 @pytest.mark.parametrize("found", [True, False])
 @pytest.mark.parametrize("workbench_context", [None, {}, {"scope": "提醒", "constraints": []}])
-def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_context):
+@pytest.mark.parametrize("fill_gaps", [False, True])
+def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_context, fill_gaps):
     from casepilot_agent.contracts import SourceRef
 
     repaired = {**CASE, "steps": [{
@@ -194,6 +223,11 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_conte
         {"cases": [repaired], "review_notes": []},
         {"findings": [], "blocking": False, "evidence_gap": None},
     ]
+    gaps = None
+    if fill_gaps:
+        gaps = {"G2": {"point": "正常对照"}, "G7": {"point": "现场提醒"}}
+        outputs[1]["points"][0]["gap_id"] = "G7"
+        outputs[1]["points"][1]["gap_id"] = "G2"
     calls = []
     if workbench_context is not None:
         del outputs[5]  # No context-builder repair for workbench requests.
@@ -219,7 +253,7 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_conte
     skills = VoiceSkillBundle(tuple((name, name) for name in VOICE_SKILL_IDS), "test")
     result = generate_with_phases(
         EvidenceServer(), base, skills, allow_rework=True, refresh_evidence=refresh,
-        workbench_context=workbench_context,
+        workbench_context=workbench_context, coverage_gaps=gaps,
     )
     assert queries == ["marker-7"]
     if workbench_context is not None:
@@ -235,7 +269,13 @@ def test_one_evidence_repair_rewrites_only_affected_cases(found, workbench_conte
         assert not result.review.blocking
         assert len(calls) == (9 if workbench_context is None else 7)
         assert list(calls[-2][1]["points"]) == ["TP-1"]
-        assert calls[-2][1]["max_cases"] == base.max_cases - 1
+        assert calls[-2][1]["max_cases"] == (1 if fill_gaps else base.max_cases - 1)
+        if fill_gaps:
+            assert calls[-2][1]["coverage_gaps_not_evidence"] == {"G7": gaps["G7"]}
+            assert calls[-1][1]["points"]["TP-1"]["gap_id"] == "G7"
+            assert [point.gap_id for point in result.points.points] == ["G7", "G2"]
+            # The unchanged case now precedes the repaired case.
+            assert [case.test_point_ids for case in result.drafts.cases] == [["TP-2"], ["TP-1"]]
         assert calls[-1][1]["cases"]["cases"][0] == stable
         assert calls[-1][1]["new_authorized_evidence"][0]["id"] == "E-rule"
         assert set(tuple(ids) for case in result.drafts.step_evidence_ids for ids in case) == {

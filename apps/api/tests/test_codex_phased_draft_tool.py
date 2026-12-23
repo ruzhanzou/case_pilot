@@ -1,7 +1,10 @@
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from casepilot_agent.codex_generation_phases import generate_with_phases
+from casepilot_agent.codex_voice_generation import VOICE_SKILL_IDS
 from test_codex_workflow import draft
 
 from casepilot_api import codex_workbench_drafts as module
@@ -95,6 +98,56 @@ def test_phase_receipt_exposes_only_the_objective_for_each_point(monkeypatch):
     assert drafts.snapshots[0]["test_point_ids"] == ["TP-1"]
     assert drafts.persist()["phase_review"]["test_points"] == {"TP-1": {"objective": "现场提醒"}}
     assert drafts.phase_report["test_points"]["TP-1"]["evidence_ids"] == ["REQ-1"]
+
+
+def test_phase_fill_gaps_links_by_test_point_when_both_model_calls_reorder(monkeypatch):
+    drafts = build(monkeypatch, blocking=False)
+    drafts.skills = module.VoiceSkillBundle(tuple((key, key) for key in VOICE_SKILL_IDS), "test")
+    root = uuid4()
+    report = {"id": str(uuid4()), "message_id": str(root), "points": [
+        {"id": "G1", "point": "录音", "status": "missing", "reason": "缺少录音回放"},
+        {"id": "G2", "point": "音乐", "status": "partial", "reason": "缺少外放"},
+        {"id": "G3", "point": "现场", "status": "covered", "reason": "已有"},
+        {"id": "G4", "point": "通话", "status": "missing", "reason": "缺少免提"},
+    ]}
+    drafts.bridge.durable_run = SimpleNamespace(root_message_id=root)
+    drafts.bridge.payload.workbench_action = "fill_gaps"
+    drafts.bridge.payload.coverage_report_id = report["id"]
+    drafts.coverage.report = report
+    monkeypatch.setattr(drafts.coverage, "validate", lambda _: None)
+    monkeypatch.setattr(module, "duplicate_titles", lambda *args, **kwargs: [])
+    monkeypatch.setattr(module, "generate_with_phases", generate_with_phases)
+    outputs = [
+        {"points": [{"gap_id": gap, "objective": title, "evidence_ids": ["REQ-1"]}
+                    for gap, title in [("G4", "免提"), ("G1", "回放"), ("G2", "外放")]]},
+        {"checks": ["三种声音来源不触发提醒"]},
+        {"cases": [{**draft(title), "point_ids": [point]} for point, title in [
+            ("TP-3", "外放"), ("TP-1", "免提"), ("TP-2", "回放"),
+        ]], "review_notes": []},
+        {"findings": [], "blocking": False, "evidence_gap": None},
+    ]
+    calls = []
+
+    def turn(self, thread, text, *, output_schema, **kwargs):
+        calls.append((thread, json.loads(text)))
+        if len(calls) == 1:
+            assert "gap_id" in output_schema["$defs"]["_GapPoint"]["required"]
+        return SimpleNamespace(text=json.dumps(outputs[len(calls) - 1]))
+
+    monkeypatch.setattr(module.CodexAppServer, "start_thread", lambda *a, **kw: str(uuid4()),
+                        raising=False)
+    monkeypatch.setattr(module.CodexAppServer, "run_turn", turn, raising=False)
+    result = drafts.generation_tool().handler({"goal": "补充缺口", "gap_ids": ["G1", "G2", "G4"]})
+    assert result["status"] == "staged"
+    scope = calls[0][1]["source"]["coverage_gaps_not_evidence"]
+    assert set(scope) == {"G1", "G2", "G4"} and scope["G2"]["reason"] == "缺少外放"
+    assert calls[1][1]["source"]["coverage_gaps_not_evidence"] == scope
+    assert "cases" not in calls[1][1] and calls[1][0] == calls[3][0] != calls[2][0]
+    assert [(row["title"], row["coverage_gap"], row["coverage_point"])
+            for row in drafts.snapshots] == [
+        ("外放", "G2", "音乐"), ("免提", "G4", "通话"), ("回放", "G1", "录音"),
+    ]
+    assert all(row["coverage_report_id"] == report["id"] for row in drafts.snapshots)
 
 
 @pytest.mark.parametrize("invalid", [" ", "测" * 401, None, ["TP-1"]])

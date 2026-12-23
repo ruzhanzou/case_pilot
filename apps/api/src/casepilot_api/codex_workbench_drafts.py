@@ -241,7 +241,11 @@ class CodexCaseDrafts:
         schema = deepcopy(schema)
         schema["properties"]["gap_ids"] = {
             "type": "array", "items": {"type": "string"}, "maxItems": 20,
-            "description": "For supplementing coverage, one current missing/partial G id per case.",
+            "description": (
+                "For supplementing coverage, supply each requested missing/partial G id once."
+                if self.phased else
+                "For supplementing coverage, one current missing/partial G id per case."
+            ),
         }
         schema["properties"]["reference"] = {
             "type": "boolean", "description": "Use selected observed cases as reference only.",
@@ -305,7 +309,12 @@ class CodexCaseDrafts:
                     raise HTTPException(409, "coverage_scope_changed")
                 self.requirement = origin.content + "\n" + self.requirement
             allowed = {p["id"] for p in report["points"] if p["status"] in {"missing", "partial"}}
-            if not allowed or not gaps or set(gaps) - allowed:
+            if (not allowed or not gaps or set(gaps) - allowed
+                    or self.phased and len(set(gaps)) != len(gaps)):
+                raise HTTPException(409, "missing_or_invalid_gap_ids")
+            # Confirming a report promises one case per displayed gap. A free-form
+            # follow-up can still request cases for only a subset of the report.
+            if action == "fill_gaps" and (len(gaps) != len(allowed) or set(gaps) != allowed):
                 raise HTTPException(409, "missing_or_invalid_gap_ids")
         self.gaps = gaps
         return args
@@ -396,6 +405,10 @@ class CodexCaseDrafts:
                         workbench_context=self.pack["review"] if self.pack else {},
                         internal_project=project_binding(self.bridge.conversation).get("name"),
                         existing_coverage=list(self.observed_asset_coverage.values()),
+                        coverage_gaps={
+                            point["id"]: {"point": point["point"], "reason": point["reason"]}
+                            for point in self.report["points"] if point["id"] in self.gaps
+                        } if self.report else None,
                         allow_rework=True,
                         cancelled=cancelled, refresh_evidence=refresh,
                     )
@@ -491,7 +504,7 @@ class CodexCaseDrafts:
             return {"error_code": error.code}
         return self._stage_result(result, points, examples)
 
-    def _stage_result(self, result, points=None, examples=None):
+    def _stage_result(self, result, points=None, examples=None, *, features=None):
         if self.requested_count is not None and len(result.cases) != self.requested_count:
             return {
                 "error_code": "requested_case_count_mismatch",
@@ -506,8 +519,22 @@ class CodexCaseDrafts:
         except ValidationError:
             return {"error_code": "generation_candidate_schema_invalid"}
         self.bridge.current_payload()
-        if self.mode == "fill_gaps" and len(self.gaps) != len(snapshots):
-            return {"error_code": "one_gap_id_per_case_required"}
+        case_gaps = self.gaps
+        if self.mode == "fill_gaps":
+            if len(self.gaps) != len(snapshots):
+                return {"error_code": "one_gap_id_per_case_required"}
+            if self.phased:
+                # The planner and case writer may each reorder the scope. A repair also
+                # appends rewritten cases after survivors. Only TP links identify gaps.
+                points_by_id = (self.phase_report or {}).get("test_points", {})
+                case_gaps = []
+                for snapshot in snapshots:
+                    ids = snapshot.get("test_point_ids") or []
+                    if len(ids) != 1:
+                        return {"error_code": "one_gap_id_per_case_required"}
+                    case_gaps.append(points_by_id.get(ids[0], {}).get("gap_id"))
+                if set(case_gaps) != set(self.gaps):
+                    return {"error_code": "missing_or_invalid_gap_ids"}
         if self.mode == "reference_excel" and any(
             not snapshot.get("excel_reference_id")
             and not (self.excel_refs() & {key for step in steps for key in step})
@@ -522,7 +549,7 @@ class CodexCaseDrafts:
             if duplicates:
                 return {"error_code": "existing_coverage_duplicate", "matches": duplicates}
         if self.mode == "fill_gaps":
-            for snapshot, gap in zip(snapshots, self.gaps, strict=True):
+            for snapshot, gap in zip(snapshots, case_gaps, strict=True):
                 snapshot["coverage_gap"] = gap
                 snapshot["coverage_report_id"] = self.report["id"]
                 snapshot["coverage_point"] = next(
@@ -538,6 +565,10 @@ class CodexCaseDrafts:
                 snapshot["reference_cases"] = [
                     {k: row[k] for k in ("ref", "version", "label")} for row in selected
                 ]
+        # A later edit may move a case to another module. Keep its original
+        # functional scope attached to the reviewed point.
+        for index, snapshot in enumerate(snapshots):
+            snapshot["test_feature"] = features[index] if features else snapshot["module"]
         binding = self.bridge.reference_binding
         self.result, self.binding, self.scope = result, binding, self._scope()
         self.snapshots = snapshots

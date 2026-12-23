@@ -171,6 +171,16 @@ async def test_partial_generation_preserves_siblings_and_commit_reuses_only_live
             assert retained.status == "candidate" and retained.snapshot["test_point_ids"] == ["P2"]
             assert retained.version == 2
             assert retained.ref != draft["id"]
+            version = db.get(WorkspaceCandidate, UUID(ids[0])).version
+        if choice == "copy":
+            update = await client.patch(
+                f"/api/v1/workspace-candidates/{ids[0]}",
+                json={"base_version": version, "snapshot": {
+                    "title": "编辑后的候选", "test_point_ids": ["P2"],
+                }},
+            )
+            assert update.status_code == 200, update.text
+            assert update.json()["snapshot"]["test_point_ids"] == ["P1"]
         if choice == "stale":
             edited = await client.patch(
                 f"/api/v1/test-cases/{case['id']}",
@@ -206,3 +216,11 @@ async def test_partial_generation_preserves_siblings_and_commit_reuses_only_live
             link["test_point_id"] == "P1" and link["test_case_id"] == result.json()[0]["id"]
             for link in state["planning_case_links"]
         )
+        with get_session_factory()() as db:
+            db.execute(delete(CollectionCaseMembership).where(
+                CollectionCaseMembership.test_case_id == UUID(result.json()[0]["id"]),
+                CollectionCaseMembership.collection_id == UUID(collection["id"]),
+            ))
+            db.commit()
+        state = (await client.get(f"/api/v1/conversations/{cid}")).json()
+        assert not state["planning_case_links"]

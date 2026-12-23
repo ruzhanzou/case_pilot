@@ -107,6 +107,7 @@ def test_edit_legacy_candidate_with_long_excerpt(monkeypatch):
     }
     candidate = SimpleNamespace(
         id=uuid4(), conversation_id=uuid4(), status="candidate", version=1,
+        ref="TC-1", snapshot={**snapshot, "title": "旧标题"},
     )
     db = Mock()
     conversation = SimpleNamespace(id=candidate.conversation_id, collection_id=uuid4(), context={})

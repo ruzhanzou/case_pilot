@@ -52,6 +52,35 @@ def keys(candidates):
     return {"candidate_ids": [v["id"] for v in candidates],
             "candidate_versions": {v["id"]: v["version"] for v in candidates}}
 
+
+@pytest.mark.asyncio
+async def test_candidate_edit_cannot_replace_or_drop_generation_links(sandbox):
+    client, post, _, _, wid = sandbox
+    await post(f"/conversations/{wid}/messages", {"content": REQUIREMENT})
+    state = (await client.get(f"/conversations/{wid}")).json()
+    draft = next(row for row in state["candidates"] if row["snapshot"].get("test_point"))
+    original = draft["snapshot"]
+    for changes in [
+        {"title": "修订标题"},
+        {"title": "再次修订", "test_feature": "其它功能", "test_point": "另一个场景",
+         "test_point_ids": ["TP-2"],
+         "coverage_report_id": "other", "coverage_gap": "G1", "coverage_point": "伪造缺口",
+         "reference_cases": [{"ref": "other"}], "source_refs": [], "id": "other"},
+    ]:
+        response = await client.patch(f"/workspace-candidates/{draft['id']}", json={
+            "base_version": draft["version"], "snapshot": changes,
+        })
+        assert response.is_success, response.text
+        draft = response.json()
+        saved = draft["snapshot"]
+        assert saved["title"] == changes["title"]
+        assert saved["test_point"] == original["test_point"]
+        assert saved["source_refs"] == original["source_refs"]
+        assert saved["steps"] == original["steps"]
+        for key in changes.keys() - {"title"}:
+            assert saved.get(key) == original.get(key)
+
+
 @pytest.mark.asyncio
 async def test_selected_candidate_edit_rebases_the_live_selection(sandbox):
     c, post, _, _, w = sandbox

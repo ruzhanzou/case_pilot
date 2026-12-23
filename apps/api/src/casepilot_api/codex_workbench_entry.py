@@ -58,6 +58,8 @@ scope and add only the difference. Do not count examples, steps or business valu
 Never pad with duplicates or unsupported expectations. If evidence cannot support the
 count, explain the gap. Each draft must be independently runnable. Prefer 1–4 steps
 for simple cases and keep the necessary steps for longer scenarios.
+Group cases under stable functional module paths. Reuse a path for points of the
+same feature. Describe the specific trigger and observable outcome in test_point.
 Use priority P0, P1 or P2. Make initial data explicit for exact totals. Each case needs
 at least one action and one observable result. Setup actions without a separate result
 use expected="" and evidence_ids=[]. Cite every non-empty expected result in evidence_ids
@@ -81,10 +83,12 @@ _CHAT_PREVIEW = """
 被追问资料后回复“继续”时，沿用最近用户指定的测试对象、数量与平台。
 此前助手的追问不构成用户要求。已有明确测试对象时，无需用户另行同意使用通用测试经验。
 不要为预览选择集合，也不要仅因缺少 PRD、附件或历史用例而中断。
-设计新用例必须调用 preview_case_drafts 提交完整结构化草案，供用户选择集合并进入工作区审阅。
+设计新用例必须调用 preview_case_drafts 提交结构化草案。用户选集合并确认测试点后才生成候选。
 使用用户的语言。收到 preview_ready 后直接返回 kind=answer, effect=none，message 简短提示选择集合。
 服务端会显示全部用例和待确认项，不要仅把用例写进 message，否则用户无法进入工作区。
-每条含简明标题、平台、优先级、前提、具体操作和可观察的建议结果。每条聚焦一个独立风险，
+用简短的 topic 概括本次测试对象，功能清单放在各条的 feature 中。同一业务功能的多个测试点共用功能名。
+每条先写独立测试点 test_point，说明适用平台、触发条件和可观察的验证目标。
+再给出简明标题、平台、优先级、前提、具体操作和建议结果。每条聚焦一个独立风险，
 按要求给足数量。优先覆盖主路径、异常恢复与真实平台差异，避免仅替换平台名来凑数。
 先读用户指定的资料。只把用户或资料给出的内容作为产品事实，此前助手举例的功能不算依据。
 缺少产品资料时，用通用测试经验设计不依赖具体实现的检查。主流程只使用当前版本实际可用的
@@ -123,7 +127,10 @@ No case selection is required. Do not copy cases.
 """,
     "search": _READ,
     "coverage": _READ + _EVIDENCE + _COVERAGE,
-    "fill_gaps": _GENERATE + _EVIDENCE,
+    "fill_gaps": _GENERATE + _EVIDENCE + """
+The user confirmed the entire coverage gap list. Submit exactly one case for each
+missing or partial point, with each matching gap ID exactly once in case order.
+""",
     "reference": _READ + _GENERATE + _EVIDENCE,
     "rewrite": _REVISE + _EVIDENCE,
     "regenerate": _REVISE + _EVIDENCE,

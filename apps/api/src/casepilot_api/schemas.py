@@ -604,6 +604,17 @@ class ChatPreviewDestination(BaseModel):
         return self
 
 
+class ChatPreviewConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collection_id: UUID
+    selection_version: int = Field(ge=0, strict=True)
+    # One-based numbers refer to the original, immutable chat suggestions.
+    point_numbers: list[Annotated[int, Field(strict=True, ge=1, le=20)]] | None = Field(
+        default=None, min_length=1, max_length=20,
+    )
+
+
 class WorkbenchCollectionConfirmRequest(BaseModel):
     name: str
     collection_id: str | None = None

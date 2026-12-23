@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from time import monotonic
@@ -47,6 +47,14 @@ class TestPoints(_Strict):
     points: list[_Point] = Field(max_length=20)
 
 
+class _GapPoint(_Point):
+    gap_id: str = Field(pattern=r"^G[1-9][0-9]?$")
+
+
+class _GapPoints(_Strict):
+    points: list[_GapPoint] = Field(max_length=20)
+
+
 class Checklist(_Strict):
     checks: list[_BriefText] = Field(min_length=1, max_length=12)
 
@@ -78,7 +86,7 @@ class PhaseUsage:
 @dataclass(frozen=True)
 class PhasedGeneration:
     context: ContextPack | None
-    points: TestPoints
+    points: TestPoints | _GapPoints
     drafts: GenerationResult
     review: Review
     usage: tuple[PhaseUsage, ...]
@@ -94,6 +102,7 @@ def generate_with_phases(
     goal: str = "",
     knowledge_hints: Sequence[dict[str, str]] = (),
     existing_coverage: Sequence[dict[str, str]] = (),
+    coverage_gaps: Mapping[str, dict[str, str]] | None = None,
     workbench_context: dict | None = None,
     internal_project: str | None = None,
     allow_rework: bool = False,
@@ -119,6 +128,10 @@ def generate_with_phases(
     evidence_ids = {key for key, _ in request.evidence}
     source = json.loads(request.prompt)
     source["design_goal_not_product_evidence"] = goal[:500]
+    if coverage_gaps is not None:
+        if not coverage_gaps or len(coverage_gaps) > request.max_cases:
+            raise VoiceGenerationError("missing_or_invalid_gap_ids")
+        source["coverage_gaps_not_evidence"] = dict(coverage_gaps)
     voice = voice_design_guidance(
         source["requirement"], *(item["excerpt"] for item in source["evidence"]),
         (workbench_context or {}).get("scope", ""),
@@ -212,6 +225,8 @@ def generate_with_phases(
         schema = typ.model_json_schema()
         if typ is Review:
             schema["required"].append("evidence_gap")
+        if typ is _GapPoints:
+            schema["$defs"]["_GapPoint"]["properties"]["gap_id"]["enum"] = list(coverage_gaps)
         result = turn(phase, thread, data, schema)
         try:
             return typ.model_validate(result, strict=True)
@@ -241,15 +256,26 @@ def generate_with_phases(
             point_input["context_guidance_not_evidence"] = workbench_context
         if hints:
             point_input["external_hints_not_evidence"] = hints
+    if coverage_gaps:
+        point_input["gap_policy"] = (
+            "Design exactly one supported point per supplied gap_id. Use each ID once. "
+            "Gap descriptions define scope only. Cite original evidence for behavior."
+        )
+        if context is not None:
+            point_input["coverage_gaps_not_evidence"] = dict(coverage_gaps)
+    point_model = _GapPoints if coverage_gaps else TestPoints
     points = model(
         "points", start("test-point-designer"),
         {"task": "Generate only evidence-linked test points, not cases.",
-         **point_input, "max_points": request.max_cases,
+         **point_input, "max_points": len(coverage_gaps) if coverage_gaps else request.max_cases,
          "existing_case_summaries_only": list(existing_coverage[:12]),
          "coverage_policy": "When the user requests deduplication, avoid clear duplicates. "
          "Treat titles only as leads; a similar title is not verified full coverage."},
-        TestPoints,
+        point_model,
     )
+    if coverage_gaps and (len(points.points) != len(coverage_gaps)
+                          or {p.gap_id for p in points.points} != set(coverage_gaps)):
+        raise VoiceGenerationError("missing_or_invalid_gap_ids")
     if len(points.points) > request.max_cases:
         raise VoiceGenerationError("generation_phase_point_limit")
     if any(set(point.evidence_ids) - evidence_ids for point in points.points):
@@ -279,7 +305,8 @@ def generate_with_phases(
     case_schema = deepcopy(request.output_schema)
     case_item_schema = case_schema["$defs"]["_Case"]
     case_item_schema["properties"]["point_ids"] = {
-        "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8,
+        "type": "array", "items": {"type": "string"}, "minItems": 1,
+        "maxItems": 1 if coverage_gaps else 8,
     }
     case_item_schema["required"].append("point_ids")
 
@@ -301,7 +328,13 @@ def generate_with_phases(
                 "Rework only substantiated findings. Do not invent missing facts or weaken gates."
             )
         schema = case_schema
-        if reserved:
+        if coverage_gaps:
+            payload["gap_policy"] = "Write one case for each supplied TP ID. Use each ID once."
+            payload["max_cases"] = len(target_points)
+            payload["coverage_gaps_not_evidence"] = {
+                p["gap_id"]: coverage_gaps[p["gap_id"]] for p in target_points.values()
+            }
+        if reserved or coverage_gaps:
             schema = deepcopy(case_schema)
             schema["properties"]["cases"]["maxItems"] = payload["max_cases"]
         raw = turn(phase, start("test-case-generator"), payload, schema)
@@ -328,8 +361,13 @@ def generate_with_phases(
                 or any(not isinstance(key, str) or key not in indexed_points for key in ids)
             ):
                 raise VoiceGenerationError("generation_phase_unknown_test_point")
+            if coverage_gaps and len(ids) != 1:
+                raise VoiceGenerationError("one_gap_id_per_case_required")
             linked_points.append(list(dict.fromkeys(ids)))
             wire_cases.append({key: value for key, value in case.items() if key != "point_ids"})
+        if coverage_gaps and (len(linked_points) != len(indexed_points)
+                              or {ids[0] for ids in linked_points} != set(indexed_points)):
+            raise VoiceGenerationError("one_gap_id_per_case_required")
         drafts = validate_generation_output({**raw, "cases": wire_cases}, request)
         linked_drafts = []
         for case, ids, step_refs in zip(
@@ -424,7 +462,8 @@ def generate_with_phases(
                         repaired.evidence_ids
                     ):
                         raise VoiceGenerationError("generation_unknown_evidence")
-                    indexed_points[gap.point_id] = repaired.model_dump()
+                    # The repair can update the objective and evidence, never its gap binding.
+                    indexed_points[gap.point_id].update(repaired.model_dump())
                     survivors = [case for case in raw["cases"]
                                  if not affected.intersection(case["point_ids"])]
                     fixed = write_cases(
@@ -434,7 +473,7 @@ def generate_with_phases(
                            "review_notes": fixed.get("review_notes", [])}
                     drafts = validate_cases(raw)
                     review = audit("review_repair", raw, added)
-                    points = TestPoints.model_validate({"points": list(indexed_points.values())})
+                    points = point_model.model_validate({"points": list(indexed_points.values())})
                 if updated_context and updated_context.facts:
                     context = ContextPack(
                         facts=(context.facts + updated_context.facts)[-16:],

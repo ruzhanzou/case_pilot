@@ -17,9 +17,11 @@ def links_view(db, conversation):
         select(WorkspaceCaseLink, WorkspaceTestBrief.version, TestCase, TestCaseRevision)
         .join(WorkspaceTestBrief, WorkspaceTestBrief.id == WorkspaceCaseLink.brief_id)
         .join(TestCase, TestCase.id == WorkspaceCaseLink.test_case_id)
+        .join(CollectionCaseMembership, CollectionCaseMembership.test_case_id == TestCase.id)
         .join(TestCaseRevision, TestCaseRevision.id == TestCase.current_revision_id)
         .where(
             WorkspaceTestBrief.conversation_id == conversation.id,
+            CollectionCaseMembership.collection_id == conversation.collection_id,
             TestCase.space_id == conversation.space_id,
             TestCase.deleted_at.is_(None),
         )

@@ -29,14 +29,30 @@ def workflow(conversation):
     )
 
 
+def pending_preview_plan(flow):
+    if not (plan := flow.get("preview_plan")):
+        return None
+    pending = flow.get("preview_pending")
+    if pending is None:
+        # Conversations saved before pending state was tracked separately.
+        pending = next((e["kind"] for e in reversed(flow.get("events", []))
+                        if e["kind"] != "search"), None) == "preview_points"
+    return plan if pending else None
+
+
 def record_step(conversation, kind, *, count=0, **updates):
     context = conversation.context or {}
     flows = dict(context.get("codex_flows", {}))
     key = str(conversation.collection_id)
     flow = dict(flows.get(key, {}))
     event = {"kind": kind, "count": count, "at": datetime.now(UTC).isoformat()}
-    flow["events"] = [*flow.get("events", []), event][-40:]
     flow.update(updates)
+    if "preview_plan" in flow:
+        # Read-only searches can outlive the bounded event history.
+        flow["preview_pending"] = kind == "preview_points" or (
+            kind == "search" and bool(pending_preview_plan(flow))
+        )
+    flow["events"] = [*flow.get("events", []), event][-40:]
     flows[key] = flow
     conversation.context = {**context, "codex_flows": flows}
 

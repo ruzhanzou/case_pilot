@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from test_codex_candidate_sync import keys, sandbox  # noqa: F401
 from test_codex_workbench_acceptance import ScriptedCodex
 
@@ -25,6 +26,31 @@ def draft(title):
         preconditions=[],
         steps=[dict(action=title, expected="无提醒", evidence_ids=["REQ-1"])],
     )
+
+
+def test_confirm_report_covers_every_gap_once_but_chat_can_select_a_subset():
+    root = uuid4()
+    report = dict(id=str(uuid4()), message_id=str(root), points=[
+        dict(id="G1", status="missing"), dict(id="G2", status="partial"),
+        dict(id="G3", status="covered"),
+    ])
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(content="确认全部", workbench_action="fill_gaps",
+                                coverage_report_id=report["id"]),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        durable_run=SimpleNamespace(root_message_id=root),
+    )
+    drafts = CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    drafts.coverage.report = report
+    drafts.coverage.validate = lambda report: None
+    for ids in [["G1"], ["G1", "G1"], ["G1", "G2", "G1"], ["G2", "G3"]]:
+        with pytest.raises(HTTPException, match="missing_or_invalid_gap_ids"):
+            drafts._generation_args({"gap_ids": ids})
+    drafts._generation_args({"gap_ids": ["G2", "G1"]})
+    assert drafts.gaps == ["G2", "G1"]
+    bridge.payload.workbench_action = None
+    drafts._generation_args({"gap_ids": ["G2"]})
+    assert drafts.gaps == ["G2"]
 
 
 @pytest.mark.parametrize("requested", [None, 2])
