@@ -6,17 +6,35 @@ import styles from "./workspace-plan-tree.module.css";
 
 type Zoom = number | "fit" | "global";
 type Anchor = { x: number; y: number; left: number; top: number };
+type Drag = Anchor & { pointer: number };
 const clampZoom = (value: number) => Math.max(0.001, Math.min(1.8, value));
+
+// Give the tree room on every side, even when it already fits. Compensate
+// for the new margins before moving it so the first drag never jumps.
+function allowPan(box: HTMLDivElement) {
+  if (box.hasAttribute("data-free-pan")) return;
+  const stage = box.firstElementChild!;
+  const before = stage.getBoundingClientRect();
+  box.setAttribute("data-free-pan", "");
+  const after = stage.getBoundingClientRect();
+  box.scrollBy(after.left - before.left, after.top - before.top);
+}
+
+function recenter(box: HTMLDivElement) {
+  box.removeAttribute("data-free-pan");
+  box.scrollTo(0, 0);
+}
 
 // A DOM tree retains its native focus order. Scale its drawing and scroll extent
 // together, without reflowing the text or scaling the workspace controls.
-export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll, onCollapseAll, empty }: {
+export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll, onCollapseAll, empty, viewKey }: {
   children: ReactNode;
   modulesOnly: boolean;
   onToggleModules?: () => void;
   onExpandAll?: () => void;
   onCollapseAll?: () => void;
   empty: boolean;
+  viewKey: string;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -24,9 +42,10 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
   const [mode, setMode] = useState<Zoom>(1);
   const [overviewMode, setOverviewMode] = useState<Zoom>("global");
   const anchor = useRef<Anchor | null>(null);
-  const pan = useRef<Anchor | null>(null);
+  const pan = useRef<Drag | null>(null);
+  const dragged = useRef(false);
   const pinch = useRef<number | null>(null);
-  const savedScroll = useRef({ left: 0, top: 0, restore: false });
+  const savedScroll = useRef({ left: 0, top: 0, free: false, restore: false });
   const currentMode = modulesOnly ? overviewMode : mode;
   const setZoom = modulesOnly ? setOverviewMode : setMode;
   const width = Math.min(modulesOnly ? 690 : Infinity, Math.max(1, size.width - (size.width > 520 ? 24 : 4)));
@@ -61,6 +80,10 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
     };
   }, []);
 
+  useLayoutEffect(() => {
+    recenter(viewport.current!);
+  }, [modulesOnly, viewKey]);
+
   const zoomAt = (value: number, clientX?: number, clientY?: number) => {
     const next = clampZoom(value);
     if (next === scale) return;
@@ -79,6 +102,7 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
     // at the top, while toggling back returns to the previous reading position.
     const scroll = savedScroll.current;
     if (!modulesOnly && scroll.restore && size.content === sheet.current!.offsetHeight) {
+      if (scroll.free) box.setAttribute("data-free-pan", "");
       box.scrollTo(scroll.left, scroll.top);
       scroll.restore = false;
     }
@@ -96,9 +120,19 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
   useLayoutEffect(() => {
     const box = viewport.current!;
     const wheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      if (empty) return;
       event.preventDefault();
-      zoomAt(scale * Math.exp(-event.deltaY * 0.008), event.clientX, event.clientY);
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? box.clientHeight : 1;
+      if (event.ctrlKey || event.metaKey) {
+        zoomAt(scale * Math.exp(-event.deltaY * unit * 0.008), event.clientX, event.clientY);
+        return;
+      }
+      // The native wheel target was chosen before the margins existed.
+      // Apply both axes to this canvas from the very first trackpad event.
+      allowPan(box);
+      if (event.shiftKey && !event.deltaX) box.scrollBy(event.deltaY * unit, 0);
+      else box.scrollBy(event.deltaX * unit, event.deltaY * unit);
     };
     const touch = (event: TouchEvent) => {
       if (event.touches.length !== 2) {
@@ -130,8 +164,14 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
   const reset = (next: Zoom) => {
     anchor.current = null;
     setZoom(next);
-    viewport.current?.scrollTo(0, 0);
+    recenter(viewport.current!);
   };
+
+  function endPan(event: React.PointerEvent<HTMLDivElement>) {
+    if (pan.current?.pointer !== event.pointerId) return;
+    pan.current = null;
+    delete event.currentTarget.dataset.dragging;
+  }
 
   return <>
     <div ref={viewport} className={styles.surface} style={{ height: size.height || 300 }}
@@ -145,20 +185,40 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
         event.preventDefault();
       }}
       onPointerDown={event => {
-        const box = event.currentTarget;
-        if (event.pointerType !== "mouse" || event.button !== 0 ||
-          (event.target as Element).closest("[data-card]") ||
-          (box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight)) return;
-        pan.current = { x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop };
-        box.setPointerCapture(event.pointerId);
-        event.preventDefault();
+        pan.current = null;
+        delete event.currentTarget.dataset.dragging;
+        // A second finger hands control to pinch zoom.
+        dragged.current = !event.isPrimary;
+        if (empty || !event.isPrimary || event.button !== 0 ||
+          (event.target as Element).closest("label, input, [data-focus]")) return;
+        pan.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: 0, top: 0 };
       }}
       onPointerMove={event => {
-        if (!pan.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        const { x, y, left, top } = pan.current;
-        event.currentTarget.scrollTo(left + x - event.clientX, top + y - event.clientY);
+        const drag = pan.current;
+        if (!drag || drag.pointer !== event.pointerId || !(event.buttons & 1)) return;
+        const box = event.currentTarget;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (!dragged.current) {
+          // Keep small hand movements as clicks on branches and cases.
+          if (Math.hypot(dx, dy) < 5) return;
+          allowPan(box);
+          box.setPointerCapture(event.pointerId);
+          box.dataset.dragging = "";
+          drag.left = box.scrollLeft;
+          drag.top = box.scrollTop;
+          dragged.current = true;
+        }
+        box.scrollTo(drag.left - dx, drag.top - dy);
       }}
-      onLostPointerCapture={() => { pan.current = null; }}>
+      onPointerUp={endPan}
+      onPointerCancel={endPan}
+      onLostPointerCapture={event => { if (event.target === event.currentTarget) endPan(event); }}
+      onClickCapture={event => {
+        if (!dragged.current || event.detail === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}>
       <div className={styles.stage} style={{ width: size.width ? Math.ceil(width * scale) : "100%", height: Math.ceil(size.content * scale) }}>
         <div ref={sheet} className={styles.sheet} style={{ width: size.width ? width : "100%", transform: `scale(${scale})` }}>
           {children}
@@ -172,10 +232,10 @@ export function PlanCanvas({ children, modulesOnly, onToggleModules, onExpandAll
         const box = viewport.current!;
         if (modulesOnly) savedScroll.current.restore = true;
         else {
-          savedScroll.current = { left: box.scrollLeft, top: box.scrollTop, restore: false };
+          savedScroll.current = { left: box.scrollLeft, top: box.scrollTop,
+            free: box.hasAttribute("data-free-pan"), restore: false };
           setOverviewMode("global");
         }
-        box.scrollTo(0, 0);
         onToggleModules();
       })}
       onExpandAll={!empty ? onExpandAll : undefined} onCollapseAll={!empty ? onCollapseAll : undefined} />

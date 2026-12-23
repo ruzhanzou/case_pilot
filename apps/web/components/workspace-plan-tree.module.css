@@ -28,8 +28,12 @@
 .plan .levels button[aria-pressed="true"] { color: var(--cp-ink); background: white; box-shadow: 0 1px 3px #30497924; font-weight: 600; }
 .surface {
   display: flex; flex-direction: column; min-width: 0; border-top: 1px solid var(--cp-line);
-  overflow: auto; padding-block: 7px; scrollbar-width: thin; touch-action: pan-x pan-y;
+  container-type: size; overflow: auto; overflow-anchor: none; overscroll-behavior: contain;
+  padding-block: 7px; scrollbar-width: thin; touch-action: none; user-select: none; cursor: grab;
 }
+.surface[data-free-pan] { scrollbar-width: none; }
+.surface[data-free-pan] .stage { margin: calc(100cqh - 48px) calc(100cqw - 48px); }
+.plan .surface[data-dragging], .plan .surface[data-dragging] * { cursor: grabbing; }
 .stage { position: relative; flex: none; margin: auto; overflow: clip; overflow-clip-margin: 4px; }
 .sheet { position: absolute; left: 0; top: 0; transform-origin: top left; }
 .share { min-width: 42px; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--cp-ink); }

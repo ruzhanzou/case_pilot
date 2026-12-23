@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const account = { id: "tester", display_name: "QA", email: "qa@example.com",
   spaces: [{ id: "space", name: "QA", role: "owner" }] };
@@ -601,6 +601,11 @@ for (const width of [1440, 390]) test(`focus and search restrict chat drafts onl
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   const submit = panel.getByRole("button", { name: /^确认并生成草稿/ });
   await expect(submit).toHaveText("确认并生成草稿 · 4");
+  const point = panel.locator(".plan-point-name").first();
+  const position = (await point.boundingBox())!;
+  await dragPlan(page, point, { x: position.x + 15, y: position.y + 8 }, -45, 28);
+  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  await button("全局显示脑图").click();
   await button("聚焦分支：预约").click();
   await expect(panel.locator(".plan-point-name")).toHaveText([points[1], points[3]]);
   await expect(panel).toContainText("其中 2 个在当前视图外");
@@ -625,6 +630,10 @@ for (const width of [1440, 390]) test(`focus and search restrict chat drafts onl
   if (width > 680) {
     await button("全屏查看测试计划").click();
     await expect(button("退出全屏")).toBeVisible();
+    const full = (await point.boundingBox())!;
+    await dragPlan(page, point, { x: full.x + 15, y: full.y + 8 }, -46, 32);
+    await expect(submit).toHaveText("确认并生成草稿 · 2");
+    await button("全局显示脑图").click();
     await button("退出全屏").click();
     await expect(button("全屏查看测试计划")).toBeVisible();
   }
@@ -716,6 +725,18 @@ test("a test plan link opens the original chat scenarios without regenerating ol
   expect(submitted).toEqual([]);
 });
 
+async function dragPlan(page: Page, tracked: Locator, from: { x: number; y: number }, dx: number, dy: number) {
+  const before = (await tracked.boundingBox())!;
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + dx, from.y + dy, { steps: 8 });
+  await page.mouse.up();
+  const after = (await tracked.boundingBox())!;
+  // Centered cards can start at half a CSS pixel, while scroll offsets are rounded.
+  expect(Math.abs(after.x - before.x - dx)).toBeLessThanOrEqual(1);
+  expect(Math.abs(after.y - before.y - dy)).toBeLessThanOrEqual(1);
+}
+
 for (const width of [1440, 390]) test(`original scenes support zoom, module overview and case links at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: width === 1440 ? 694 : 780 });
   await mockWorkspace(page, false);
@@ -765,6 +786,29 @@ for (const width of [1440, 390]) test(`original scenes support zoom, module over
     expect(root!.x + root!.width).toBeLessThan(first!.x);
   }
   expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  const canvas = panel.locator("[data-scale]");
+  const card = panel.locator('[data-kind="root"] > [data-card]');
+  const origin = (await card.boundingBox())!;
+  const frame = (await canvas.boundingBox())!;
+  if (width > 680) {
+    // All 15 points fit. Panning must work even without scrollable overflow.
+    await dragPlan(page, card, { x: frame.x + 60, y: frame.y + 50 }, 82, 44);
+    await page.screenshot({ path: info.outputPath("panned.png") });
+    await button("恢复百分之百").click();
+    await page.mouse.move(frame.x + 80, frame.y + 68);
+    await page.mouse.wheel(51, 31);
+    await expect.poll(async () => Math.abs((await card.boundingBox())!.x - origin.x + 51)).toBeLessThanOrEqual(1);
+    await expect.poll(async () => Math.abs((await card.boundingBox())!.y - origin.y + 31)).toBeLessThanOrEqual(1);
+    await button("恢复百分之百").click();
+  }
+  await dragPlan(page, card, { x: origin.x + 62, y: origin.y + 20 }, 48, 32);
+  await expect(panel.locator(".plan-point-name")).toHaveCount(15);
+  await button("隐藏用例叶子节点").click();
+  await expect(panel.locator(".plan-point-name")).toHaveCount(0);
+  await button("显示用例叶子节点").click();
+  await expect.poll(async () => Math.abs((await card.boundingBox())!.x - origin.x - 48)).toBeLessThanOrEqual(1);
+  await button("恢复百分之百").click();
+  await expect.poll(async () => (await card.boundingBox())!.x).toBeCloseTo(origin.x, 0);
   await page.screenshot({ path: info.outputPath("scenes.png") });
   await expect(panel.getByRole("checkbox")).toHaveCount(0);
   await branches.nth(1).press("f");
@@ -774,12 +818,11 @@ for (const width of [1440, 390]) test(`original scenes support zoom, module over
   await panel.getByRole("searchbox").clear();
   await panel.getByRole("treeitem", { name: /^图书借阅 ·/ }).press("Escape");
   await expect(panel.locator(".plan-point-name")).toHaveText(titles);
-  const canvas = panel.locator("[data-scale]");
-  const card = panel.locator('[data-kind="root"] > [data-card]');
   const initial = (await card.boundingBox())!.width;
   await button("放大脑图").click();
   await expect(canvas).toHaveAttribute("data-scale", "1.2");
   expect((await card.boundingBox())!.width / initial).toBeCloseTo(1.2, 2);
+  await dragPlan(page, card, { x: frame.x + 124, y: frame.y + 70 }, -62, 48);
   await button("缩小脑图").click();
   await expect(canvas).toHaveAttribute("data-scale", "1");
   await canvas.dispatchEvent("wheel", { ctrlKey: true, deltaY: -32 });
@@ -828,6 +871,10 @@ for (const width of [1440, 390]) test(`original scenes support zoom, module over
   await expect(detail).toHaveCount(0);
   await expect(button("显示用例叶子节点")).toHaveAttribute("aria-pressed", "true");
   await page.screenshot({ path: info.outputPath("modules.png") });
+  const moduleCard = branches.nth(1).locator(":scope > [data-card]");
+  const before = (await moduleCard.boundingBox())!;
+  await dragPlan(page, moduleCard, { x: before.x + 80, y: before.y + 18 }, -60, -36);
+  await expect(branches).toHaveCount(3);
   await button("显示用例叶子节点").click();
   await expect(detail).toContainText("已登录读者账号");
   await expect(canvas).toHaveAttribute("data-scale", "1.2");

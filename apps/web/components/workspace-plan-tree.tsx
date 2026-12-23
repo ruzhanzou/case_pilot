@@ -322,7 +322,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
           ? pick("Clear all", "全部取消") : pick("Select all", "全部选中")}</button>
       </>}
     </div>}
-    <PlanCanvas modulesOnly={modulesOnly} empty={!root.count}
+    <PlanCanvas modulesOnly={modulesOnly} empty={!root.count} viewKey={JSON.stringify([branchId, search, depth])}
       onToggleModules={hasGroups || hasCases ? () => {
         setView({ ...view, modulesOnly: !modulesOnly });
         setFocusId("root");
