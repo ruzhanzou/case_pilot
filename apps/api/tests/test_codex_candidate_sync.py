@@ -37,7 +37,22 @@ async def sandbox(monkeypatch):
         async def post(path, body):
             r = await c.post(path, json=body)
             assert r.is_success, r.text
-            return r.json()
+            value = r.json()
+            # These journeys exercise downstream candidate operations. Explicitly
+            # approve the reviewed design through the public API before continuing.
+            if isinstance(value, dict) and (value.get("action") or {}).get("type") == "test_design":
+                cid = value["conversation_id"]
+                state = (await c.get(f"/conversations/{cid}")).json()
+                plan = state["context"]["designs"][-1]
+                assert plan["status"] == "draft"
+                approval = await c.post(f"/workspaces/{cid}/design", json={
+                    "action": "confirm", "version": plan["version"],
+                    "collection_id": state["collection_id"],
+                    "selected": [point["id"] for point in plan["points"]],
+                })
+                assert approval.is_success, approval.text
+                value["action"] = approval.json()["messages"][-1]["metadata"]["codex_work"]
+            return value
         user = await post("/auth/register", {
             "email": f"sync-{uuid4().hex}@casepilot.test", "password": "CasePilot123!",
             "display_name": "Sync Review",
@@ -54,16 +69,61 @@ def keys(candidates):
 
 
 @pytest.mark.asyncio
+async def test_bulk_inclusion_is_scoped_atomic_and_independent_of_adoption(sandbox):
+    client, post, collection, other, wid = sandbox
+    await post(f"/conversations/{wid}/messages", {"content": REQUIREMENT})
+    await post(f"/conversations/{wid}/messages", {"content": "选中外置音箱那条"})
+    url = f"/workspaces/{wid}/candidates/inclusion"
+
+    async def state():
+        return (await client.get(f"/conversations/{wid}")).json()
+
+    before = await state()
+    rows = before["candidates"]
+    assert len(rows) >= 2 and all(row["included"] for row in rows)
+    versions = keys(rows)["candidate_versions"]
+    payload = {
+        "expected_collection_id": collection, "candidate_versions": versions, "included": False,
+    }
+    assert (await client.patch(url, json={**payload, "candidate_versions": {}})).status_code == 422
+    wrong_collection = {**payload, "expected_collection_id": other}
+    assert (await client.patch(url, json=wrong_collection)).status_code == 409
+    for invalid in ({rows[-1]["id"]: rows[-1]["version"] + 1}, {str(uuid4()): 1}):
+        body = {**payload, "candidate_versions": versions | invalid}
+        response = await client.patch(url, json=body)
+        assert response.status_code == 409
+        assert (await state())["candidates"] == rows
+
+    assert (await client.patch(url, json=payload)).status_code == 204
+    excluded = await state()
+    assert not any(row["included"] for row in excluded["candidates"])
+    assert keys(excluded["candidates"]) == keys(rows)
+    assert excluded["context"]["workbench_selection"] == before["context"]["workbench_selection"]
+    commit = f"/workspaces/{wid}/candidates/commit"
+    assert (await client.post(commit, json=keys(rows))).status_code == 409
+    first = {**payload, "included": True, "candidate_versions": {rows[0]["id"]: rows[0]["version"]}}
+    assert (await client.patch(url, json=first)).status_code == 204
+    selected = await state()
+    for group in ("candidates", "candidate_history"):
+        assert {row["id"] for row in selected[group] if row["included"]} == {rows[0]["id"]}
+    assert (await client.get(f"/collections/{collection}/test-cases")).json() == []
+    assert (await client.post(commit, json=keys(rows[:1]))).is_success
+    assert (await client.patch(url, json={**payload, "included": True})).status_code == 409
+    assert not any(row["included"] for row in (await state())["candidates"])
+
+
+@pytest.mark.asyncio
 async def test_candidate_edit_cannot_replace_or_drop_generation_links(sandbox):
     client, post, _, _, wid = sandbox
     await post(f"/conversations/{wid}/messages", {"content": REQUIREMENT})
     state = (await client.get(f"/conversations/{wid}")).json()
     draft = next(row for row in state["candidates"] if row["snapshot"].get("test_point"))
     original = draft["snapshot"]
+    assert original["test_module_path"] == [original["module"]]
     for changes in [
         {"title": "修订标题"},
         {"title": "再次修订", "test_feature": "其它功能", "test_point": "另一个场景",
-         "test_point_ids": ["TP-2"],
+         "test_point_ids": ["TP-2"], "test_module_path": ["其它模块"],
          "coverage_report_id": "other", "coverage_gap": "G1", "coverage_point": "伪造缺口",
          "reference_cases": [{"ref": "other"}], "source_refs": [], "id": "other"},
     ]:
@@ -151,7 +211,8 @@ async def test_switch_isolates_active_batch_and_preserves_history(sandbox, keep_
     assert {v["id"] for v in restored["candidate_history"]} == expected
     rejection = await c.post(
         f"/workspaces/{w}/candidates/commit",
-        json={"candidate_ids": first["action"]["candidate_ids"]},
+        json=keys([row for row in restored["candidate_history"]
+                   if row["id"] in first["action"]["candidate_ids"]]),
     )
     assert rejection.status_code == 409
     assert rejection.json()["detail"] == "candidate_source_job_changed"
@@ -245,11 +306,13 @@ async def test_bound_legacy_drafts_are_parked_but_unbound_imports_remain_usable(
     }
     assert {row["ref"] for row in switched.json()["candidate_history"]} == set(ids)
     rejected = await client.post(f"/workspaces/{w}/candidates/commit", json={
-        "candidate_ids": [ids["legacy-a"]],
+        "candidate_ids": [ids["legacy-a"]], "candidate_versions": {ids["legacy-a"]: 1},
     })
     assert rejected.status_code == 409
     assert rejected.json()["detail"] == "candidate_source_job_changed"
-    adopted = await client.post(f"/workspaces/{w}/candidates/commit", json={})
+    adopted = await client.post(
+        f"/workspaces/{w}/candidates/commit", json=keys(switched.json()["candidates"])
+    )
     assert adopted.is_success, adopted.text
     assert {row["title"] for row in adopted.json()} == {
         "legacy-unbound", "imported-without-job",
@@ -287,6 +350,8 @@ async def test_draft_duplicate_scope_follows_visible_latest_revisions(sandbox):
         assert not duplicate_titles(bridge, [snapshot], check_drafts=True)
         db.commit()
     assert row["ref"] not in {r["ref"] for r in (await client.get(path)).json()["candidates"]}
+    stale = await client.post(f"/workspaces/{wid}/candidates/commit", json=keys([row]))
+    assert stale.status_code == 409 and stale.json()["detail"] == "candidate_version_conflict"
 
 
 @pytest.mark.asyncio
@@ -326,6 +391,16 @@ async def test_adoption_completes_only_the_producing_job_while_other_batches_sta
         assert second.status == "awaiting_confirmation" and second.completed_at is None
     remaining = (await client.get(f"/conversations/{w}")).json()
     assert remaining["context"]["phase"] == "candidate_review"
+    from casepilot_api.codex_context_envelope import model_projection
+
+    with get_session_factory()() as db:
+        thread = db.get(Conversation, UUID(w))
+        source = WorkbenchSources(db, db.get(Account, thread.account_id), thread)
+        page = model_projection("query_candidates", source.query_candidates(offset=1, limit=1))
+        assert page["cases"][0]["display_number"] == 4
+        assert source.query_candidates(search="候选 ３")["cases"][0]["display_number"] == 3
+        assert source.query_candidates(search="Draft 1")["cases"] == []
+        assert page["cases"][0]["ref"] == "candidate:" + remaining["candidate_history"][3]["ref"]
     assert {row["id"] for row in remaining["candidates"]} == set(
         turns[1]["action"]["candidate_ids"]
     )

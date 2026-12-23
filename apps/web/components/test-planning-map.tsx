@@ -4,14 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize, RotateCcw, Search } from "lucide-react";
 import { Controls, Position, ReactFlow, useReactFlow, useStore, type Node, type Edge, type NodeChange } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { consumptionSummary, planningActionLabels, pointAction, type PlanningAction } from "@/lib/planning-consumption";
+import { canGeneratePoint, consumptionSummary, planningActionLabels, pointAction, type PlanningAction } from "@/lib/planning-consumption";
 import type { TestPlanningDto, TestCaseDto, PlanningCaseLinkDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
 import { planningFeature, planningFeaturePath } from "@/lib/case-module-tree";
 import { layoutPlanningTree, planningNodeWidth } from "@/lib/planning-tree";
 import { PlanningCoverageReview } from "./planning-coverage-review";
 import { PlanningPointSamples } from "./planning-point-samples";
 
-export function TestPlanningMap({ planning, title, busy, editable, onGenerate, onSavePoint, generatedPointIds, onChooseReuse, onChooseMany, caseLinks = [], candidates = [], onOpenCandidate, existingCases = [], onLinkCase, onOpenCase, initialPointId, showCoverageReview = true }: {
+export function TestPlanningMap({ planning, title, busy, editable, selection, onSelectionChange, onGenerate, onSavePoint, generatedPointIds, onChooseReuse, onChooseMany, caseLinks = [], candidates = [], onOpenCandidate, existingCases = [], onLinkCase, onOpenCase, initialPointId, showCoverageReview = true }: {
   showCoverageReview?: boolean;
   candidates?: WorkspaceCandidateDto[];
   onOpenCandidate?: (id: string) => void;
@@ -27,8 +27,10 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
   title: string;
   busy: boolean;
   editable: boolean;
-  onGenerate: (ids: string[]) => void;
-  onSavePoint: (id: string, title: string, scenario: string) => Promise<void>;
+  selection?: string[];
+  onSelectionChange: (ids: string[]) => void;
+  onGenerate: () => void;
+  onSavePoint: (id: string, title: string, scenario: string, confirmedObjective?: string) => Promise<void>;
 }) {
   const surface = useRef<HTMLElement>(null);
   const [heights, setHeights] = useState(new Map<string, number>());
@@ -44,7 +46,7 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
     });
   }, []);
   const [actionFilter, setActionFilter] = useState<PlanningAction | "all">("all");
-  const [selected, setSelected] = useState<string[]>([]);
+  const selected = useMemo(() => selection ?? [], [selection]);
   const [depth, setDepth] = useState(initialPointId ? 20 : 2);
   const [search, setSearch] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
@@ -97,8 +99,9 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       (query || entry.depth <= depth) && (entry.ids.some(inScope) || (id === "root" && !query)));
     const tree = layoutPlanningTree(visible, heights);
     const selectedIds = new Set(selected);
+    const blocked = new Set(planning.test_points.filter(point => point.executable === false).map(point => point.id));
     for (const [id, entry] of visible) {
-      const selectableIds = entry.ids.filter(inScope);
+      const selectableIds = entry.ids.filter(ref => inScope(ref) && !blocked.has(ref) && actionFor(ref) !== "exclude");
       const checked = selectableIds.length > 0 && selectableIds.every((ref) => selectedIds.has(ref));
       nodes.push({ id, position: tree.positions.get(id)!,
         className: id === "root" ? "planning-root" : id.startsWith("point:") ? "planning-leaf" : "planning-branch",
@@ -106,10 +109,15 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
         sourcePosition: Position.Right, targetPosition: Position.Left, style: { width: planningNodeWidth, padding: "8px 10px" }, data: { label: (
           <div className="planning-node">
             <button type="button" title={entry.label} aria-pressed={checked} disabled={busy || !selectableIds.length}
-              onClick={() => { setSelected(checked ? selected.filter((ref) => !selectableIds.includes(ref)) : [...new Set([...selected, ...selectableIds])]); if (id.startsWith("point:")) setDetailId(entry.ids[0]); }}>
+              onClick={() => {
+                if (editable) onSelectionChange(checked
+                  ? selected.filter(ref => !selectableIds.includes(ref))
+                  : [...new Set([...selected, ...selectableIds])]);
+                if (id.startsWith("point:")) setDetailId(entry.ids[0]);
+              }}>
               {entry.label}
             </button>
-            <small>{id.startsWith("point:") ? (formalPoints.has(entry.ids[0]) ? "测试点 · 已关联正式用例" : generatedPointIds.includes(entry.ids[0]) ? "测试点 · 已加入候选" : planning.reuse ? `测试点 · ${planningActionLabels[actionFor(entry.ids[0])]}` : "测试点 · 待生成") : `${selectableIds.length} 个测试点`}</small>
+            <small>{id.startsWith("point:") ? (blocked.has(entry.ids[0]) ? "测试点 · 暂不可生成" : formalPoints.has(entry.ids[0]) ? "测试点 · 已关联正式用例" : generatedPointIds.includes(entry.ids[0]) ? "测试点 · 已加入候选" : planning.reuse ? `测试点 · ${planningActionLabels[actionFor(entry.ids[0])]}` : "测试点 · 待生成") : `${selectableIds.length} 个测试点`}</small>
             {id.startsWith("point:") && <button type="button" aria-label={`查看复用依据：${entry.label}`} title="查看关联与复用依据" onClick={() => setDetailId(entry.ids[0])}>关联与依据</button>}
             {!id.startsWith("point:") && id !== "root" && <button type="button" onClick={() => { setFocused(id); setDepth(20); }}>聚焦分支</button>}
           </div>
@@ -117,17 +125,17 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       if (entry.parent) edges.push({ id: `${entry.parent}-${id}`, source: entry.parent, target: id, style: { stroke: checked ? "var(--cp-blue)" : "#aebfd4", strokeWidth: checked ? 2 : 1.5 } });
     }
     return { nodes, edges, tree };
-  }, [heights, planning, title, selected, depth, focused, busy, generatedPointIds, search, actionFilter, caseLinks]);
+  }, [heights, planning, title, selected, depth, focused, busy, editable, onSelectionChange, generatedPointIds, search, actionFilter, caseLinks]);
   const detail = planning.test_points.find((point) => point.id === detailId);
   const detailFeature = detail && planningFeature(planning.feature_points, detail);
-  const summary = consumptionSummary(planning, selected);
+  const summary = consumptionSummary(planning, selection);
   const detailLinks = caseLinks.filter(link => link.test_point_id === detailId);
   const activeCandidates = candidates.filter(candidate => ["candidate", "generating"].includes(candidate.status));
   const detailCandidates = activeCandidates.filter(candidate => candidate.snapshot.test_point_ids?.includes(detailId ?? ""));
   const generatedCount = new Set(generatedPointIds).size;
   const formalIds = new Set(caseLinks.filter(link => !link.stale).map(link => link.test_point_id));
   const pendingIds = new Set(activeCandidates.filter(candidate => candidate.included).flatMap(candidate => candidate.snapshot.test_point_ids ?? []));
-  const uncovered = planning.test_points.filter(point => pointAction(planning, point.id) !== "exclude" && !formalIds.has(point.id) && !pendingIds.has(point.id));
+  const uncovered = planning.test_points.filter(point => canGeneratePoint(planning, point) && !formalIds.has(point.id) && !pendingIds.has(point.id));
   const decision = planning.reuse?.decisions.find(item => item.point_id === detailId);
   const hasRetrievalData = planning.reuse && (planning.reuse.source_count > 0 || !!planning.reuse.import_report?.length);
   return <section ref={surface} className="test-planning" aria-label="测试规划脑图">
@@ -146,8 +154,10 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       </select>
       <button type="button" aria-label="返回全局" title="返回全局" onClick={() => { setFocused(null); setDepth(2); setSearch(""); setActionFilter("all"); }}><RotateCcw size={16} /></button>
       <button type="button" aria-label="切换全屏" title="切换全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void surface.current?.requestFullscreen(); }}><Maximize size={16} /></button>
-      {selected.length > 0 && <button type="button" onClick={() => setSelected([])}>清除选择</button>}
-      {editable && selected.length > 0 && <button type="button" className="planning-generate-selection" disabled={busy || !summary.included} onClick={() => onGenerate(selected)}>生成选中范围（{selected.length}）</button>}
+      {editable && selected.length > 0 && <button type="button" onClick={() => onSelectionChange([])}>清除选择</button>}
+      {editable && selection && !selected.length && <button type="button" onClick={() =>
+        onSelectionChange(planning.test_points.filter(point => canGeneratePoint(planning, point)).map(point => point.id))}>恢复全选</button>}
+      {editable && selected.length > 0 && <button type="button" className="planning-generate-selection" disabled={busy || !summary.included} onClick={onGenerate}>生成选中范围（{selected.length}）</button>}
     </div>
     {selected.length > 0 && (search.trim() || focused || actionFilter !== "all") && <p className="planning-filter-note">生成时也会纳入筛选或聚焦范围外的已选点。</p>}
     {editable && planning.reuse && onChooseMany && selected.length > 0 && <div className="test-planning-toolbar" aria-label="批量处理测试点">
@@ -171,8 +181,8 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       </details>
       {planning.reuse && <details className="planning-consumption-summary">
         <summary><span role="status">
-          {selected.length ? "选中范围" : "生成范围"}
-          {(selected.length > 0 || summary.exclude > 0) && ` · 纳入 ${summary.included} · 排除 ${summary.exclude}`}
+          {selection ? "选中范围" : "生成范围"}
+          {(selection || summary.exclude > 0) && ` · 纳入 ${summary.included} · 排除 ${summary.exclude}`}
         </span></summary>
         <p>纳入 {summary.included} 个测试点（直接复用 {summary.reuse} · 修改 {summary.modify} · 新增 {summary.new} · 复制 {summary.copy}），排除 {summary.exclude} 个。</p>
         {hasRetrievalData || summary.reuse > 0 || summary.modify > 0 || summary.copy > 0
@@ -190,6 +200,7 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       <strong>{detail.title}</strong>
       {detail.scenario && <p>业务场景 · {detail.scenario}</p>}
       <p>{detail.objective}</p>
+      {detail.executable === false && <p>暂不可生成 · {detail.executable_analysis || "待澄清"}</p>}
       <section className="planning-point-features" aria-label="功能与需求">
         {planning.feature_points.filter(feature => detail.feature_point_ids.includes(feature.id))
           .sort((a, b) => Number(b === detailFeature) - Number(a === detailFeature))
@@ -283,13 +294,25 @@ function PlanningViewport({ tree, heights, detailId }: {
 
 function PlanningPointEditor({ point, busy, onSave }: {
   point: TestPlanningDto["test_points"][number]; busy: boolean;
-  onSave: (id: string, title: string, scenario: string) => Promise<void>;
+  onSave: (id: string, title: string, scenario: string, confirmedObjective?: string) => Promise<void>;
 }) {
   const [title, setTitle] = useState(point.title);
   const [scenario, setScenario] = useState(point.scenario || "");
-  return <form className="test-planning-toolbar" onSubmit={(event) => { event.preventDefault(); if (title.trim()) void onSave(point.id, title.trim(), scenario.trim()); }}>
+  const [objective, setObjective] = useState(point.objective || "");
+  const [confirmed, setConfirmed] = useState(false);
+  const needsReview = point.executable === false;
+  const valid = !!title.trim() && (!needsReview || (confirmed ? !!objective.trim() : objective === (point.objective || "")));
+  return <form className="test-planning-toolbar" onSubmit={event => {
+    event.preventDefault();
+    if (valid) void onSave(point.id, title.trim(), scenario.trim(), confirmed ? objective.trim() : undefined);
+  }}>
     <label>测试点 <input aria-label="测试点名称" value={title} maxLength={300} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>业务场景 <input aria-label="业务场景名称" value={scenario} maxLength={300} onChange={(event) => setScenario(event.target.value)} /></label>
-    <button disabled={busy || !title.trim()} type="submit">保存规划新版本</button>
+    {needsReview && <>
+      <label>核对后的测试目标 <input value={objective} onChange={event => setObjective(event.target.value)} /></label>
+      <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        已复核测试目标和预期依据，确认该点可执行</label>
+    </>}
+    <button disabled={busy || !valid} type="submit">保存规划新版本</button>
   </form>;
 }

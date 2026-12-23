@@ -4,13 +4,14 @@ import type { PlanPoint } from "./candidate-planning";
 export type PlanCase = {
   key: string;
   label: string;
-  state: "draft" | "formal" | "historical" | "stale" | "source";
+  state: "draft" | "formal" | "historical" | "stale" | "source" | "adopted";
   target?: string;
   preview?: Pick<TestCaseInput, "preconditions" | "steps" | "priority">;
 };
 
 export type TreePoint = PlanPoint & {
   detail?: string;
+  badge?: { label: string; tone: "covered" | "review" | "invalid" | "missing" | "pending" };
   cases?: PlanCase[];
   scene?: string;
   platform?: string;
@@ -24,6 +25,7 @@ export type PlanNode = {
   detail?: string;
   status?: TreePoint["status"];
   link?: PlanCase;
+  badge?: TreePoint["badge"];
   priority?: TestCaseInput["priority"];
   count: number;
   pointKeys: string[];
@@ -63,7 +65,7 @@ export function buildPlanTree(title: string, points: TreePoint[], search = "", b
       }
     }
     parent.children.push({
-      id: "point:" + point.key, kind: "point", label: point.label, detail: point.detail, count: cases.length, pointKeys: [point.key],
+      id: "point:" + point.key, kind: "point", label: point.label, detail: point.detail, badge: point.badge, count: cases.length, pointKeys: [point.key],
       ...(cases.length === 1 && cases[0].preview ? { priority: cases[0].preview.priority } : {}),
       children: cases.map(link => ({
         id: "case:" + JSON.stringify([point.key, link.key]), kind: "case", label: link.label, link,

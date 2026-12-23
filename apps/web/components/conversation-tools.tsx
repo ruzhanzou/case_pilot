@@ -122,11 +122,13 @@ export function ContextPrepare({ checked, disabled, onToggle }: {
   );
 }
 
-export function ConversationTools({ tools, disabled, reuse, projectPicker, children }: {
+export function ConversationTools({ tools, disabled, reuse, projectPicker, caseActions, children }: {
   tools: ReturnType<typeof composerTools>; disabled: boolean; reuse?: ToolPreferences["reuse"]; children?: ReactNode;
   projectPicker?: ReactNode;
+  caseActions?: (close: () => void) => ReactNode;
 }) {
   const { pick } = useI18n();
+  const [open, setOpen] = useState(false);
   const { enabled, available, change } = tools;
   const label = pick("Tools", "工具");
   const heading = pick("Connected tools", "已接入工具");
@@ -152,7 +154,7 @@ export function ConversationTools({ tools, disabled, reuse, projectPicker, child
     );
   };
   return (
-    <Popover.Root>
+    <Popover.Root open={open} onOpenChange={setOpen}>
       <span className={styles.controls}>
         <Popover.Trigger asChild>
           <button type="button" aria-label={label} title={label} disabled={disabled}
@@ -198,6 +200,7 @@ export function ConversationTools({ tools, disabled, reuse, projectPicker, child
             </button>)}
             {reuse?.enabled && <small className={styles.hint}>{reuseHint}</small>}
           </div>}
+          {caseActions?.(() => setOpen(false))}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

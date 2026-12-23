@@ -123,7 +123,8 @@ function briefPoints(brief: WorkspaceTestBriefDto) {
 function codexFeature(snapshot: WorkspaceCandidateDto['snapshot']): PlanPoint['feature'] {
   const feature = snapshot.test_feature?.trim();
   // A named feature such as "A/B" is a single label. Only module paths use slash delimiters.
-  const path = feature ? [feature] : modulePath(snapshot.module ?? '').split('/').filter(Boolean);
+  const path = snapshot.test_module_path ??
+    (feature ? [feature] : modulePath(snapshot.module ?? '').split('/').filter(Boolean));
   if (path.length) return { key: JSON.stringify(path), name: path.join(' / '), path };
 }
 

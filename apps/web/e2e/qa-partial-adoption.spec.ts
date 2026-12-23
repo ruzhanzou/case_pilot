@@ -1,3 +1,4 @@
+import { candidateCommitPayload } from "../lib/candidate-adoption";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Resumable live-QA journals retain heterogeneous API responses; assertions below validate each stage. */
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -106,7 +107,7 @@ test('generation partial adoption followed by substantive repeated natural langu
     journal.round1=change;expect(await formal()).toEqual(journal.firstFormal);
     const versionBefore=(await state()).candidates.find((c:any)=>c.ref===journal.remainingRefs[0]).version;
     await expect(review).toBeVisible();await expect(candidates).toHaveCount(0);await expect(commitCandidates()).toHaveCount(0);
-    const selected=(await state()).candidates[0];const selectedOn=await page.request.patch(`${api}/workspace-candidates/${selected.id}`,{data:{base_version:selected.version,included:true}});expect(selectedOn.ok()).toBeTruthy();const blocked=await page.request.post(`${api}/workspaces/${journal.conversationId}/candidates/commit`,{data:{candidate_ids:[selected.id]}});expect(blocked.status()).toBe(409);expect((await blocked.json()).detail).toBe('candidate_changes_need_review');const selectedOff=await page.request.patch(`${api}/workspace-candidates/${selected.id}`,{data:{base_version:selected.version,included:false}});expect(selectedOff.ok()).toBeTruthy();
+    const selected=(await state()).candidates[0];const selectedOn=await page.request.patch(`${api}/workspace-candidates/${selected.id}`,{data:{base_version:selected.version,included:true}});expect(selectedOn.ok()).toBeTruthy();const blocked=await page.request.post(`${api}/workspaces/${journal.conversationId}/candidates/commit`,{data:candidateCommitPayload([selected])});expect(blocked.status()).toBe(409);expect((await blocked.json()).detail).toBe('candidate_changes_need_review');const selectedOff=await page.request.patch(`${api}/workspace-candidates/${selected.id}`,{data:{base_version:selected.version,included:false}});expect(selectedOff.ok()).toBeTruthy();
     expect((await state()).candidates.find((c:any)=>c.ref===journal.remainingRefs[0]).version).toBe(versionBefore);
     expect(await formal()).toEqual(journal.firstFormal);await review.locator('.collection-changes__items > details').evaluateAll(rows=>rows.forEach(row=>row.setAttribute('open','')));await page.screenshot({path:`${dir}/03-first-body-diff.png`,fullPage:true});
   });

@@ -73,3 +73,24 @@ export function candidateReviewGroups(
   }
   return [...groups.values()];
 }
+
+
+/** A revision receipt describes only the saved versions named in its edits. */
+export function revisionReviewNotes(conversation: Pick<ConversationDto, "messages">, candidates: WorkspaceCandidateDto[]) {
+  const current = new Map(candidates.map(row => [row.id, row]));
+  const notes = [];
+  for (const message of conversation.messages) {
+    const work = message.metadata.codex_work as {
+      type?: string; mode?: string; edits?: { id: string; version: number }[]; review_notes?: string[];
+    } | undefined;
+    if (message.role !== "assistant" || message.status !== "completed" || work?.type !== "generation" ||
+        !["rewrite", "regenerate"].includes(work.mode ?? "") || !Array.isArray(work.edits) || !Array.isArray(work.review_notes)) continue;
+    const edited = work.edits.flatMap(edit => {
+      const row = current.get(edit?.id);
+      return row && row.version === edit.version ? [row] : [];
+    });
+    const messages = [...new Set(work.review_notes.filter(note => typeof note === "string" && note.trim()))];
+    if (messages.length && edited.length) notes.push({ key: message.id, edited, messages });
+  }
+  return notes;
+}

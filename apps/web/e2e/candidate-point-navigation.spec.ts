@@ -1,3 +1,4 @@
+import { openCaseView } from './open-case-view';
 import { expect, test } from '@playwright/test';
 
 for (const width of [1280, 768]) test(`candidate navigation preserves version and reuse provenance at ${width}px`, async ({ page }) => {
@@ -100,6 +101,7 @@ test('Codex candidates show their own test points, notes and source while review
     await route.fulfill({ json: data });
   });
   await page.goto('/workbench/collections/alpha');
+  await openCaseView(page, 'list', 'drafts');
   const rows = page.locator('.principle-case-row');
   const detail = page.locator('.principle-inspector');
   await expect(rows).toHaveCount(4);
@@ -121,7 +123,7 @@ test('Codex candidates show their own test points, notes and source while review
   const notice = quality.getByTestId('candidate-review-notice').filter({ hasText: '请核对取消前的状态' });
   await expect(notice.locator('summary').first()).toContainText('1 条待核对说明');
   await expect(notice.getByText('请核对取消前的状态')).toBeVisible();
-  await page.getByRole('button', { name: '测试用例', exact: true }).click();
+  await openCaseView(page, 'list', 'drafts');
   await rows.first().getByRole('button').first().click();
   await expect(detail).toContainText('Excel 参考生成');
   await expect(detail).toContainText('仅显示已勾选的任务');
@@ -147,8 +149,8 @@ test('Codex candidates show their own test points, notes and source while review
   await page.getByRole('searchbox', { name: '搜索用例' }).fill('候选 3');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('重新加载');
-  await expect(rows.first().getByRole('checkbox', { name: '纳入集合' })).toBeChecked();
-  await expect(rows.first().getByRole('checkbox', { name: '改写或参考 · 重新加载' })).not.toBeChecked();
+  await expect(rows.first().getByRole('checkbox', { name: '勾选待采纳' })).toBeChecked();
+  await expect(rows.first().getByRole('checkbox', { name: '加入对话 · 重新加载' })).not.toBeChecked();
   await expect(page.getByRole('button', { name: '仅纳入筛选内勾选项（1）' })).toBeEnabled();
   await expect(page.getByRole('button', { name: '纳入全部勾选（4）' })).toBeEnabled();
   await expect(page.getByRole('status').filter({ hasText: '筛选外另有 3 条勾选项' })).toBeVisible();

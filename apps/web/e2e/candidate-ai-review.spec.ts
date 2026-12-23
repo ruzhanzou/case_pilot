@@ -80,7 +80,7 @@ test("AI checks are opt-in, versioned, read-only and independent of adoption", a
   await controls.getByRole("button", { name: "取消审阅" }).click();
   await expect(controls).toContainText("AI 审阅已取消");
 
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   await controls.getByRole("button", { name: "AI 审阅全部（2）" }).click();
   await expect(controls).toContainText("AI 审阅中 · 0/2");
   expect(submitted.at(-1)).toEqual([{ id: "old", version: 1 }, { id: "new", version: 1 }]);
@@ -104,9 +104,19 @@ test("AI checks are opt-in, versioned, read-only and independent of adoption", a
   await page.screenshot({ path: info.outputPath("ai-review.png") });
 
   workspace.context.active_view = "map";
+  const completed = job! as CandidateAIReviewDto;
+  job = {
+    ...completed, total_count: 1, reviewed_count: 1, candidates: completed.candidates.slice(0, 1),
+    results: completed.results.slice(0, 1), prior_results: completed.results.slice(1),
+  };
+  await page.reload();
+  await openCaseView(page, "map", "drafts");
+  await controls.getByRole("button", { name: /审阅结果 2\/2/ }).click();
+  await expect(page.locator(".candidate-ai-report")).toContainText("new 预期有误");
   candidates[0].version++;
   offline = true;
   await page.reload();
+  await openCaseView(page, "map", "drafts");
   await expect(controls).toContainText("读取审阅状态失败");
   offline = false;
   await controls.getByRole("button", { name: "重试读取状态" }).click();

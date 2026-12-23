@@ -117,10 +117,8 @@ async def run_acceptance(monkeypatch, *, real):
         wid = workspace["id"]
         req = {"content": REQUIREMENT, "client_request_id": str(uuid4())}
         turn = await post(f"/conversations/{wid}/messages", req)
-        assert turn["action"]["type"] == "generation", turn["assistant_message"]
-        assert turn["action"]["candidate_count"] == 2
-        assert turn["action"]["requires_human_review"] is True
-        assert turn["action"]["independent_reviewed"] is False
+        assert turn["action"]["type"] == "test_design", turn["assistant_message"]
+        assert turn["action"]["point_count"] == 2
         stats = turn["assistant_message"]["metadata"]["workbench_agent"]["completion"]
         assert stats["codex_input_sizes"]["instruction_utf8_bytes"] > 0
         assert stats["codex_input_sizes"]["tool_results_utf8_bytes"] > 0
@@ -128,15 +126,23 @@ async def run_acceptance(monkeypatch, *, real):
             print("codex_input_measurement:", stats)
         replay = await post(f"/conversations/{wid}/messages", req)
         assert replay["action"] == turn["action"]
+        state = (await client.get(f"{BASE}/conversations/{wid}")).json()
+        assert not state["candidates"]
+        reviewed = await post(f"/workspaces/{wid}/design", {
+            "collection_id": cid, "version": 1, "action": "confirm", "selected": ["TP-01", "TP-02"],
+        })
+        action = reviewed["messages"][-1]["metadata"]["codex_work"]
+        assert action["requires_human_review"] and action["candidate_count"] == 2
+        assert action["independent_reviewed"] is False
         snapshot = await client.get(f"{BASE}/conversations/{wid}")
         assert snapshot.status_code == 200, snapshot.text
         drafts = snapshot.json()["candidates"]
-        assert set(turn["action"]["candidate_ids"]) == {draft["id"] for draft in drafts}
+        assert set(action["candidate_ids"]) == {draft["id"] for draft in drafts}
         assert all(draft["status"] == "candidate" and draft["version"] == 1 for draft in drafts)
         names = [draft["snapshot"]["title"] for draft in drafts]
         if not real:
             assert drafts[0]["snapshot"]["test_point"] == "现场说出已配置的主题时只出现一次提醒"
-            assert "test_point" not in drafts[1]["snapshot"]
+            assert drafts[1]["snapshot"]["test_point"] != drafts[1]["snapshot"]["title"]
         assert len(set(names)) == 2 and any("播放" in name or "音箱" in name for name in names)
         official = await client.get(f"{BASE}/collections/{cid}/test-cases")
         assert official.status_code == 200, official.text

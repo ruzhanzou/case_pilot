@@ -139,7 +139,11 @@ async def test_generation_rewrite_approval_apply_cancel_and_replay(monkeypatch):
         )
         assert confirmed.status_code == 202, confirmed.text
         await asyncio.to_thread(tasks.generate_test_cases.run, confirmed.json()["action"]["job_id"])
-        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={})
+        rows = (await client.get(f"/api/v1/conversations/{cid}")).json()["candidates"]
+        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={
+            "candidate_ids": [row["id"] for row in rows],
+            "candidate_versions": {row["id"]: row["version"] for row in rows},
+        })
         assert adopted.status_code == 200, adopted.text
         case = adopted.json()[0]
         selected = await client.patch(

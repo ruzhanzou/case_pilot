@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import ValidationError
 from redis import Redis
 from sqlalchemy import func, or_, select, text, update
@@ -28,9 +28,12 @@ from casepilot_api.agent_router import (
 )
 from casepilot_api.auth import CurrentAccount, require_space_membership
 from casepilot_api.candidate_scope import (
+    CANDIDATE_HISTORY_ORDER,
     CANDIDATE_ORDER,
     active_candidate_scope,
+    current_brief_scope,
     current_candidates,
+    latest_candidate_ids,
 )
 from casepilot_api.case_management import (
     case_to_view,
@@ -53,6 +56,7 @@ from casepilot_api.case_scope import (
 )
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
+from casepilot_api.design_lifecycle import DesignRequest
 from casepilot_api.generation_strategy import GenerationChoice, interpret_generation_choice
 from casepilot_api.knowledge import _store_uploads
 from casepilot_api.knowledge_access import source_access_filter
@@ -132,6 +136,7 @@ from casepilot_api.schemas import (
     TestCaseView,
     WorkbenchCollectionConfirmRequest,
     WorkspaceCandidateCommitRequest,
+    WorkspaceCandidateInclusionUpdate,
     WorkspaceCandidateUpdate,
     WorkspaceCandidateView,
     WorkspaceStateUpdate,
@@ -1267,14 +1272,20 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         )
     candidate_history = list(db.scalars(select(WorkspaceCandidate).where(
         WorkspaceCandidate.conversation_id == conversation.id,
-    ).order_by(WorkspaceCandidate.created_at, WorkspaceCandidate.position)))
+    ).order_by(*CANDIDATE_HISTORY_ORDER)))
     if (settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
             and conversation.collection_id and conversation.account_id):
-        from casepilot_api.codex_context_build import pack_view
+        from casepilot_api.codex_context_build import history, pack_view
+
+        projected_context["context_history"] = history(db, conversation)
 
         projected_context["context_pack"] = pack_view(
             db, conversation, messages=message_views, pending_attachments=pending_attachments,
         )
+    from casepilot_api.design_lifecycle import coverage
+
+    links = links_view(db, conversation)
+    projected_context["designs"] = coverage(db, conversation, briefs, candidate_history, links)
     return ConversationView(
         generation_reviews=generation_reviews(db, conversation, candidate_history),
         id=conversation.id,
@@ -1287,14 +1298,14 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
             "pending_attachments": pending_attachments,
             "selected_asset_provenance": provenance,
         },
-        planning_case_links=links_view(db, conversation),
+        planning_case_links=links,
         messages=message_views,
         test_briefs=[
             _brief_view(
                 brief,
                 _test_object_from_messages(messages, before=brief.created_at),
             )
-            for brief in briefs
+            for brief in briefs if not brief.design
         ],
         candidates=[_candidate_view(candidate) for candidate in candidates],
         workflow_runs=workflow_runs,
@@ -5117,7 +5128,7 @@ def confirm_test_brief(
             WorkspaceTestBrief.version == payload.version,
         )
     )
-    if brief is None:
+    if brief is None or brief.design:
         raise HTTPException(status_code=404, detail="test_brief_not_found")
     source_operation = (
         db.get(ConversationOperation, brief.source_operation_id)
@@ -5158,10 +5169,15 @@ def confirm_test_brief(
         allowed = {str(point["id"]) for point in points}
         if selected - allowed:
             raise HTTPException(status_code=422, detail="planning_selection_invalid")
+        blocked = {point["id"] for point in points if point.get("executable") is False}
+        if selected & blocked:
+            raise HTTPException(409, "planning_selection_not_executable")
         points = [
             point
             for point in points
-            if (not selected or point["id"] in selected) and choices.get(point["id"]) != "exclude"
+            if (not selected or point["id"] in selected)
+            and choices.get(point["id"]) != "exclude"
+            and point["id"] not in blocked
         ]
         if not points:
             raise HTTPException(status_code=409, detail="planning_has_no_test_points")
@@ -5514,6 +5530,38 @@ def _edited_candidate_snapshot(candidate: WorkspaceCandidate, changes: dict) -> 
     return snapshot
 
 
+@router.patch("/workspaces/{conversation_id}/candidates/inclusion", status_code=204)
+def set_candidate_inclusion(
+    conversation_id: UUID,
+    payload: WorkspaceCandidateInclusionUpdate,
+    account: CurrentAccount,
+    db: DbSession,
+) -> Response:
+    """Set the adoption checkboxes for an explicit set of current drafts atomically."""
+    conversation = _ensure_conversation(db, account.id, conversation_id)
+    _require_idle_conversation(db, conversation)
+    if conversation.collection_id != payload.expected_collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
+    ensure_collection(db, account, payload.expected_collection_id)
+    versions = payload.candidate_versions
+    rows = list(db.scalars(
+        current_candidates(conversation)
+        .where(WorkspaceCandidate.id.in_(list(versions)))
+        .order_by(*CANDIDATE_ORDER)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ))
+    if len(rows) != len(versions) or any(row.version != versions[row.id] for row in rows):
+        raise HTTPException(409, "candidate_version_conflict")
+    now = datetime.now(UTC)
+    for row in rows:
+        if row.included != payload.included:
+            row.included = payload.included
+            row.updated_at = conversation.updated_at = now
+    db.commit()
+    return Response(status_code=204)
+
+
 @router.patch(
     "/workspace-candidates/{candidate_id}",
     response_model=WorkspaceCandidateView,
@@ -5534,7 +5582,8 @@ def update_workspace_candidate(
     candidate = db.scalar(
         select(WorkspaceCandidate).where(
             WorkspaceCandidate.id == candidate_id,
-            active_candidate_scope(conversation.collection_id),
+            WorkspaceCandidate.id.in_(latest_candidate_ids(conversation)),
+            current_brief_scope(),
         ).with_for_update().execution_options(populate_existing=True)
     )
     if candidate is None:
@@ -5561,6 +5610,8 @@ def update_workspace_candidate(
                 detail="invalid_workspace_candidate",
             ) from error
         normalized = validated.model_dump(mode="json")
+        candidate.revisions = [*(getattr(candidate, "revisions", None) or []),
+                               {"version": candidate.version, "snapshot": candidate.snapshot}]
         candidate.snapshot = _edited_candidate_snapshot(candidate, {
             **{key: normalized[key] for key in changes},
             "source_refs": normalized["source_refs"],
@@ -5641,7 +5692,7 @@ def commit_workspace_candidates(
     db.refresh(conversation, with_for_update=True)
     _assert_workbench_selection(
         db, conversation, account=account,
-        explicit_adoption=bool(payload.candidate_ids and payload.candidate_versions),
+        explicit_adoption=True,
     )
     _require_idle_conversation(db, conversation)
     if conversation.collection_id is None:
@@ -5649,35 +5700,38 @@ def commit_workspace_candidates(
     from casepilot_api.codex_workflow import adoption_replay, record_step
     from casepilot_api.workbench_selection import selection_state
 
-    if payload.candidate_ids and payload.candidate_versions:
-        replay = adoption_replay(db, conversation, payload)
-        if replay is not None:
-            return replay
+    scoped = payload.expected_collection_id is not None
+    if scoped and conversation.collection_id != payload.expected_collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
+    replay = adoption_replay(db, conversation, payload)
+    if replay is not None:
+        return replay
     query = select(WorkspaceCandidate).where(
         WorkspaceCandidate.conversation_id == conversation.id,
         WorkspaceCandidate.status == "candidate",
         WorkspaceCandidate.included.is_(True),
+        WorkspaceCandidate.id.in_(payload.candidate_ids),
+        WorkspaceCandidate.id.in_(latest_candidate_ids(conversation)),
     )
-    if payload.candidate_ids:
-        query = query.where(WorkspaceCandidate.id.in_(payload.candidate_ids))
-    else:
-        query = query.where(active_candidate_scope(conversation.collection_id))
     candidates = list(
         db.scalars(
             query.order_by(*CANDIDATE_ORDER).with_for_update()
         )
     )
     expected_versions = payload.candidate_versions
-    if expected_versions and (len(payload.candidate_ids) != len(expected_versions)
-                              or set(payload.candidate_ids) != set(expected_versions)):
-        raise HTTPException(409, "candidate_version_conflict")
-    if expected_versions and (
-        set(expected_versions) != {item.id for item in candidates}
-        or any(expected_versions[item.id] != item.version for item in candidates)
-    ):
-        raise HTTPException(409, "candidate_version_conflict")
-    if not candidates:
-        raise HTTPException(status_code=409, detail="no_included_workspace_candidates")
+    missing = set(expected_versions) - {item.id for item in candidates}
+    if missing and db.scalar(select(WorkspaceCandidate.id).where(
+        WorkspaceCandidate.conversation_id == conversation.id,
+        WorkspaceCandidate.id.in_(missing),
+        ~active_candidate_scope(conversation.collection_id),
+    ).limit(1)):
+        raise HTTPException(409, "candidate_source_job_changed")
+    conflicts = missing | {c.id for c in candidates if c.version != expected_versions[c.id]}
+    if conflicts:
+        raise HTTPException(409, {
+            "code": "candidate_version_conflict",
+            "candidate_ids": [str(key) for key in payload.candidate_ids if key in conflicts],
+        } if scoped else "candidate_version_conflict")
     # Every candidate keeps its own producing job's material authority. Validating
     # only the currently active operation would let a mixed batch hide stale jobs.
     from casepilot_api.collection_references import assert_reference_binding
@@ -5704,32 +5758,20 @@ def commit_workspace_candidates(
             raise HTTPException(409, "candidate_source_job_changed")
         if original.get("runtime") == "codex_app_server":
             codex_batch = True
-            if not expected_versions or job.account_id != account.id:
+            if job.account_id != account.id:
                 raise HTTPException(409, "candidate_version_conflict")
-        if original.get("reference_binding"):
-            if job.account_id != account.id or original.get("conversation_id") != str(
-                conversation.id
-            ):
-                raise HTTPException(409, "candidate_source_job_changed")
-            assert_reference_binding(db, account, conversation, original["reference_binding"])
-        if "codex_evidence_spans" in original:
-            if (original.get("runtime") != "codex_app_server"
-                    or not original.get("reference_binding")):
-                raise HTTPException(409, "candidate_source_job_changed")
-            from casepilot_api.codex_evidence import assert_codex_evidence_spans
+        if original.get("reference_binding") and (
+            job.account_id != account.id or original.get("conversation_id") != str(conversation.id)
+        ):
+            raise HTTPException(409, "candidate_source_job_changed")
+        if ("codex_evidence_spans" in original or original.get("codex_image_evidence")) and (
+            original.get("runtime") != "codex_app_server" or not original.get("reference_binding")
+        ):
+            raise HTTPException(409, "candidate_source_job_changed")
+        from casepilot_api.design_evidence import validate_adoption
 
-            assert_codex_evidence_spans(
-                db, conversation.space_id, original["codex_evidence_spans"], lock=True,
-            )
-        if original.get("codex_image_evidence"):
-            if (original.get("runtime") != "codex_app_server"
-                    or not original.get("reference_binding")):
-                raise HTTPException(409, "candidate_source_job_changed")
-            from casepilot_api.codex_image_evidence import assert_image_evidence
-
-            assert_image_evidence(
-                db, conversation.space_id, settings, original["codex_image_evidence"],
-            )
+        validate_adoption(db, account, conversation, original,
+                          [c for c in candidates if c.generation_job_id == job_id], scoped)
         operation_id = original.get("conversation_operation_id")
         if operation_id:
             operation = db.get(ConversationOperation, UUID(str(operation_id)))
@@ -5830,6 +5872,11 @@ def commit_workspace_candidates(
                 position=position + index,
             )
         link_committed_candidate(db, conversation, candidate, test_case, link_context)
+        candidate.adoption = {
+            "version": candidate.version, "test_case_id": str(test_case.id),
+            "revision_id": str(test_case.current_revision_id),
+            "batch_id": str(candidate.generation_job_id), "ref": candidate.ref,
+        }
         candidate.status = "incorporated"
         created.append(test_case)
     db.flush()
@@ -5838,7 +5885,8 @@ def commit_workspace_candidates(
             select(WorkspaceCandidate).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
                 WorkspaceCandidate.status.in_(["candidate", "generating"]),
-                active_candidate_scope(conversation.collection_id),
+                WorkspaceCandidate.id.in_(latest_candidate_ids(conversation)),
+                current_brief_scope(),
             )
         )
     )
@@ -9234,6 +9282,8 @@ def apply_change_set(
             continue
         if item.get("operation") == "delete" and item["target_type"] == "candidate":
             candidate = candidate_cases[item["ref"]]
+            candidate.revisions = [*(getattr(candidate, "revisions", None) or []),
+                                   {"version": candidate.version, "snapshot": candidate.snapshot}]
             candidate.status = "discarded"
             candidate.version += 1
             candidate.updated_at = datetime.now(UTC)
@@ -9268,6 +9318,8 @@ def apply_change_set(
         if item["target_type"] == "candidate":
             candidate = candidate_cases[item["ref"]]
             merged = _edited_candidate_snapshot(candidate, merged)
+            candidate.revisions = [*(getattr(candidate, "revisions", None) or []),
+                                   {"version": candidate.version, "snapshot": candidate.snapshot}]
             candidate.snapshot = merged
             candidate.version += 1
             candidate.updated_at = datetime.now(UTC)
@@ -10053,3 +10105,44 @@ def confirm_generation_assets(
         intent_confidence=1.0,
         action=action,
     )
+
+
+@router.post("/workspaces/{conversation_id}/design", response_model=ConversationView)
+def review_design(
+    conversation_id: UUID, payload: DesignRequest, account: CurrentAccount, db: DbSession,
+):
+    from casepilot_api.design_lifecycle import apply_design
+
+    conv = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conv, with_for_update=True)
+    _require_idle_conversation(db, conv)
+    ensure_collection(db, account, payload.collection_id)
+    apply_design(db, conv, account, payload)
+    result = _conversation_view(db, conv)
+    db.commit()
+    return result
+
+
+@router.post(
+    "/workspaces/{conversation_id}/context/{version}/publish", response_model=ConversationView,
+)
+def publish_context(conversation_id: UUID, version: int, account: CurrentAccount, db: DbSession):
+    from casepilot_api.codex_context_build import publish
+
+    conv = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conv, with_for_update=True)
+    _require_idle_conversation(db, conv)
+    if not conv.collection_id or not conv.context.get("context_build_enabled"):
+        raise HTTPException(409, "context_pack_changed")
+    ensure_collection(db, account, conv.collection_id)
+    publish(db, conv, account, version)
+    result = _conversation_view(db, conv)
+    db.commit()
+    return result
+
+
+@router.get("/workspaces/{conversation_id}/designs")
+def design_history(conversation_id: UUID, account: CurrentAccount, db: DbSession):
+    conv = _ensure_conversation(db, account.id, conversation_id)
+    context = _conversation_view(db, conv).context
+    return {k: context.get(k, []) for k in ("designs", "context_history")}

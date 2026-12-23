@@ -1,3 +1,4 @@
+import { candidateCommitPayload } from "../lib/candidate-adoption";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Persisted acceptance evidence. */
 import { expect, test } from '@playwright/test';
 import { expectExcelRewrite } from './expect-excel-rewrite';
@@ -21,7 +22,7 @@ test('Excel rewrite survives reload, shows provenance and commits original point
   await page.getByRole('button', { name: '查看更新后的候选', exact: true }).click();
   await expectExcelRewrite(page);
   await page.screenshot({ path: info.outputPath('excel-rewrite-provenance.png'), fullPage: true });
-  const committed = await page.request.post(`${api}/workspaces/${evidence.conversationId}/candidates/commit`, { data: { candidate_ids: state.candidates.map((item: any) => item.id) } });
+  const committed = await page.request.post(`${api}/workspaces/${evidence.conversationId}/candidates/commit`, { data: candidateCommitPayload(state.candidates) });
   expect(committed.ok(), await committed.text()).toBe(true);
   const final = await (await page.request.get(`${api}/conversations/${evidence.conversationId}`)).json();
   const cases = await (await page.request.get(`${api}/collections/${evidence.collectionId}/test-cases`)).json();

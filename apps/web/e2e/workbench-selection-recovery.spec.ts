@@ -28,8 +28,8 @@ for (const saved of [false, true]) {
     const thread = await post("/conversations", { collection_id: collection.id });
     const path = `/conversations/${thread.id}`;
     await page.goto("/workbench" + path);
-    const a = page.getByRole("checkbox", { name: "选择 LIB-01" });
-    const b = page.getByRole("checkbox", { name: "选择 LIB-02" });
+    const a = page.getByRole("checkbox", { name: "加入对话 · LIB-01" });
+    const b = page.getByRole("checkbox", { name: "加入对话 · LIB-02" });
     const selectionUrl = `${api}/workspaces/${thread.id}/selection`;
     if (saved) {
       const savedResponse = page.waitForResponse(r => r.url() === selectionUrl && r.request().method() === "PATCH");
@@ -51,7 +51,7 @@ for (const saved of [false, true]) {
     await expect(page.getByRole("alert")).toContainText("用例选择未能保存");
     await expect(b).not.toBeChecked();
     await expect(a).toBeChecked({ checked: saved });
-    const selected = page.locator(".principle-case-row").filter({ has: page.getByRole("checkbox", { name: /^选择 LIB-/, checked: true }) });
+    const selected = page.locator(".principle-case-row").filter({ has: page.getByRole("checkbox", { name: /^加入对话 · LIB-/, checked: true }) });
     await expect(selected).toHaveCount(saved ? 1 : 0);
     if (saved) await expect(selected).toContainText(first.title);
     await expect(page.locator(".principle-composer .principle-target-context")).toHaveCount(0);

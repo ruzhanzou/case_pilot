@@ -594,6 +594,7 @@ class WorkbenchTools:
         )}
 
     def context(self, _args):
+        from casepilot_api.design_lifecycle import observation
         from casepilot_api.workbench_selection import selection_state
 
         payload = self.current_payload()
@@ -602,6 +603,7 @@ class WorkbenchTools:
 
             return {
                 "selection": selection_state(self.conversation),
+                "lifecycle": observation(self.db, self.conversation),
                 "collection_id": str(self.conversation.collection_id)
                 if self.conversation.collection_id else None,
                 "phase": self.conversation.context.get("phase", "idle"),
@@ -617,6 +619,7 @@ class WorkbenchTools:
             "reference_context": reference_context(
                 self.db, self.account, self.conversation, payload),
             "selection": selection_state(self.conversation),
+                "lifecycle": observation(self.db, self.conversation),
             "conversation_id": str(self.conversation.id),
             "collection_id": str(self.conversation.collection_id)
             if self.conversation.collection_id
@@ -1667,6 +1670,10 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             f"请确认{label}："
             f"{proposal['name']}。确认前不会更改正式集合。"
         )
+    elif codex_action and codex_action["type"] == "test_design":
+        content = (f"测试设计 V{codex_action['version']} 已就绪，"
+                   f"共 {codex_action['point_count']} 个测试点。"
+                   "请在工作区审阅，确认所选测试点后生成候选。")
     elif codex_action and codex_action["type"] == "context_pack":
         content = codex_action["message"]
     elif preview:
@@ -1816,7 +1823,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                if codex_action and codex_action["type"] == "execution_proposal" else {}),
             **({"codex_work": codex_action}
                if codex_action and codex_action["type"] in {
-                   "generation", "coverage", "context_pack",
+                   "generation", "coverage", "context_pack", "test_design",
                } else {}),
         },
     )

@@ -3,7 +3,8 @@
 from datetime import UTC
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import String, column, func, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import defer
 
 from casepilot_api.candidate_scope import CANDIDATE_ORDER, current_candidates
@@ -41,7 +42,7 @@ def _review_available(conversation, job):
     )
 
 
-def _latest_review(conversation):
+def _review_jobs(conversation):
     return (
         select(GenerationJob)
         .where(
@@ -51,9 +52,37 @@ def _latest_review(conversation):
             GenerationJob.collection_id == conversation.collection_id,
             GenerationJob.input_payload["review_conversation_id"].astext == str(conversation.id),
         )
-        .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc())
-        .limit(1)
     )
+
+
+def _latest_review(conversation):
+    return _review_jobs(conversation).order_by(
+        GenerationJob.created_at.desc(), GenerationJob.id.desc()
+    ).limit(1)
+
+
+def _prior_results(db, conversation, latest):
+    """Keep job progress separate from results for other current drafts."""
+    current = current_candidates(conversation).with_only_columns(
+        WorkspaceCandidate.id, WorkspaceCandidate.version
+    ).where(WorkspaceCandidate.id.not_in([item["id"] for item in latest.candidates])).subquery()
+    results = func.jsonb_array_elements(GenerationJob.output_payload["results"]).table_valued(
+        column("value", JSONB)
+    )
+    result = results.c.value
+    # Pick one result per exact saved draft before sending anything to the client.
+    query = (
+        _review_jobs(conversation)
+        .where(GenerationJob.id != latest.id)
+        .with_only_columns(result)
+        .select_from(GenerationJob)
+        .join(results, true())
+        .join(current, (result["id"].astext == current.c.id.cast(String))
+              & (result["version"].astext == current.c.version.cast(String)))
+        .distinct(current.c.id)
+        .order_by(current.c.id, GenerationJob.created_at.desc(), GenerationJob.id.desc())
+    )
+    return list(db.scalars(query))
 
 
 def latest_review_view(db, conversation):
@@ -72,10 +101,12 @@ def latest_review_view(db, conversation):
             identities.label("candidates"),
         )
     ).one_or_none()
-    return _review_view(row, row.candidates) if row else None
+    if row is None:
+        return None
+    return _review_view(row, row.candidates, prior_results=_prior_results(db, conversation, row))
 
 
-def _review_view(job, candidates):
+def _review_view(job, candidates, *, prior_results=()):
     results = job.output_payload.get("results", [])
     return CandidateReviewView(
         id=job.id,
@@ -86,6 +117,7 @@ def _review_view(job, candidates):
         error_code=public_error_code(job.error_code),
         candidates=candidates,
         results=results,
+        prior_results=prior_results,
     )
 
 

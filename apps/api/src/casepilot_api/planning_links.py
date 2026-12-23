@@ -12,9 +12,19 @@ from casepilot_api.models import (
 )
 
 
+def verification_core(revision):
+    return revision.preconditions, [
+        (step.get("action"), step.get("expected")) for step in revision.steps
+    ]
+
+
 def links_view(db, conversation):
+    from sqlalchemy.orm import aliased
+
+    pinned = aliased(TestCaseRevision)
     rows = db.execute(
-        select(WorkspaceCaseLink, WorkspaceTestBrief.version, TestCase, TestCaseRevision)
+        select(WorkspaceCaseLink, WorkspaceTestBrief.version, TestCase, TestCaseRevision, pinned)
+        .join(pinned, pinned.id == WorkspaceCaseLink.revision_id)
         .join(WorkspaceTestBrief, WorkspaceTestBrief.id == WorkspaceCaseLink.brief_id)
         .join(TestCase, TestCase.id == WorkspaceCaseLink.test_case_id)
         .join(CollectionCaseMembership, CollectionCaseMembership.test_case_id == TestCase.id)
@@ -36,9 +46,9 @@ def links_view(db, conversation):
             "case_key": case.case_key,
             "title": revision.title,
             "origin": link.origin,
-            "stale": case.current_revision_id != link.revision_id,
+            "stale": verification_core(original) != verification_core(revision),
         }
-        for link, version, case, revision in rows
+        for link, version, case, revision, original in rows
     ]
 
 
@@ -87,7 +97,9 @@ def link_existing_case(db, conversation, brief, point_id, case_id, revision_id, 
 
 
 def link_committed_candidate(db, conversation, candidate, case, cache):
-    if not candidate.snapshot.get("test_point_ids"):
+    if not candidate.snapshot.get("test_point_ids") and not getattr(
+        candidate, "generation_job_id", None
+    ):
         return
     if candidate.generation_job_id in cache:
         brief = cache[candidate.generation_job_id]
@@ -105,7 +117,9 @@ def link_committed_candidate(db, conversation, candidate, case, cache):
                 select(WorkspaceCaseLink).where(WorkspaceCaseLink.brief_id == brief.id)
             )
         }
-    for point_id in set(candidate.snapshot.get("test_point_ids") or []) & allowed:
+    mapping = (getattr(brief, "design", None) or {}).get("mapping", {})
+    point_ids = mapping.get(candidate.ref) if mapping else None
+    for point_id in set(point_ids or candidate.snapshot.get("test_point_ids") or []) & allowed:
         key = (point_id, case.id)
         if key in cache[existing_key]:
             cache[existing_key][key].revision_id = case.current_revision_id
@@ -129,7 +143,13 @@ def _candidate_brief(db, conversation, candidate):
     )
     version = (job.input_payload or {}).get("confirmed_test_brief_version") if job else None
     if version is None:
-        return
+        if not job:
+            return
+        return db.scalar(select(WorkspaceTestBrief).where(
+            WorkspaceTestBrief.conversation_id == conversation.id,
+            WorkspaceTestBrief.design["batch"].astext == str(job.id),
+            WorkspaceTestBrief.status == "confirmed",
+        ))
     brief = db.scalar(
         select(WorkspaceTestBrief).where(
             WorkspaceTestBrief.conversation_id == conversation.id,

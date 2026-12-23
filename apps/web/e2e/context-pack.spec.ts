@@ -61,7 +61,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await page.getByRole("button", { name: "Context", exact: true }).click();
   const toggle = page.locator(".principle-chat").getByRole("switch", { name: "Context Build" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(context).toBeEmpty();
+  await expect(context).toContainText("Context Build 已关闭");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await context.getByRole("button", { name: /参考 Excel/ }).click();
@@ -94,9 +94,9 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(textarea).toHaveValue("");
-  const flow = page.getByRole("region", { name: "用例工作流" });
-  const toggleFlow = flow.getByRole("button", { name: "用例工作流" });
-  await toggleFlow.click();
+  const flow = page.getByRole("region", { name: "用例操作" });
+  const tools = page.getByRole("button", { name: "工具", exact: true });
+  await tools.click();
   await flow.getByRole("button", { name: "生成与找用例" }).click();
   const count = flow.getByRole("combobox", { name: "本次新增" });
   await expect(count).toHaveValue("");
@@ -105,8 +105,10 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await clearCount.click();
   await expect(count).toHaveValue("");
   await count.selectOption("2");
-  await toggleFlow.click();
-  await expect(flow).toContainText("新增 2 条候选");
+  await expect(count).toHaveValue("2");
+  await page.keyboard.press("Escape");
+  await expect(flow).toBeHidden();
+  await expect(page.locator(".principle-messages")).toContainText("新增 2 条候选");
   await textarea.fill("只有外置音箱回放同一句话时不触发提醒。生成两条独立用例。");
   const answer = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await textarea.press("Enter");
@@ -114,7 +116,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(answerBody.workbench_action).toBe("build_context");
   expect(answerBody).not.toHaveProperty("requested_case_count");
   await expect(context).toContainText("v2 · 待核对");
-  await expect(context).toContainText("才会生成测试点和候选用例");
+  await expect(context).toContainText("将确认版本并进入测试设计");
   await expect(context).toContainText("外置音箱回放");
   const state = async () => (await page.request.get(api + url)).json();
   const preview = await state();
@@ -127,6 +129,8 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect((await generating).postDataJSON()).toMatchObject({
     workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
   });
+  await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^确认并生成候选/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(2);
   await expect(clearCount).toHaveCount(0);
@@ -147,14 +151,13 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await expect(context).toContainText("v2 · 已用于生成");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(context).toBeEmpty();
-  const workflow = page.getByRole("region", { name: "用例工作流" });
-  const show = workflow.getByRole("button", { name: "用例工作流" });
-  if (await show.getAttribute("aria-expanded") !== "true") await show.click();
-  await workflow.getByRole("button", { name: "生成与找用例" }).click();
+  await expect(context).toContainText("Context Build 已关闭");
   await textarea.fill("根据需求生成一条录音回放用例");
+  await tools.click();
+  await flow.getByRole("button", { name: "生成与找用例" }).click();
+  await expect(count).toHaveValue("");
   const submitted = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
-  await workflow.getByRole("button", { name: "需求生成", exact: true }).click();
+  await flow.getByRole("button", { name: "需求生成", exact: true }).click();
   const body = (await submitted).postDataJSON();
   expect(body.workbench_action).toBe("generate");
   expect(body).not.toHaveProperty("requested_case_count");
@@ -196,13 +199,15 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     await expect(input).toBeDisabled();
     expect(messages).toEqual([]);
   } finally { release(); }
+  await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^确认并生成候选/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   const row = page.locator(".principle-case-row");
   await expect(row).toHaveCount(1);
   await expect(input).toHaveValue("");
-  await row.getByRole("checkbox", { name: "改写或参考 · 录音回放" }).check();
-  await expect(row.getByRole("checkbox", { name: "改写或参考 · 录音回放" })).toBeChecked();
+  await row.getByRole("checkbox", { name: "加入对话 · 录音回放" }).check();
+  await expect(row.getByRole("checkbox", { name: "加入对话 · 录音回放" })).toBeChecked();
   await expect(chat.locator(".principle-target-context")).toHaveCount(0);
   await expect(chat.getByRole("button", { name: /^改写所选/ })).toHaveCount(0);
   const change = "标题中注明版本";

@@ -2,20 +2,20 @@
 
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { CandidateEditorFields, canSaveCandidate } from "@/components/candidate-editor-fields";
-import { ChevronRight, MessageSquare, Pencil, Sparkles, SquareCheck } from "lucide-react";
+import { ChevronRight, MessageSquare, MessageSquarePlus, Pencil, Check } from "lucide-react";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
-import { candidateOrigin, candidateStage, filterCaseTags, type CaseTagFilter, type workspaceAdoptions } from "@/lib/workspace-case-tags";
+import { candidateReviewInfo, reviewSources, filterCaseTags, type CaseTagFilter, type workspaceAdoptions } from "@/lib/workspace-case-tags";
 import { draftNumberInQuery } from "@/lib/workbench-case-list";
-import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
+import { caseFieldValue, caseFilterFields, emptyCaseFilters, matchesCaseFilters, matchesFilters, type CaseFilters } from "@/lib/case-filters";
 import { useTaskCaseNavigation } from "@/lib/use-case-navigation";
 
 
 import { CandidateSource, CaseSource } from "@/components/workspace-case-sources";
 import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-links";
 import { splitCaseTitle } from "@/lib/case-display";
-import { usePointScope, WorkspacePlanTree } from "@/components/workspace-plan-tree";
+import type { PointScope } from "@/lib/use-point-scope";
+import { WorkspacePlanTree } from "@/components/workspace-plan-tree";
 import { previewSections, type PlanCase, type TreePoint } from "@/lib/workspace-plan-tree";
-import { pointAction } from "@/lib/planning-consumption";
 import { useRef, useState } from "react";
 import { briefPointKey, casePointText, codexTestPoints, pointCaseGroups } from "@/lib/candidate-planning";
 import { CaseReviewDrawer, ReviewCaseContent, ReviewDisclosure } from "@/components/case-review-drawer";
@@ -23,6 +23,9 @@ import { CaseIdentifier } from "@/components/case-automation";
 import type { GenerationStage, ConversationDto, ConversationTarget, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
 import { candidatesForTask, draftRevisionIds, resultTab, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { useI18n } from "@/lib/i18n";
+
+const reviewFilterFields = [...caseFilterFields, ["source", "Source", "来源"]] as const;
+type ReviewFilters = CaseFilters<typeof reviewFilterFields[number][0]>;
 
 type Props = {
   readOnly?: boolean;
@@ -44,11 +47,12 @@ type Props = {
   onClearTargets: () => void;
   onModify: (candidate: WorkspaceCandidateDto) => void;
   onLocate: (id: string) => void;
-  onToggleCandidate: (candidate: WorkspaceCandidateDto) => void;
+  onInclude: (target: WorkspaceCandidateDto | WorkspaceCandidateDto[], included: boolean) => void;
   onCommit: (candidateIds: string[]) => void;
   onBrief: (version: number) => void;
   onPoint: (version: number, pointId: string) => void;
-  onGenerate: (ids: string[], version: number) => void;
+  pointScope: PointScope;
+  onGenerate: (version: number) => void;
   pendingCandidateRefs?: string[];
   onReviewChanges?: () => void;
 };
@@ -61,6 +65,11 @@ export function editableDrafts(task: WorkspaceTask, conversation: ConversationDt
 
 function taskBrief(task: WorkspaceTask, conversation: ConversationDto) {
   const generation = task.message.intent === "CASE_GENERATE" ? task : task.versions?.findLast(round => round.operation?.intent === "CASE_GENERATE");
+  const latest = conversation.test_briefs.at(-1);
+  // Manual saves keep the operation, while the original message stays pinned to its receipt.
+  if (latest?.status === "draft" && conversation.context.phase === "brief_review" &&
+      latest.source_operation_id && latest.source_operation_id === generation?.operation?.id &&
+      generation.operation.status === "awaiting_confirmation") return latest;
   return conversation.test_briefs.findLast(item => item.version === generation?.message.metadata.brief_version)
     ?? (generation?.operation && conversation.test_briefs.findLast(item => item.source_operation_id === generation.operation?.id));
 }
@@ -70,9 +79,9 @@ function adoptedCase(candidate: WorkspaceCandidateDto, adoptions: Props["adoptio
   return candidate.status === "incorporated" && receipt?.version === candidate.version ? receipt.current : undefined;
 }
 
-export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLocate, cases, onGenerate, onPoint, busy }:
+export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLocate, cases, onGenerate, onPoint, busy, pointScope: scope }:
   Pick<Props, "conversation" | "onBrief" | "adoptions" | "onLocate" | "cases"> &
-  { task?: WorkspaceTask; onGenerate?: Props["onGenerate"]; onPoint?: Props["onPoint"]; busy?: boolean }) {
+  { task?: WorkspaceTask; pointScope?: Props["pointScope"]; onGenerate?: Props["onGenerate"]; onPoint?: Props["onPoint"]; busy?: boolean }) {
   const { pick } = useI18n();
   const rows = candidatesForTask(task, conversation);
   const latest = conversation.test_briefs.at(-1);
@@ -81,9 +90,9 @@ export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLo
   const planId = [conversation.id, conversation.collection_id, task?.id, brief?.id, brief?.version].join(":");
   const planning = brief?.content.planning;
   const pointIds = new Map((planning?.test_points ?? []).map(p => [briefPointKey(brief!.version, p.id), p.id]));
-  const eligible = [...pointIds.keys()].filter(key => pointAction(planning!, pointIds.get(key)!) !== "exclude");
-  const scope = usePointScope(planId, eligible, !!busy);
-  const hasScope = !!onGenerate && pointIds.size > 0;
+  const hasScope = !!onGenerate && pointIds.size > 0 && !!scope;
+  const blocked = new Map((planning?.test_points ?? []).filter(point => point.executable === false)
+    .map(point => [briefPointKey(brief!.version, point.id), point.executable_analysis]));
   const live = new Map(conversation.candidates.map(row => [row.id, row.version]));
   const previewId = task?.message.metadata.preview_message_id;
   const source = conversation.messages.find(message => message.id === previewId && message.role === "assistant" && message.status === "completed");
@@ -91,7 +100,9 @@ export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLo
   const restored = preview && typeof preview === "object" && "points" in preview && Array.isArray(preview.points);
   const topic = preview && typeof preview === "object" && "topic" in preview && typeof preview.topic === "string"
     ? preview.topic : undefined;
-  if (!brief && !points.length) return <p className="principle-empty">{pick("No test plan for this result.", "当前结果暂无测试计划。")}</p>;
+  const linkedDrafts = new Set(points.flatMap(point => point.candidates.map(row => row.id)));
+  const unlinked = brief ? [] : rows.filter(row => row.ref.startsWith("codex-") && !linkedDrafts.has(row.id));
+  if (!brief && !points.length && !unlinked.length) return <p className="principle-empty">{pick("No test plan for this result.", "当前结果暂无测试计划。")}</p>;
 
   const assets = new Map(cases.map(item => [item.id, item]));
   const links = new Map<string, PlanCase[]>();
@@ -128,7 +139,9 @@ export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLo
     for (const link of links.get(point.key) ?? []) linked.set(link.key, link);
     const platform = point.candidates[0]?.snapshot.tags?.[0];
     const feature = byPlatform ? { key: platform, name: platform } : point.feature;
-    const label = byPlatform ? point.label.slice((platform + " · ").length) : point.label;
+    const label = blocked.has(point.key)
+      ? [point.label, blocked.get(point.key) || pick("Needs clarification", "待澄清")].join(" · ")
+      : byPlatform ? point.label.slice((platform + " · ").length) : point.label;
     return { key: point.key, label, feature, platform: byPlatform ? platform : undefined, cases: [...linked.values()] };
   });
   if (byPlatform && source) {
@@ -142,10 +155,13 @@ export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLo
         : pick("Test points", "测试点") + " · " + points.length}</h3>
       {brief && <button type="button" onClick={() => onBrief(brief.version)}>{pick("View full brief", "查看完整说明")}</button>}
       {onGenerate && brief && <button className="plan-confirm" type="button" disabled={busy || (hasScope && !scope.selected.size)}
-        onClick={() => onGenerate(scope.selected.size === pointIds.size ? [] :
-          [...scope.selected].map(key => pointIds.get(key)!), brief.version)}>
+        onClick={() => onGenerate(brief.version)}>
         {pick("Confirm scope and generate", "确认范围并生成用例")}{hasScope && scope.selected.size !== pointIds.size && ` · ${scope.selected.size}`}</button>}
     </header>}
+    {unlinked.length > 0 && <details>
+      <summary>{pick(`${unlinked.length} drafts without a test point`, `${unlinked.length} 条候选未关联测试点`)}</summary>
+      <ul>{unlinked.map(row => <li key={row.id}>{row.snapshot.title}</li>)}</ul>
+    </details>}
     {!brief && !previewId && task?.request?.content && <details>
       <summary>{pick("Generation request", "生成需求")}</summary><p>{task.request.content}</p>
     </details>}
@@ -167,12 +183,12 @@ export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLo
 export function CaseTaskArtifacts({
   readOnly = false, onQuality, hasErrors, task, conversation, busy, cases, selectedIds, adoptions, onSelectTarget,
   candidateDraft, candidateHasUnsavedChanges, draftNumbers, onDraftChange, onSaveCandidate,
-  onClearTargets, onModify, onLocate, onToggleCandidate, onCommit, onBrief, onPoint, onGenerate, onReviewChanges,
+  onClearTargets, onModify, onLocate, onInclude, onCommit, onBrief, onPoint, onGenerate, pointScope, onReviewChanges,
   generationProgress, pendingCandidateRefs = [],
 }: Props) {
   const { pick } = useI18n();
   const [candidateSearch, setCandidateSearch] = useState("");
-  const [filters, setFilters] = useState(emptyCaseFilters);
+  const [filters, setFilters] = useState<ReviewFilters>(emptyCaseFilters);
   const [tag, setTag] = useState<CaseTagFilter>("all");
   const [editingId, setEditingId] = useState("");
   const [savingRow, setSavingRow] = useState<WorkspaceCandidateDto | null>(null);
@@ -185,6 +201,7 @@ export function CaseTaskArtifacts({
     (item.ref.startsWith("codex-") ? pick("Draft ", "候选 ") + (draftNumbers?.get(item.id) ?? item.position + 1) : item.ref);
   const query = candidateSearch.trim().toLocaleLowerCase();
   const requestedNumber = draftNumberInQuery(query);
+  const info = new Map(candidates.map(item => [item.id, candidateReviewInfo(item, conversation)]));
   const searched = candidates.filter(item => {
     // Keep the original match until the save and refresh finish. A changed
     // title can otherwise remove the drawer before we advance to the next row.
@@ -193,13 +210,12 @@ export function CaseTaskArtifacts({
     const matches = requestedNumber !== null && item.ref.startsWith("codex-") && !adoptedCase(item, adoptions)
       ? draftNumberInQuery(key) === requestedNumber
       : !query || [key, item.ref, snapshot.title, snapshot.module, casePointText(conversation, item)].join(" ").toLocaleLowerCase().includes(query);
-    return matches && matchesCaseFilters({ ...snapshot, case_key: key }, filters);
+    return matches && matchesFilters(filters, field => field === "source" ? info.get(item.id)?.source
+      : field === "case_key" ? key : caseFieldValue(snapshot, field));
   });
-  const stages = new Map(candidates.map(item => [item.id, candidateStage(item, conversation)]));
-  const { matches: visibleCandidates, counts } = filterCaseTags(searched, tag, item => stages.get(item.id));
+  const { matches: visibleCandidates, counts } = filterCaseTags(searched, tag, item => info.get(item.id)?.stage);
   // Use the whole batch so the row layout stays stable while filtering.
   const showModule = candidates.some(item => item.snapshot.module !== candidates[0].snapshot.module);
-  const showStage = candidates.some(item => stages.get(item.id) !== "generate");
   const review = useTaskCaseNavigation(visibleCandidates.map(item => item.id));
   if (editingId && review.active !== editingId) setEditingId("");
   // Only a new reply can move an open drawer. Loading history or browsing
@@ -228,7 +244,7 @@ export function CaseTaskArtifacts({
     brief.content.asset_selection?.status !== "awaiting_confirmation" && brief.content.generation_strategy !== "select";
   if (resultTab(task) === "plan" && brief) return <WorkspaceTestPlan task={task} conversation={conversation}
     onBrief={onBrief} onPoint={onPoint} adoptions={adoptions} onLocate={onLocate} cases={cases} busy={busy}
-    onGenerate={canConfirmBrief ? onGenerate : undefined} />;
+    pointScope={pointScope} onGenerate={canConfirmBrief ? onGenerate : undefined} />;
   const drafts = editableDrafts(task, conversation, candidates, readOnly);
   const draftIds = new Set(drafts.map(item => item.id));
   const interactive = !readOnly && !["cancelled", "not_applied", "superseded"].includes(task.status);
@@ -281,7 +297,9 @@ export function CaseTaskArtifacts({
   };
   const visibleIds = new Set(visibleCandidates.map(item => item.id));
   const included = drafts.filter(item => item.included);
-  const visibleIncluded = included.filter(item => visibleIds.has(item.id));
+  const visibleDrafts = drafts.filter(item => visibleIds.has(item.id));
+  const visibleIncluded = visibleDrafts.filter(item => item.included);
+  const filtered = !!query || tag !== "all" || filters.conditions.some(condition => condition.value.trim());
   const hiddenIncluded = included.length - visibleIncluded.length;
   const pendingReview = (item: WorkspaceCandidateDto) => pendingCandidateRefs.includes(item.ref);
   const needsReview = included.some(pendingReview);
@@ -300,7 +318,9 @@ export function CaseTaskArtifacts({
       <div className="task-brief-body"><p>{brief.content.test_object}</p><p>{brief.content.scope.join(" · ")}</p>
         {brief.content.open_questions.length > 0 && <ul>{brief.content.open_questions.map((item, index) => <li key={item.id ?? index}>{item.question}</li>)}</ul>}
         <div className="task-brief-actions"><button type="button" onClick={() => onBrief(brief.version)}>{pick("View full brief", "查看完整说明")}</button>
-          {canConfirmBrief && <button type="button" disabled={busy} onClick={() => onGenerate([], brief.version)}>{pick("Confirm scope and generate", "确认范围并生成用例")}</button>}</div>
+          {canConfirmBrief && <button type="button" disabled={busy || (!!brief.content.planning?.test_points && !pointScope.selected.size)}
+            onClick={() => onGenerate(brief.version)}>{pick("Confirm scope and generate", "确认范围并生成用例")}
+            {brief.content.planning?.test_points && ` · ${pointScope.selected.size}`}</button>}</div>
       </div>
     </details>}
     {generationProgress?.total_count && <section className="generation-progress-card" aria-label={pick("Generation progress", "生成进度")}>
@@ -341,7 +361,17 @@ export function CaseTaskArtifacts({
       </button>}
       <header>
         <CaseTagBar value={tag} counts={counts} onChange={setTag} />
-        <CaseFilterBar value={filters} onChange={setFilters}
+        {canEdit && <div className="task-bulk-inclusion" role="group" aria-label={pick("Drafts for adoption", "勾选待采纳候选")}>
+          <button type="button" disabled={commitBlocked || visibleIncluded.length === visibleDrafts.length}
+            onClick={() => onInclude(visibleDrafts, true)}>
+            {filtered ? pick("Select matches", "全选筛选结果") : pick("Select all", "全选")}
+          </button>
+          <button type="button" disabled={commitBlocked || !visibleIncluded.length}
+            onClick={() => onInclude(visibleDrafts, false)}>
+            {filtered ? pick("Exclude matches", "排除筛选结果") : pick("Exclude all", "全部排除")}
+          </button>
+        </div>}
+        <CaseFilterBar value={filters} onChange={setFilters} fields={reviewFilterFields} choices={{ source: reviewSources }}
           onClearExtra={candidateSearch || tag !== "all" ? () => { setCandidateSearch(""); setTag("all"); } : undefined}
           summary={visibleCandidates.length < candidates.length ? `${visibleCandidates.length} / ${candidates.length}` : undefined}>
           <input type="search" aria-label={pick("Search candidate results", "搜索候选结果")}
@@ -350,7 +380,7 @@ export function CaseTaskArtifacts({
         </CaseFilterBar>
         {canEdit && <div className="task-candidate-actions">
           <span className="task-included-count" aria-live="polite">
-            {pick(`Included ${included.length} / ${drafts.length}`, `已选入库 ${included.length} / ${drafts.length}`)}
+            {pick(`Drafts · ${included.length} / ${drafts.length} checked`, `待采纳候选 · 已勾选 ${included.length} / ${drafts.length}`)}
           </span>
           {hiddenIncluded > 0 && <button type="button" className="is-primary"
             disabled={commitBlocked || !visibleIncluded.length || visibleIncluded.some(pendingReview)}
@@ -377,10 +407,10 @@ export function CaseTaskArtifacts({
       </div>}
       {hiddenTargets > 0 && <div role="status" className="task-hidden-targets">
         <span>{pick(
-          `${selectedIds.size} selected for revision or reference · ${hiddenTargets} outside these results`,
-          `改写或参考共选中 ${selectedIds.size} 条，含当前结果外 ${hiddenTargets} 条`,
+          `${selectedIds.size} in chat · ${hiddenTargets} outside these results`,
+          `对话引用 ${selectedIds.size} 条，含当前结果外 ${hiddenTargets} 条`,
         )}</span>
-        <button type="button" disabled={busy} onClick={onClearTargets}>{pick("Clear selection", "清空选择")}</button>
+        <button type="button" disabled={busy} onClick={onClearTargets}>{pick("Clear references", "清空引用")}</button>
       </div>}
       {hiddenIncluded > 0 && canEdit && <p className="task-filter-note">{pick(
         `${visibleIncluded.length} checked here and ${hiddenIncluded} cases outside these results.`,
@@ -391,27 +421,27 @@ export function CaseTaskArtifacts({
         const editable = canEdit && draftIds.has(candidate.id);
         const formal = adoptedCase(candidate, adoptions);
         const isSelected = selectedIds.has(targetId(candidate));
-        const stage = stages.get(candidate.id);
+        const { stage, origin, source } = info.get(candidate.id)!;
         const codex = candidate.ref.startsWith("codex-");
         const identifier = displayId(candidate);
         const title = splitCaseTitle(candidate.snapshot.title);
         const rowId = codex && !formal ? null : identifier;
         const rowModule = showModule ? candidate.snapshot.module : null;
-        const rowStage = showStage ? stage : undefined;
-        const origin = stage === "adopted" ? candidateOrigin(candidate, conversation) : undefined;
         const pointCount = candidate.snapshot.test_point_ids?.length ?? 0;
         const priority = candidate.snapshot.priority;
         const status = statusLabels[candidate.status];
         return <ReviewDisclosure key={candidate.id} review={review} id={candidate.id} summary={<>
-          <span className="task-candidate-summary" data-compact={!!rowId && !showModule && !showStage}>
-            {(rowId || rowModule || rowStage) && <span className="task-row-info">
-              {(rowId || rowModule) && <span className="case-row-meta">
+          <span className="task-candidate-summary" data-compact={!!rowId && !showModule}>
+            {(rowId || rowModule) && <span className="task-row-info">
+              <span className="case-row-meta">
                 {rowId && <span title={candidate.ref}>{rowId}</span>}
                 {rowModule && <span title={rowModule}>{rowModule}</span>}
-              </span>}
-              <CaseTags stage={rowStage} origin={origin} />
+              </span>
             </span>}
-            <strong className="task-candidate-title" title={candidate.snapshot.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
+            <span className="task-title-source">
+              <strong className="task-candidate-title" title={candidate.snapshot.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
+              <CaseTags stage={stage} origin={origin} source={source} />
+            </span>
             <span className="task-candidate-context">
               {status && <span className="task-candidate-state">{status}</span>}
               <CandidateSource candidate={candidate} conversation={conversation} />
@@ -421,11 +451,13 @@ export function CaseTaskArtifacts({
           {priority && <span className={`priority-badge priority-badge--${priority.toLowerCase()}`}>{priority}</span>}
           {interactive && (editable || formal) && <span className="task-row-actions">
             <button type="button" aria-pressed={isSelected} disabled={busy}
-              title={formal ? pick(`Select case ${formal.case_key}`, `选择正式用例 ${formal.case_key}`) : pick("Select for AI edits or reference", "选中用于 AI 改写或参考")}
-              aria-label={pick(`Select ${candidate.ref} for AI edits or reference`, `选择 ${candidate.ref} 用于 AI 改写或参考`)}
+              className="chat-reference-toggle"
+              title={isSelected ? pick("Remove from chat", "从对话中移除") : pick("Add to chat", "加入对话")}
+              aria-label={pick(`Add to chat · ${identifier}`, `加入对话 · ${identifier}`)}
               onClick={() => formal ? onSelectTarget({ kind: "case", case_ids: [formal.id] }, formal.title)
                 : onSelectTarget({ kind: "case", candidate_refs: [candidate.ref] }, candidate.snapshot.title)}>
-              {isSelected ? <><SquareCheck size={16} /> AI</> : <Sparkles size={16} />}
+              {isSelected ? <Check size={15} aria-hidden="true" /> : <MessageSquarePlus size={15} aria-hidden="true" />}
+              <span>{isSelected ? pick("In chat", "已引用") : pick("Add to chat", "加入对话")}</span>
             </button>
             {editable && <>
               <button type="button" disabled={busy} aria-label={pick(`Edit ${identifier}`, `编辑 ${identifier}`)} title={pick("Edit", "编辑")}
@@ -434,7 +466,7 @@ export function CaseTaskArtifacts({
                 title={pick("Edit in chat", "对话修改")} onClick={() => onModify(candidate)}><MessageSquare size={16} /></button>
               <label title={pick("Include this case", "纳入此用例")}><input type="checkbox" aria-keyshortcuts="Enter" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
                 checked={candidate.included} disabled={busy}
-                onChange={() => onToggleCandidate(candidate)} /><span className="sr-only">{pick("Include", "纳入集合")}</span></label>
+                onChange={() => onInclude(candidate, !candidate.included)} /><span className="sr-only">{pick("Include", "纳入集合")}</span></label>
             </>}
           </span>}
           <ChevronRight size={15} aria-hidden="true" />
@@ -455,7 +487,7 @@ export function CaseTaskArtifacts({
             </> : editable && <>
               <label title={pick("Press Enter to toggle inclusion", "按 Enter 切换是否纳入")}>
                 <input ref={drawerInclude} type="checkbox" aria-keyshortcuts="Enter" checked={candidate.included} disabled={busy}
-                onChange={() => onToggleCandidate(candidate)} />{pick("Include this case", "纳入此用例")}</label>
+                onChange={() => onInclude(candidate, !candidate.included)} />{pick("Include this case", "纳入此用例")}</label>
               <button type="button" disabled={busy} onClick={() => edit(candidate)}>{pick("Edit", "编辑")}</button>
               <button type="button" disabled={busy} onClick={event => {
                 if (event.currentTarget.closest("dialog:modal")) review.dismiss();
@@ -470,7 +502,7 @@ export function CaseTaskArtifacts({
               {codex && <DraftPoint candidate={candidate} point={codexTestPoints(conversation.messages, candidate)} />}
               <ReviewCaseContent item={candidate.snapshot} badge={<CaseTags stage={stage} origin={origin} />} />
             </>}
-            <CaseSource candidate={candidate} />
+            <CaseSource compact candidate={candidate} />
             {!codex && pointCount > 0 && <CandidatePointLinks candidate={candidate} conversation={conversation}
               onOpen={(version, point) => { review.dismiss(); onPoint(version, point); }} />}
           </CaseReviewDrawer>

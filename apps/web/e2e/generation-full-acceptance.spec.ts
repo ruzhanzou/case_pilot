@@ -1,3 +1,4 @@
+import { candidateCommitPayload } from "../lib/candidate-adoption";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Persist real service contracts as acceptance evidence. */
 import { expect, test } from '@playwright/test';
 import { openCaseView } from './open-case-view';
@@ -134,7 +135,7 @@ test('full acceptance: reuse identity, effective rewrites and persisted test-poi
       await expect(page.getByTestId('workspace-case-sources')).toBeVisible();
       if (mode === 'select_and_generate') await expect(page.getByTestId('workspace-case-sources')).toContainText(origins[0].name);
       await page.screenshot({ path: path.join(output, `${mode}-candidates.png`), fullPage: true });
-      await post(`/workspaces/${conversation.id}/candidates/commit`, { candidate_ids: state.candidates.filter((item: any) => item.status === 'candidate').map((item: any) => item.id) });
+      await post(`/workspaces/${conversation.id}/candidates/commit`, candidateCommitPayload(state.candidates.filter((item: any) => item.status === 'candidate' && item.included)));
       const finalCases = await get(`/collections/${current.collection_id}/test-cases`);
       expect(finalCases.some((item: any) => JSON.stringify(item).includes('退出'))).toBe(true);
       if (mode === 'select_and_generate') {

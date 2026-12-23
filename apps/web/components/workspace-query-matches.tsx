@@ -47,7 +47,7 @@ export function WorkspaceQueryMatches({ result, cases, candidates, selection, di
         onChange={event => setFilter(event.target.value)} />
       <span role="status">{matches.length} / {result.matches.length}</span>
       {matches.length > 1 && <button type="button" disabled={disabled} onClick={() => onSelect(matches)}>
-        {pick("Select results", "选择当前结果")}
+        {pick("Reference these results", "引用当前结果")}
       </button>}
     </header>
     {result.partial && <p>{pick("Only part of this query is shown.", "当前仅显示部分查询结果。")}</p>}
@@ -56,7 +56,8 @@ export function WorkspaceQueryMatches({ result, cases, candidates, selection, di
       const selected = !!selection?.items.some(item => item.ref === row.ref && item.version === row.version);
       return <div key={row.ref}>
         <ReviewDisclosure review={review} id={row.ref} summary={<>
-          <small>{[row.case_key, row.module, row.priority].filter(Boolean).join(" · ")}</small>
+          <small>{[row.ref.startsWith("candidate:") ? pick("Candidate snapshot", "候选快照") : pick("Official case snapshot", "正式用例快照"),
+            row.case_key, row.module, row.priority].filter(Boolean).join(" · ")}</small>
           <strong>{row.title}</strong>
         </>}>
           <CaseReviewDrawer navigation={review} label={row.case_key ?? pick("Query result", "查询结果")} title={row.title}>
@@ -67,7 +68,7 @@ export function WorkspaceQueryMatches({ result, cases, candidates, selection, di
           </CaseReviewDrawer>
         </ReviewDisclosure>
         <button type="button" aria-pressed={selected} disabled={disabled} onClick={() => onSelect([row])}>
-          {pick("Select only", "只选此条")}
+          {pick("Reference only this case", "仅引用此条")}
         </button>
       </div>;
     })}

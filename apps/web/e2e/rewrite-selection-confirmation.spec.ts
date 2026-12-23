@@ -155,12 +155,12 @@ test('restored selections show current titles in the workspace and confirm the s
   const row = page.locator('.principle-case-row');
   const composer = page.getByRole('textbox', { name: 'Conversation message', exact: true });
   await expect(row).toContainText('Case 0');
-  await expect(row.getByRole('checkbox', { name: 'Select TC-0', exact: true })).toBeChecked();
+  await expect(row.getByRole('checkbox', { name: 'Add to chat · TC-0', exact: true })).toBeChecked();
   await expect(page.locator('.principle-target-context')).toHaveCount(0);
   s.cases[0].title = 'Renamed after adoption';
   await page.reload();
   await expect(row).toContainText('Renamed after adoption');
-  await expect(row.getByRole('checkbox', { name: 'Select TC-0', exact: true })).toBeChecked();
+  await expect(row.getByRole('checkbox', { name: 'Add to chat · TC-0', exact: true })).toBeChecked();
   await expect(page.locator('.principle-target-context')).toHaveCount(0);
   await expect(composer).toBeEnabled();
   await expect(composer).not.toHaveAttribute('placeholder', /Renamed after adoption/);

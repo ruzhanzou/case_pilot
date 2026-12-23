@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight, FileCheck2, Focus, GitFork, Info, Search } from "lucide-react";
+import type { PointScope } from "@/lib/use-point-scope";
 import { useI18n } from "@/lib/i18n";
 import { buildPlanTree, type PlanNode, type TreePoint } from "@/lib/workspace-plan-tree";
 import { splitCaseTitle } from "@/lib/case-display";
@@ -19,32 +20,6 @@ const PlanViewContext = createContext<[PlanView | null, (view: PlanView) => void
 export function PlanViewProvider({ children }: { children: ReactNode }) {
   const view = useState<PlanView | null>(null);
   return <PlanViewContext.Provider value={view}>{children}</PlanViewContext.Provider>;
-}
-
-// Keep a partial selection on tab changes and reloads. Only opaque keys from
-// this immutable plan are stored, never titles, case bodies or AI selections.
-function readScope(planId: string) {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(planId) ?? "null");
-    if (Array.isArray(saved)) return new Set<string>(saved);
-  } catch { /* Private browsing can disable session storage. */ }
-  return null;
-}
-
-export function usePointScope(planId: string, keys: string[], disabled: boolean) {
-  const storageKey = "casepilot.planScope.v1:" + planId;
-  const [state, setState] = useState(() => ({ storageKey, checked: readScope(storageKey) }));
-  if (state.storageKey !== storageKey) setState({ storageKey, checked: readScope(storageKey) });
-  const selected = new Set(keys.filter(key => !state.checked || state.checked.has(key)));
-  function update(next: Set<string>) {
-    if (disabled) return;
-    setState({ storageKey, checked: next });
-    try {
-      if (next.size === keys.length) sessionStorage.removeItem(storageKey);
-      else sessionStorage.setItem(storageKey, JSON.stringify([...next]));
-    } catch { /* The selection still applies to the mounted plan. */ }
-  }
-  return { eligible: new Set(keys), selected, update, disabled };
 }
 
 // Measure the actual card centres, including wrapped text and expanded children.
@@ -84,9 +59,10 @@ function BranchLines() {
   return <svg className={styles.lines} preserveAspectRatio="none" ref={ref} aria-hidden="true"><path /><path /></svg>;
 }
 
-export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, grouping = "feature", showCount, help, scope }: {
+export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, activePointKey, grouping = "feature", showCount, help, scope }: {
   onInspect?: (pointKey: string) => void;
-  scope?: ReturnType<typeof usePointScope>;
+  activePointKey?: string;
+  scope?: PointScope;
   showCount?: boolean;
   help?: string;
   planId: string;
@@ -97,6 +73,8 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
 }) {
   const { pick } = useI18n();
   const [saved, setView] = useContext(PlanViewContext)!;
+  const designView = activePointKey !== undefined;
+  const searchLabel = designView ? pick("Search points or cases", "搜索测试点或用例") : pick("Search test plan", "搜索测试计划");
   const view: PlanView = saved?.planId === planId ? saved
     : { planId, search: "", depth: "points", toggled: new Set<string>() };
   const { search, depth, toggled, modulesOnly = false, branchId } = view;
@@ -132,7 +110,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
     ...(hasCases ? [{ id: "cases", label: pick("Cases", "用例") }] as const : []),
   ] as const;
   const caseLabels = {
-    draft: pick("Draft", "候选"), formal: pick("Official", "正式"), historical: pick("Historical", "历史版本"),
+    adopted: pick("Adopted", "已采纳"), draft: pick("Draft", "候选"), formal: pick("Official", "正式"), historical: pick("Historical", "历史版本"),
     stale: pick("Revision changed", "版本已变化"), source: pick("Compared", "比对用例"),
   };
 
@@ -237,6 +215,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
         </span>}
         {!modulesOnly && node.detail && <small>{node.detail}</small>}
       </span>
+      {node.badge && <span className={styles.badge} data-tone={node.badge.tone}>{node.badge.label}</span>}
       {node.priority && <span className={styles.priority} data-priority={node.priority}>{node.priority}</span>}
       {kind === "point" && scope && !selectable && <small className={styles.state}>{pick("Excluded", "已排除")}</small>}
       {(branch || modulesOnly) && (kind !== "point" || count > 1) && <span className={styles.count} title={countLabel}>{count}</span>}
@@ -247,9 +226,10 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
     </>;
     return <div key={id} role="treeitem" className={styles.item} data-kind={kind} data-status={node.status}
       data-horizontal={branch && open && (kind === "root" || (kind === "feature" && level === 2 && !modulesOnly))}
+      aria-current={kind === "point" && activePointKey === node.pointKeys[0] ? "true" : undefined}
       aria-level={level} aria-expanded={branch ? open : undefined} aria-selected={focusId === id}
       aria-checked={selectable ? mixed ? "mixed" : checked : undefined}
-      aria-label={[label, node.detail, node.priority, (branch || modulesOnly) && countLabel, link && caseLabels[link.state]].filter(Boolean).join(" · ")}
+      aria-label={[label, node.detail, node.badge?.label, node.priority, (branch || modulesOnly) && countLabel, link && caseLabels[link.state]].filter(Boolean).join(" · ")}
       tabIndex={focusId === id ? 0 : -1}
       onFocus={event => { if (event.target === event.currentTarget) setFocusId(id); }}>
       <div data-card className={styles.card}>
@@ -265,9 +245,12 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
           title={inspect ? pick("View planning details", "查看规划详情") : undefined}
           onClick={event => {
             event.currentTarget.closest<HTMLElement>('[role=treeitem]')?.focus({ preventScroll: true });
-            if (fullscreen && (link?.target || inspect)) void document.exitFullscreen();
+            if (fullscreen && (link?.target || (inspect && !designView))) void document.exitFullscreen();
             if (modulesOnly) focusBranch(id);
-            else if (branch) toggle(id);
+            else if (branch) {
+              toggle(id);
+              if (kind === "point" && designView) onInspect?.(node.pointKeys[0]);
+            }
             else if (link?.target) onLocate?.(link.target);
             else if (inspect) onInspect(node.pointKeys[0]);
             else select();
@@ -280,7 +263,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
     </div>;
   }
 
-  return <div className={styles.plan} ref={container}>
+  return <div className={styles.plan} data-design={designView || undefined} ref={container}>
     <div className={styles.tools}>
       {showCount && <h3>{pick("Test points", "测试点")} · {points.length}</h3>}
       {help && <details className={styles.hint}>
@@ -288,8 +271,8 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
         <span>{help}</span>
       </details>}
       <label className={styles.search}><Search size={14} />
-        <input type="search" value={search} aria-label={pick("Search test plan", "搜索测试计划")}
-          placeholder={pick("Search test plan", "搜索测试计划")} aria-controls={treeId}
+        <input type="search" value={search} aria-label={searchLabel}
+          placeholder={searchLabel} aria-controls={treeId}
           onChange={event => {
             const value = event.target.value;
             setView({ ...view, search: value, depth: value.trim() && hasCases ? "cases" : "points", toggled: new Set() });
@@ -315,11 +298,21 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
       {scope && <>
         <span role="status">{pick(`${scope.selected.size} of ${scope.eligible.size} selected`, `已选 ${scope.selected.size} / ${scope.eligible.size}`)}
           {hiddenSelected > 0 && pick(` · ${hiddenSelected} outside view`, ` · 其中 ${hiddenSelected} 个在当前视图外`)}</span>
-        {visibleKeys.size > 0 && visibleKeys.size < scope.eligible.size &&
+        {!designView && visibleKeys.size > 0 && visibleKeys.size < scope.eligible.size &&
           <button type="button" disabled={scope.disabled} onClick={() => scope.update(visibleKeys)}>{pick("Select only these", "仅选当前结果")}</button>}
+        {designView ? <button type="button" disabled={scope.disabled || !visibleKeys.size} onClick={() => {
+          const clear = [...visibleKeys].every(key => scope.selected.has(key));
+          const next = new Set(scope.selected);
+          for (const key of visibleKeys) {
+            if (clear) next.delete(key);
+            else next.add(key);
+          }
+          scope.update(next);
+        }}>{visibleKeys.size && [...visibleKeys].every(key => scope.selected.has(key))
+          ? pick("Clear visible", "取消当前勾选") : pick("Select visible", "全选当前结果")}</button> :
         <button type="button" disabled={scope.disabled || !scope.eligible.size} onClick={() => scope.update(scope.selected.size === scope.eligible.size
           ? new Set() : scope.eligible)}>{scope.selected.size === scope.eligible.size
-          ? pick("Clear all", "全部取消") : pick("Select all", "全部选中")}</button>
+          ? pick("Clear all", "全部取消") : pick("Select all", "全部选中")}</button>}
       </>}
     </div>}
     <PlanCanvas modulesOnly={modulesOnly} empty={!root.count} viewKey={JSON.stringify([branchId, search, depth])}

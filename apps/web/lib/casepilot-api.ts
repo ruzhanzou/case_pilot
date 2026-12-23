@@ -295,6 +295,7 @@ export type SourceRefDto = {
 
 export type AgentTestCaseDraft = {
   test_feature?: string;
+  test_module_path?: string[];
   test_point?: string;
   coverage_point?: string;
   coverage_gap?: string;
@@ -567,6 +568,11 @@ export type CandidateGenerationReviewDto = {
 
 type CandidateReviewTarget = Pick<WorkspaceCandidateDto, "id" | "version" | "ref">;
 
+type CandidateReviewResult = CandidateReviewTarget & {
+  grounding_status: "model_reviewed" | "unverified" | "not_needed";
+  issues: { code: string; message: string; severity: string }[];
+};
+
 export type CandidateAIReviewDto = {
   id: string;
   created_at: string;
@@ -575,10 +581,8 @@ export type CandidateAIReviewDto = {
   reviewed_count: number;
   error_code: string | null;
   candidates: CandidateReviewTarget[];
-  results: (CandidateReviewTarget & {
-    grounding_status: "model_reviewed" | "unverified" | "not_needed";
-    issues: { code: string; message: string; severity: string }[];
-  })[];
+  results: CandidateReviewResult[];
+  prior_results?: CandidateReviewResult[];
 };
 
 export type ConversationDto = {
@@ -705,7 +709,7 @@ export type TestPlanningDto = {
       source?: { collections?: { id: string; name: string }[]; kind?: string; case_id?: string; label: string; locator: string; snapshot: { title: string; preconditions: string[]; steps: { action: string; expected: string }[] } } }[];
   };
   feature_points: { id: string; name: string; module: string; description: string; requirement_refs: string[] }[];
-  test_points: { id: string; title: string; scenario?: string; objective: string; feature_point_ids: string[]; primary_feature_id?: string; source_refs?: { label: string; locator: string; excerpt: string }[]; boundary_samples?: PlanningBoundarySampleDto[] }[];
+  test_points: { id: string; title: string; executable?: boolean; executable_analysis?: string; scenario?: string; objective: string; feature_point_ids: string[]; primary_feature_id?: string; source_refs?: { label: string; locator: string; excerpt: string }[]; boundary_samples?: PlanningBoundarySampleDto[] }[];
   processed_batches?: number;
 };
 
@@ -785,6 +789,7 @@ export type ConversationTurnDto = {
   action: {
     type?:
       | "module_created"
+      | "test_design"
       | "context_pack"
       | "context_pack_exists"
       | "generation"
@@ -907,6 +912,14 @@ export type ExecutionRunSummaryDto = Omit<
 };
 
 const publicErrors: Record<string, string> = {
+  candidate_evidence_conflict: "候选引用的资料已变化或无法访问。整批未入库，请核对下列候选的来源，或取消勾选后先采纳其他候选。",
+  candidate_source_job_changed: "候选的生成依据、项目或目标集合已变化，请核对最新工作区。",
+  candidate_source_operation_changed: "候选生成任务已变化，请核对最新工作区。",
+  planning_selection_invalid: "请在当前设计中勾选可执行且无需澄清的测试点。",
+  reference_context_changed: "所选候选的引用资料已变更或不可访问。本批未入库，请刷新并核对来源，或先采纳其他候选。",
+  design_joint_scope: "同一验证场景涉及多个测试点，请一起确认，或拆分后再生成。",
+  test_brief_version_changed: "测试设计已更新，请刷新后核对最新版本。",
+
   internal_error: "服务请求失败，请稍后重试。",
   selection_save_unavailable: "用例选择未能保存，请核对勾选范围后重试。",
   workbench_selection_version_conflict: "用例选择已更新，请核对当前勾选范围后重试。",
@@ -962,7 +975,6 @@ const publicErrors: Record<string, string> = {
   reuse_confirmation_required: "请先在对话区确认是否复用用例管理中的用例。",
   reuse_test_object_mismatch: "测试对象不一致或无法确认，请重新分析或选择不复用。",
   reuse_plan_changed_reanalyze_required: "需求或测试规划已变化，请在对话区重新整理测试说明和复用建议后再确认。",
-  test_brief_version_changed: "测试说明已更新，请确认最新版本。",
   workspace_generation_in_progress: "当前工作区已经在生成，请勿重复提交。",
   generation_job_already_terminal: "当前生成任务已经结束。",
   invalid_history_cursor: "历史对话分页状态已失效，请刷新后重试。",
@@ -974,6 +986,7 @@ const publicErrors: Record<string, string> = {
   source_task_not_ready: "来源任务尚未完成，请等待结果后继续。",
   revision_conflict: "该用例刚被其他成员修订，请刷新并基于最新版本重试。",
   candidate_changed: "该候选刚被其他成员更新，已停止覆盖，请刷新后重试。",
+  planning_selection_not_executable: "选中范围含待澄清或待复核的测试点，请重新核对范围。",
   candidate_version_conflict: "候选版本或范围已变化，请刷新工作区后重新审阅。",
   candidate_review_running: "已有其他候选正在审阅，请稍后重试。",
   invalid_workspace_candidate: "候选内容不完整，请检查名称、步骤和预期结果。",
@@ -1030,6 +1043,12 @@ export function publicErrorMessage(code: unknown): string {
   );
 }
 
+export class CandidateConflict extends Error {
+  constructor(code: string, readonly ids: string[]) {
+    super(publicErrorMessage(code));
+  }
+}
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData;
   const response = await fetch(`${apiBaseUrl}${path}`, {
@@ -1044,6 +1063,11 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     const payload = (await response.json().catch(() => null)) as
       | { detail?: unknown }
       | null;
+    const detail = payload?.detail;
+    if (detail && typeof detail === "object" && "code" in detail && "candidate_ids" in detail &&
+        typeof detail.code === "string" && Array.isArray(detail.candidate_ids)) {
+      throw new CandidateConflict(detail.code, detail.candidate_ids);
+    }
     throw new Error(
       publicErrorMessage(
         payload?.detail ?? `api_request_failed_${response.status}`,
@@ -1386,6 +1410,16 @@ export function prepareChatPreview(
   });
 }
 
+export function changeDesign(id: string, collection: string, version: number, change: object): Promise<ConversationDto> {
+  return apiRequest("/api/v1/workspaces/" + id + "/design", {
+    method: "POST", body: JSON.stringify({ ...change, collection_id: collection, version }),
+  });
+}
+
+export function publishContext(id: string, version: number): Promise<ConversationDto> {
+  return apiRequest("/api/v1/workspaces/" + id + "/context/" + version + "/publish", { method: "POST" });
+}
+
 export function confirmChatPreview(
   conversationId: string,
   messageId: string,
@@ -1486,6 +1520,11 @@ export async function downloadTestBrief(
     const payload = (await response.json().catch(() => null)) as
       | { detail?: unknown }
       | null;
+    const detail = payload?.detail;
+    if (detail && typeof detail === "object" && "code" in detail && "candidate_ids" in detail &&
+        typeof detail.code === "string" && Array.isArray(detail.candidate_ids)) {
+      throw new CandidateConflict(detail.code, detail.candidate_ids);
+    }
     throw new Error(
       publicErrorMessage(
         payload?.detail ?? `api_request_failed_${response.status}`,
@@ -1510,7 +1549,7 @@ export function confirmTestBrief(
   conversationId: string,
   version: number,
   modelId: AgentModelId,
-  selectedTestPointIds: string[] = [],
+  selectedTestPointIds?: string[],
   reuseConfirmation?: "reuse" | "fresh",
 ): Promise<ConversationTurnDto> {
   return apiRequest(
@@ -1520,6 +1559,19 @@ export function confirmTestBrief(
       body: JSON.stringify({ version, model_id: modelId, selected_test_point_ids: selectedTestPointIds, reuse_confirmation: reuseConfirmation }),
     },
   );
+}
+
+export function setWorkspaceDraftInclusion(
+  workspaceId: string, collectionId: string, drafts: WorkspaceCandidateDto[], included: boolean,
+): Promise<void> {
+  return apiRequest(`/api/v1/workspaces/${workspaceId}/candidates/inclusion`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      expected_collection_id: collectionId,
+      candidate_versions: Object.fromEntries(drafts.map(row => [row.id, row.version])),
+      included,
+    }),
+  });
 }
 
 export function updateWorkspaceCandidate(
@@ -1556,14 +1608,15 @@ export function latestCandidateReview(conversationId: string, signal: AbortSigna
 
 export function commitWorkspaceCandidates(
   conversationId: string,
-  candidateIds: string[] = [],
-  candidateVersions?: Record<string, number>,
+  collectionId: string,
+  candidateIds: string[],
+  candidateVersions: Record<string, number>,
 ): Promise<TestCaseDto[]> {
   return apiRequest(
     `/api/v1/workspaces/${conversationId}/candidates/commit`,
     {
       method: "POST",
-      body: JSON.stringify({ candidate_ids: candidateIds, candidate_versions: candidateVersions }),
+      body: JSON.stringify({ expected_collection_id: collectionId, candidate_ids: candidateIds, candidate_versions: candidateVersions }),
     },
   );
 }
@@ -1595,6 +1648,7 @@ export function cancelWorkbenchAgentRun(conversationId: string, requestId: strin
 
 export type ContextMode = "requirement" | "excel" | "assets";
 export type ContextPack = {
+  published?: boolean;
   version: number;
   status: "waiting" | "limited" | "ready" | "stale";
   mode: ContextMode;
@@ -1613,6 +1667,7 @@ export type ContextPack = {
   lookups: { query: string; round: number; titles: string[]; failed: boolean }[];
 };
 export type ContextOptions = {
+  redesign?: {version: number; point_id: string};
   contextMode?: ContextMode;
   contextPackVersion?: number;
   contextRestart?: boolean;
@@ -1666,6 +1721,7 @@ export function sendConversationMessage(
       content: input.content,
       workbench_action: input.workbenchAction,
       requested_case_count: generationMode(input.workbenchAction) ? input.requestedCaseCount : undefined,
+      redesign: input.contextOptions?.redesign,
       context_pack_version: input.contextOptions?.contextPackVersion,
       context_mode: input.contextOptions?.contextMode,
       context_restart: input.contextOptions?.contextRestart,

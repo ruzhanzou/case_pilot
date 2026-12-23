@@ -10,11 +10,12 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.collection_references import assert_reference_binding
-from casepilot_api.models import Account, CollectionContextPack
+from casepilot_api.models import Account, CaseCollection, CollectionContextPack, ContextEdition
 from casepilot_api.workbench_agent import AgentProviderError, FinalAnswer
 from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
@@ -47,12 +48,121 @@ def _pins(conversation):
     ]
 
 
-def _row(db, conversation):
-    return db.get(
-        CollectionContextPack,
-        (conversation.collection_id, conversation.account_id),
-        populate_existing=True,
+def _scope(conversation):
+    return str(project_binding(conversation).get("id") or "")
+
+
+def _editions(conversation):
+    return select(ContextEdition).where(
+        ContextEdition.account_id == conversation.account_id,
+        ContextEdition.collection_id == conversation.collection_id,
+        ContextEdition.project == _scope(conversation),
     )
+
+
+def _row(db, conversation):
+    return db.scalar(
+        _editions(conversation)
+        .where(
+            or_(
+                ContextEdition.published_at.is_not(None),
+                ContextEdition.conversation_id == conversation.id,
+            ),
+        )
+        .order_by(ContextEdition.version.desc())
+        .execution_options(populate_existing=True)
+    )
+
+
+def _lock(db, conversation):
+    db.scalar(
+        select(CaseCollection.id)
+        .where(
+            CaseCollection.id == conversation.collection_id,
+            CaseCollection.space_id == conversation.space_id,
+        )
+        .with_for_update()
+    )
+
+
+def publish(db, conversation, account, version):
+    _lock(db, conversation)
+    row = _row(db, conversation)
+    if not row or row.version != version or row.data["status"] != "ready":
+        raise HTTPException(409, "context_pack_changed")
+    _validate(db, conversation, account, row, lock=True)
+    if row.published_at:
+        return
+    if row.conversation_id != conversation.id:
+        raise HTTPException(409, "context_pack_changed")
+    latest = db.scalar(
+        _editions(conversation)
+        .where(ContextEdition.published_at.is_not(None))
+        .order_by(ContextEdition.version.desc())
+    )
+    if row.data.get("base_version", 0) != (latest.version if latest else 0):
+        raise HTTPException(409, "context_pack_changed")
+    row.published_at = datetime.now(UTC)
+    table = CollectionContextPack.__table__
+    stmt = insert(table).values(
+        account_id=account.id,
+        collection_id=conversation.collection_id,
+        version=row.version,
+        data=row.data,
+    )
+    db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[table.c.collection_id, table.c.account_id],
+            set_={"version": row.version, "data": row.data},
+        )
+    )
+    db.flush()
+
+
+def _validate(db, conversation, account, row, *, lock=False):
+    data = row.data
+    binding = data["binding"]
+    sources = {s["source_id"] for s in binding.get("sources", [])}
+    assert_reference_binding(
+        db,
+        account,
+        conversation,
+        binding,
+        lock=lock,
+        dependencies=sources if row.published_at else None,
+    )
+    if data["mode"] == "assets":
+        # Validate the actual pinned revisions, regardless of which rows are
+        # currently selected for the next AI operation.
+        from casepilot_api.workbench_selection import _resolve_sources
+
+        _resolve_sources(db, account, conversation, data["pins"])
+
+
+def history(db, conversation):
+    account = db.get(Account, conversation.account_id)
+    result = []
+    for row in db.scalars(
+        _editions(conversation)
+        .where(ContextEdition.published_at.is_not(None))
+        .order_by(ContextEdition.version.desc())
+    ):
+        item = {"version": row.version, "updated_at": row.data["updated_at"]}
+        try:
+            _validate(db, conversation, account, row)
+        except HTTPException:
+            result.append({**item, "status": "stale"})
+        else:
+            result.append(
+                {
+                    **item,
+                    "status": "ready",
+                    "review": _requirements(row.data["review"]),
+                    "goal": row.data["goal"],
+                    "sources": row.data.get("sources", []),
+                }
+            )
+    return result
 
 
 def pack_view(db, conversation, *, messages, pending_attachments):
@@ -60,7 +170,12 @@ def pack_view(db, conversation, *, messages, pending_attachments):
     if row is None:
         return None
     data = row.data
-    brief = {"version": row.version, "mode": data["mode"], "updated_at": data["updated_at"]}
+    brief = {
+        "version": row.version,
+        "published": bool(row.published_at),
+        "mode": data["mode"],
+        "updated_at": data["updated_at"],
+    }
     # Packs are shared across conversations for this account and collection.
     # Never offer another project's answers as evidence or rebuild input.
     if data.get("internal_project_id") != project_binding(conversation).get("id"):
@@ -68,22 +183,23 @@ def pack_view(db, conversation, *, messages, pending_attachments):
     # Uploading while answering a question invalidates the pack. For a rebuild
     # carry over only the user's own turns from this conversation, never old evidence.
     added = {str(file["id"]) for file in pending_attachments}
-    if (added and data["status"] == "waiting"
-            and set(data["uploads"]) | added == set(conversation.context.get("document_ids", []))):
+    if (
+        added
+        and data["status"] == "waiting"
+        and set(data["uploads"]) | added == set(conversation.context.get("document_ids", []))
+    ):
         turns = [data["origin"], *(answer["message_id"] for answer in data["answers"])]
         user_text = {str(m.id): m.content for m in messages if m.role == "user"}
         if all(key in user_text for key in turns):
             brief["rebuild_input"] = "\n".join(user_text[key] for key in turns)
     try:
-        assert_reference_binding(
-            db, db.get(Account, conversation.account_id), conversation, data["binding"], lock=False
-        )
+        _validate(db, conversation, db.get(Account, conversation.account_id), row)
     except HTTPException as error:
         if error.status_code not in (403, 404, 409, 410):
             raise
         return {**brief, "status": "stale"}
-    if set(data["uploads"]) != set(conversation.context.get("document_ids", [])) or (
-        data["mode"] == "assets" and _pins(conversation) != data["pins"]
+    if not row.published_at and set(data["uploads"]) != set(
+        conversation.context.get("document_ids", [])
     ):
         return {**brief, "status": "stale"}
     return {**brief, **{k: v for k, v in data.items() if k not in {"binding", "uploads"}}}
@@ -101,11 +217,15 @@ def _checked(bridge):
     data = row.data
     if (
         data.get("internal_project_id") != project_binding(bridge.conversation).get("id")
-        or data["binding"] != bridge.reference_binding
-        or set(data["uploads"]) != set(map(str, bridge.conversation_document_ids))
+        or (not row.published_at and data["binding"] != bridge.reference_binding)
+        or (
+            not row.published_at
+            and set(data["uploads"]) != set(map(str, bridge.conversation_document_ids))
+        )
         or (data["mode"] == "assets" and _pins(bridge.conversation) != data["pins"])
     ):
         raise HTTPException(409, "context_pack_changed")
+    _validate(bridge.db, bridge.conversation, bridge.account, row)
     return data
 
 
@@ -217,7 +337,8 @@ class ContextBuilder:
         for image in self.drafts.images.list():
             observed = (
                 call("inspect_screenshot", document_id=image["document_id"])
-                if used < tool_limit and self.drafts.images.can_read_more else {}
+                if used < tool_limit and self.drafts.images.can_read_more
+                else {}
             )
             if not observed.get("visible"):
                 unread_images.append(image["name"])
@@ -302,7 +423,7 @@ class ContextBuilder:
         if data["status"] == "waiting":
             prefix = "知识库暂时不可用。" if data["reason"] == "mcp_unavailable" else ""
             return f"{prefix}{data['review']['question']}"
-        return "需求已梳理，可查看 Context Pack 或直接生成待审用例。"
+        return "需求已梳理，请核对并确认当前版本，再审阅测试设计。"
 
     def persist(self):
         bridge = self.bridge
@@ -311,23 +432,34 @@ class ContextBuilder:
             bridge.db, bridge.account, bridge.conversation, bridge.reference_binding
         )
         version = self.payload.context_pack_version
-        table = CollectionContextPack.__table__
-        stmt = insert(table).values(
-            account_id=bridge.account.id,
-            collection_id=bridge.conversation.collection_id,
-            version=version + 1,
-            data=self.pending,
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[table.c.collection_id, table.c.account_id],
-            set_={"version": version + 1, "data": self.pending},
-            where=table.c.version == version,
-        ).returning(table.c.version)
-        if bridge.db.scalar(stmt) != version + 1:
+        db, conversation = bridge.db, bridge.conversation
+        _lock(db, conversation)
+        row = _row(db, conversation)
+        if version != (row.version if row else 0):
             raise HTTPException(409, "context_pack_changed")
+        current = db.scalar(
+            _editions(conversation)
+            .where(ContextEdition.published_at.is_not(None))
+            .order_by(ContextEdition.version.desc())
+        )
+        latest = db.scalar(
+            _editions(conversation).with_only_columns(func.max(ContextEdition.version))
+        )
+        version = (latest or 0) + 1
+        db.add(
+            ContextEdition(
+                conversation_id=conversation.id,
+                account_id=bridge.account.id,
+                collection_id=conversation.collection_id,
+                project=_scope(conversation),
+                data={**self.pending, "base_version": current.version if current else 0},
+                version=version,
+            )
+        )
+        db.flush()
         return {
             "type": "context_pack",
-            "version": version + 1,
+            "version": version,
             "status": self.pending["status"],
             "message": self.message(),
             "rounds": self.rounds,

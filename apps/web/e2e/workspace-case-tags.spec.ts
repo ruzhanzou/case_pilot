@@ -1,3 +1,4 @@
+import { openCaseView } from "./open-case-view";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { ConversationTarget } from "../lib/casepilot-api";
 
@@ -88,14 +89,120 @@ async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = f
     await route.fulfill({ json: data });
   });
   await page.goto("/workbench/collections/library");
-  return { changes, writes, requests };
+  return { changes, writes, requests, context };
 }
+
+test("chat references persist and can remove a single grouped target without changing adoption", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1520, height: 928 });
+  const { context, changes, writes } = await openBatch(page, "zh-CN");
+  context.workbench_selection = { schema_version: 1, version: 0, active_collection_id: "library",
+    targets: [{ kind: "case", case_ids: ["saved"], candidate_refs: ["codex-batch-2", "codex-batch-3"] }],
+    items: [] };
+  await page.reload();
+  const refs = page.getByRole("region", { name: "对话引用" });
+  await expect(refs.getByRole("listitem")).toHaveCount(3);
+  await expect(refs).toContainText("LIB-01");
+  await expect(refs).toContainText("Join the waitlist");
+  const results = page.getByTestId("workspace-case-sources");
+  const included = results.locator('summary input[type=checkbox]:checked');
+  await expect(included).toHaveCount(5);
+  await page.locator(".principle-composer").screenshot({ path: info.outputPath("references.png") });
+  await refs.getByRole("button", { name: /移除引用 · 候选 2 / }).click();
+  await expect.poll(() => changes.at(-1)).toEqual([{kind: "case", case_ids: ["saved"], candidate_refs: ["codex-batch-3"]}]);
+  await expect(results.getByRole("button", { name: "加入对话 · 候选 2" })).toHaveAttribute("aria-pressed", "false");
+  await expect(included).toHaveCount(5);
+  await page.reload();
+  await expect(refs.getByRole("listitem")).toHaveCount(2);
+  await expect(refs).not.toContainText("Join the waitlist");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(refs).toBeVisible();
+  expect(await refs.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await refs.getByRole("button", { name: "清空对话引用" }).click();
+  await expect.poll(() => changes.at(-1)).toEqual([]);
+  await expect(refs).toHaveCount(0);
+  context.workbench_selection = { schema_version: 1, version: 2, active_collection_id: "library",
+    targets: [{ kind: "case", case_ids: [], candidate_refs: [] }], items: [] };
+  await page.reload();
+  await expect(page.locator(".principle-composer textarea")).toBeVisible();
+  await expect(refs).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("an explicit point redesign in chat binds the latest version and rejects unknown IDs", async ({ page }) => {
+  const { context } = await openBatch(page, "zh-CN");
+  context.designs = [{ version: 3, status: "confirmed", origin: "generate", covered: 0, total: 1,
+    points: [{ id: "TP-04", module: "预约", objective: "避免重复预约", trigger: "连续提交", expected: "只有一条预约",
+      platform: "Web", kind: "功能", risk: "P1", question: "", executable: true, source: "generate",
+      version_source: 3, status: "missing", candidates: [], formal: [] }] }];
+  await page.reload();
+  const requests: Record<string, unknown>[] = [];
+  await page.route("**/conversations/thread/messages", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "test_brief_version_changed" } });
+  });
+  const input = page.locator(".principle-composer textarea");
+  await input.fill("重新设计 TP-99");
+  await input.press("Enter");
+  await expect(page.getByText(/请在最新测试设计中核对测试点编号/).first()).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await input.fill("重新设计 TP-04");
+  await input.press("Enter");
+  await expect.poll(() => requests[0]).toMatchObject({
+    workbench_action: "generate", redesign: {version: 3, point_id: "TP-04"},
+  });
+  expect(requests[0].content).toContain("避免重复预约");
+});
+
+test("design list and map share the reviewed scope but never change adoption or AI selection", async ({ page }) => {
+  await page.setViewportSize({ width: 1670, height: 960 });
+  const { context, changes, writes, requests } = await openBatch(page, "en");
+  const base = {
+    module: "Library", platform: "Web", kind: "Functional", risk: "P1", question: "",
+    trigger: "Reserve a book", expected: "Reservation recorded", executable: true,
+    source: "generate", version_source: 1, status: "missing", candidates: [], formal: [],
+  };
+  const points = [
+    { ...base, id: "TP-01", objective: "Reserve an available book", risk: "P0" },
+    { ...base, id: "TP-02", objective: "Join a waiting list" },
+    { ...base, id: "TP-03", objective: "Check limits", executable: false, question: "Maximum?" },
+  ];
+  context.designs = [{ version: 1, status: "draft", origin: "generate", points, covered: 0, total: 2 }];
+  await page.reload();
+  const design = page.getByRole("button", { name: "Test design", exact: true });
+  await expect(design).toHaveAttribute("aria-pressed", "true");
+  const panel = page.getByRole("region", { name: "Test design", exact: true });
+  const button = (name: string) => panel.getByRole("button", { name, exact: true });
+  const confirm = panel.getByRole("button", { name: /^Confirm and generate/ });
+  await panel.getByRole("checkbox", { name: "TP-01" }).uncheck();
+  await button("Mind map").click();
+  const tree = panel.getByRole("tree");
+  await expect(tree.locator('[data-kind=point]')).toHaveCount(3);
+  await expect(tree.getByRole("treeitem", { name: /^TP-01/ })).toHaveAttribute("aria-checked", "false");
+  await expect(tree.getByRole("checkbox", { name: /TP-03/ })).toHaveCount(0);
+  await tree.getByRole("treeitem", { name: /^TP-02/ }).press("Enter");
+  await expect(panel.locator("aside")).toContainText("Join a waiting list");
+  await expect(confirm).toHaveText("Confirm and generate (1)");
+  await panel.getByRole("combobox", { name: "Risk" }).selectOption("P0");
+  await expect(tree.locator('[data-kind=point]')).toHaveCount(1);
+  await button("Select visible").click();
+  await expect(confirm).toHaveText("Confirm and generate (2)");
+  await button("Clear visible").click();
+  await button("List").click();
+  await expect(panel.getByRole("combobox", { name: "Risk" })).toHaveValue("P0");
+  await panel.getByRole("combobox", { name: "Risk" }).selectOption("");
+  await expect(panel.getByRole("checkbox", { name: "TP-02" })).toBeChecked();
+  await expect(panel.locator("aside")).toContainText("Join a waiting list");
+  await page.getByRole("button", { name: "Case workspace", exact: true }).click();
+  await design.click();
+  await expect(confirm).toHaveText("Confirm and generate (1)");
+  expect([changes, writes, requests]).toEqual([[], [], []]);
+});
 
 test("distinct same-label points open the matching draft or exact adopted revision", async ({ page }) => {
   await openBatch(page, "en");
   const term = "Reservation status in the reader's account";
-  await page.getByRole("tab", { name: "Test plan", exact: true }).click();
-  const panel = page.getByRole("tabpanel", { name: "Test plan" });
+  await page.getByRole("button", { name: "Test design", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Test design" });
   await expect(panel.locator(".plan-point-name")).toHaveText(Array(6).fill(term));
   await panel.locator('[data-kind="point"] > [data-card] > button[data-action]').filter({ hasText: term }).first().click();
   await panel.getByRole("button", { name: /LIB-01 · Reserve an available book/ }).click();
@@ -104,14 +211,22 @@ test("distinct same-label points open the matching draft or exact adopted revisi
   await page.locator(".workbench-case-filter").getByRole("searchbox").fill(term);
   await expect(page.locator('[data-case-id="saved"] .draft-point')).toContainText(term);
   await expect(page.locator('[data-case-id="same-title"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Case workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Test design", exact: true }).click();
+  await panel.getByRole("button", { name: "Cases", exact: true }).click();
+  await panel.getByRole("button", { name: /Join the waitlist for a book on loan/ }).click();
+  await expect(page.getByRole("tablist", { name: "Candidate drafts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Case workspace", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".principle-inspector h2")).toHaveText("Join the waitlist for a book on loan");
+  await expect(page.locator('[data-case-id="saved"]')).toHaveCount(0);
 });
 
 test("plan tree levels, search and keyboard navigation stay local to the selected batch", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { changes, writes } = await openBatch(page, "en");
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
-  await tab("Test plan").click();
-  const panel = page.getByRole("tabpanel", { name: "Test plan" });
+  await page.getByRole("button", { name: "Test design", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Test design" });
   const tree = panel.getByRole("tree", { name: "Test plan tree" });
   const search = panel.getByRole("searchbox", { name: "Search test plan" });
   const points = tree.locator('[data-kind="point"]');
@@ -127,8 +242,9 @@ test("plan tree levels, search and keyboard navigation stay local to the selecte
   await expect(points.first()).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(cases).toHaveCount(1);
+  await page.getByRole("button", { name: "Case workspace", exact: true }).click();
   await tab("Quality").click();
-  await tab("Test plan").click();
+  await page.getByRole("button", { name: "Test design", exact: true }).click();
   await expect(cases).toHaveCount(1);
   await panel.getByRole("button", { name: "Cases", exact: true }).click();
   await expect(cases).toHaveCount(6);
@@ -137,8 +253,9 @@ test("plan tree levels, search and keyboard navigation stay local to the selecte
   await search.fill("expired");
   await expect(points).toHaveCount(1);
   await expect(cases).toContainText("Release an expired reservation");
+  await page.getByRole("button", { name: "Case workspace", exact: true }).click();
   await tab("Query cases").click();
-  await tab("Test plan").click();
+  await page.getByRole("button", { name: "Test design", exact: true }).click();
   await expect(search).toHaveValue("expired");
   await search.clear();
   await expect(points).toHaveCount(6);
@@ -154,15 +271,15 @@ test("a laptop fits eight full rows in case review and the list, even while edit
     "Send a pickup reminder", "Leave the waiting list", "Show a pickup deadline",
     "Block a suspended account", "Filter by branch", "Sort by pickup date",
   ]);
-  const expectEightRows = async (rows: Locator) => {
-    await expect(rows).toHaveCount(15);
+  const expectEightRows = async (rows: Locator, count: number) => {
+    await expect(rows).toHaveCount(count);
     // Intersection accounts for clipping inside the scrollable results pane.
     await expect(rows.first()).toBeInViewport({ ratio: 0.99 });
     await expect(rows.nth(7)).toBeInViewport({ ratio: 0.99 });
   };
   const review = page.getByRole("region", { name: "Candidate results" });
   const summaries = review.locator("summary[data-review-item]");
-  await expectEightRows(summaries);
+  await expectEightRows(summaries, 15);
   const width = await review.evaluate(node => node.clientWidth);
   await summaries.first().locator("strong").click();
   const detail = page.getByRole("dialog", { name: "Case details" });
@@ -184,9 +301,9 @@ test("a laptop fits eight full rows in case review and the list, even while edit
   await expect(chat).toBeFocused();
   await expect.poll(() => changes[0]).toEqual([{ kind: "case", candidate_refs: ["codex-batch-2"] }]);
 
-  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  await openCaseView(page, "list", "drafts");
   const rows = page.locator(".principle-case-row");
-  await expectEightRows(rows);
+  await expectEightRows(rows, 14);
   const draft = rows.filter({ hasText: "Join the waitlist" });
   await expect(draft.locator(".draft-point")).toBeVisible();
   await expect(draft).not.toContainText(/Draft \d+ · v\d+/);
@@ -196,12 +313,12 @@ test("a laptop fits eight full rows in case review and the list, even while edit
     const point = row.querySelector(".draft-point")!.getBoundingClientRect();
     return point.left === title.left && point.top > title.bottom;
   })).toBe(true);
-  const selection = draft.getByRole("checkbox", { name: /Revise or reference/ });
+  const selection = draft.getByRole("checkbox", { name: /Add to chat/ });
   await expect(selection).toBeChecked();
   await draft.getByRole("button", { name: /^Edit / }).click();
   await expect(page.locator(".principle-inspector").getByLabel("Title", { exact: true })).toBeEditable();
   for (const icon of await page.locator(".principle-viewbar button svg").all()) await expect(icon).toBeVisible();
-  await expectEightRows(rows);
+  await expectEightRows(rows, 14);
   await selection.uncheck();
   await expect.poll(() => changes.at(-1)).toEqual([]);
   await expect(draft.getByRole("checkbox", { name: /Include/ })).toBeChecked();
@@ -213,16 +330,17 @@ test("the case list submits only the checked matches with their versions", async
   const submitted: unknown[] = [];
   await page.route("**/workspaces/thread/candidates/commit", route => {
     submitted.push(route.request().postDataJSON());
-    return route.fulfill({ status: 409, json: { detail: "candidate_version_conflict" } });
+    return route.fulfill({ status: 409, json: { detail: { code: "candidate_evidence_conflict", candidate_ids: ["draft-2"] } } });
   });
-  await page.getByRole("button", { name: "Test cases", exact: true }).click();
+  await openCaseView(page, "list", "drafts");
   const search = page.locator(".workbench-case-filter").getByRole("searchbox");
   await search.fill("no such draft");
   await expect(page.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
   await search.fill("Cancel an active reservation");
   await expect(page.getByRole("button", { name: "Add all checked to collection (5)" })).toBeEnabled();
   await page.getByRole("button", { name: "Add checked matches only (1)" }).click();
-  await expect.poll(() => submitted).toMatchObject([{ candidate_ids: ["draft-2"], candidate_versions: { "draft-2": 1 } }]);
+  await expect.poll(() => submitted).toMatchObject([{ expected_collection_id: "library", candidate_ids: ["draft-2"], candidate_versions: { "draft-2": 1 } }]);
+  await expect(page.getByText(/整批未入库.*Cancel an active reservation/)).toBeVisible();
 });
 
 test("only checked matches are committed by the filtered action, independently of AI selection", async ({ page }) => {
@@ -233,7 +351,7 @@ test("only checked matches are committed by the filtered action, independently o
     submitted.push(route.request().postDataJSON());
     return route.fulfill({ status: 409, json: { detail: "candidate_version_conflict" } });
   });
-  await batch.getByRole("button", { name: "Select codex-batch-2 for AI edits or reference" }).click();
+  await batch.getByRole("button", { name: "Add to chat · Draft 2" }).click();
   const search = batch.getByRole("searchbox");
   await search.fill("no such draft");
   await expect(batch.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
@@ -246,6 +364,84 @@ test("only checked matches are committed by the filtered action, independently o
   await expect(batch.getByRole("button", { name: "Add checked matches only (0)" })).toBeDisabled();
   await expect(batch.getByRole("button", { name: "Add all checked to collection (4)" })).toBeEnabled();
   expect(submitted).toHaveLength(1);
+});
+
+test("source and text filters limit bulk inclusion without changing AI targets or adopting", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1422, height: 800 });
+  const { changes, writes } = await openBatch(page, "en");
+  const sent: unknown[] = [];
+  await page.route("**/workspaces/thread/candidates/inclusion", async route => {
+    expect(route.request().method()).toBe("PATCH");
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ status: 204 });
+  });
+  const batch = page.locator(".task-result-cases");
+  const rows = batch.locator("summary[data-review-item]");
+  const bulk = batch.getByRole("group", { name: "Drafts for adoption" });
+  const select = bulk.getByRole("button", { name: /^Select / });
+  const exclude = bulk.getByRole("button", { name: /^Exclude / });
+  const target = batch.getByRole("button", { name: "Add to chat · Draft 2" });
+  await expect(select).toBeDisabled();
+  await target.click();
+  await expect(target).toHaveAttribute("aria-pressed", "true");
+  await rows.nth(1).locator("strong").click();
+  const drawer = page.getByRole("dialog", { name: "Case details" });
+  await expect(drawer.getByTestId("case-source-details")).toBeVisible();
+  await expect(drawer.locator(".task-source-badge")).toHaveCount(0);
+  await expect(rows.nth(1).locator(".task-source-badge")).toHaveText("Generated");
+  await page.screenshot({ path: info.outputPath("review-sources.png"), animations: "disabled" });
+  await exclude.click();
+  await expect(batch.locator(".task-included-count")).toContainText("0 / 5");
+  await expect(drawer.getByRole("checkbox")).not.toBeChecked();
+  await expect(exclude).toBeDisabled();
+  const all = { "draft-1": 1, "draft-2": 1, "draft-3": 1, "draft-4": 1, "draft-5": 1 };
+  expect(sent).toEqual([{ expected_collection_id: "library", candidate_versions: all, included: false }]);
+  await select.click();
+  await expect(batch.locator(".task-included-count")).toContainText("5 / 5");
+  await expect(drawer.getByRole("checkbox")).toBeChecked();
+  await page.keyboard.press("Escape");
+  await batch.getByRole("button", { name: "Add filter" }).click();
+  await batch.getByLabel("Filter 1 field").selectOption({ label: "Source" });
+  const source = batch.getByLabel("Filter 1 value");
+  await source.selectOption({ label: "Generated" });
+  await expect(rows).toHaveCount(5);
+  await expect(rows.locator(".task-source-badge")).toHaveText(Array(5).fill("Generated"));
+  await batch.getByRole("searchbox").fill("an a");
+  await expect(rows).toHaveCount(2);
+  await expect(exclude).toHaveText("Exclude matches");
+  await exclude.click();
+  await expect(batch.locator(".task-included-count")).toContainText("4 / 5");
+  expect(sent[2]).toEqual({ expected_collection_id: "library", candidate_versions: { "draft-2": 1 }, included: false });
+  await batch.getByRole("searchbox").clear();
+  await source.selectOption({ label: "From examples" });
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator(".task-source-badge")).toHaveText("From examples");
+  await expect(rows.getByRole("checkbox")).toBeChecked();
+  await source.selectOption({ label: "Excel reference" });
+  await expect(rows).toHaveCount(0);
+  await expect(select).toBeDisabled();
+  await expect(exclude).toBeDisabled();
+  await batch.getByRole("button", { name: "Clear filters" }).click();
+  await expect(rows).toHaveCount(6);
+  await expect(target).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.nth(2).getByRole("checkbox")).not.toBeChecked();
+  await expect(rows.nth(3).getByRole("checkbox")).toBeChecked();
+  await expect(rows.nth(4).getByRole("checkbox")).toBeChecked();
+  expect(changes).toHaveLength(1);
+  expect(sent).toHaveLength(3);
+  expect(writes).toEqual([]);
+});
+
+test("a failed bulk change keeps all checkboxes and the current draft unchanged", async ({ page }) => {
+  await openBatch(page, "zh-CN");
+  await page.route("**/workspaces/thread/candidates/inclusion", route =>
+    route.fulfill({ status: 409, json: { detail: "candidate_version_conflict" } }));
+  const batch = page.locator(".task-result-cases");
+  await batch.getByRole("button", { name: "全部排除" }).click();
+  await expect(page.getByText(/候选版本或范围已变化/).first()).toBeVisible();
+  await expect(batch.locator("summary input:checked")).toHaveCount(5);
+  await expect(batch.getByRole("button", { name: "全选", exact: true })).toBeDisabled();
+  await expect(batch.getByRole("button", { name: "全部排除" })).toBeEnabled();
 });
 
 test("Generate, Adopted and Reuse filter the batch independently of selection and adoption", async ({ page }, info) => {
@@ -262,10 +458,10 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await expect(tags.getByRole("button", { name: /Generate.*4/ })).toBeVisible();
   await expect(tags.getByRole("button", { name: /Adopted.*1/ })).toBeVisible();
   await expect(tags.getByRole("button", { name: /Reuse.*1/ })).toBeVisible();
-  await rows.nth(1).getByRole("button", { name: "Select codex-batch-2" }).click();
+  await rows.nth(1).getByRole("button", { name: "Add to chat · Draft 2" }).click();
   await expect.poll(() => changes[0]).toEqual([{ kind: "case", candidate_refs: ["codex-batch-2"] }]);
-  await expect(rows.nth(1).locator(".case-tags")).toHaveText("Generate");
-  await expect(rows.nth(1).getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.nth(1).locator(".task-source-badge")).toHaveText("Generated");
+  await expect(rows.nth(1).getByRole("button", { name: "Add to chat · Draft 2" })).toHaveAttribute("aria-pressed", "true");
   await expect(batch.locator('[data-case-tag="select"]')).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await rows.nth(1).locator("strong").click();
@@ -294,13 +490,13 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await expect(rows).toHaveCount(1);
   await expect(rows.locator('[data-case-origin="generate"]')).toBeVisible();
   await expect(rows.getByRole("checkbox")).toHaveCount(0);
-  await rows.getByRole("button", { name: "Select codex-batch-1" }).click();
+  await rows.getByRole("button", { name: "Add to chat · LIB-01" }).click();
   await expect.poll(() => changes[1]?.at(-1)).toEqual({ kind: "case", case_ids: ["saved"] });
   await tags.getByRole("button", { name: /Reuse.*1/ }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText("Release an expired reservation");
-  await expect(rows.locator(".case-tags")).toHaveText("Reuse");
-  await expect(batch.locator(".task-hidden-targets")).toContainText("2 selected for revision or reference · 2 outside these results");
+  await expect(rows.locator(".task-source-badge")).toHaveText("From examples");
+  await expect(batch.locator(".task-hidden-targets")).toContainText("2 in chat · 2 outside these results");
   await expect(batch.getByRole("button", { name: /collection \(5\)/ })).toBeEnabled();
   await expect(batch).toContainText("4 cases outside");
   await tags.getByRole("button", { name: /All.*6/ }).click();
@@ -315,19 +511,26 @@ test("Generate, Adopted and Reuse filter the batch independently of selection an
   await batch.getByRole("button", { name: "Clear filters" }).click();
   await expect(rows).toHaveCount(6);
   await page.reload();
-  await expect(rows.getByRole("button", { name: /Select codex-batch-/, pressed: true })).toHaveCount(2);
+  await expect(rows.getByRole("button", { name: /Add to chat · /, pressed: true })).toHaveCount(2);
   await page.getByRole("button", { name: "Test cases", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Test case list" })).toHaveAttribute("aria-selected", "true");
   const list = page.locator(".principle-case-list");
-  await expect(list.locator(".principle-case-row")).toHaveCount(6);
+  await expect(list.locator(".principle-case-row")).toHaveCount(2);
   await expect(list.locator('[data-case-tag="adopted"]')).toHaveCount(1);
+  await expect(list.getByRole("checkbox", { name: "Add to chat · LIB-01" })).toBeChecked();
+  await expect(page.locator(".workbench-case-filter").getByRole("status")).toContainText("1 in chat");
+  await expect(list.locator(".draft-choice")).toHaveCount(0);
+  await openCaseView(page, "list", "drafts");
+  await expect(list.locator(".principle-case-row")).toHaveCount(5);
+  await expect(list.locator('[data-case-tag="adopted"]')).toHaveCount(0);
   await expect(list.locator('[data-case-tag="reuse"]')).toHaveCount(1);
   await expect(list.locator('[data-case-tag="select"]')).toHaveCount(0);
-  await expect(list.getByRole("checkbox", { name: "Select LIB-01" })).toBeChecked();
-  await expect(list.getByRole("checkbox", { name: /Revise or reference · Join the waitlist/ })).toBeChecked();
+  await expect(list.getByRole("checkbox", { name: /Add to chat · Join the waitlist/ })).toBeChecked();
+  await expect(page.locator(".workbench-case-filter").getByRole("status")).toContainText("1 in chat");
   await page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse/ }).click();
   await expect(list.locator(".principle-case-row")).toHaveCount(1);
   await expect(list).toContainText("Release an expired reservation");
+  await page.getByRole("button", { name: "Test cases", exact: true }).click();
   await page.locator(".workbench-case-filter").getByRole("button", { name: /Adopted/ }).click();
   await expect(list.locator('[data-case-origin="generate"]')).toBeVisible();
   await list.getByRole("button", { name: /Reserve an available book/ }).click();
@@ -349,9 +552,9 @@ test("adopted cases retain their source and examples in review, list and mobile 
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Test cases", exact: true }).click();
   const list = page.locator(".principle-case-list");
-  const row = list.locator(".principle-case-row").filter({ hasText: "Reserve an available book" });
+  const row = list.locator('[data-case-id="saved"]');
   await expect(row.locator(".task-source-document")).toHaveText("Source · LIB-09 · Overnight pickup");
-  await expect(page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse.*1/ })).toBeVisible();
+  await expect(page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse.*0/ })).toBeVisible();
   await page.screenshot({ path: info.outputPath("origins.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Results & review" }).click();
@@ -377,7 +580,7 @@ test("closing the workspace from a collapsed conversation restores chat and keep
   const divider = page.getByRole("separator", { name: "Resize conversation panel" });
   const review = page.getByRole("region", { name: "Candidate results" });
   const include = review.getByRole("checkbox", { name: "Include codex-batch-3" });
-  const plan = page.getByRole("tab", { name: "Test plan", exact: true });
+  const plan = page.getByRole("button", { name: "Test design", exact: true });
   await include.uncheck();
   await review.getByRole("searchbox").fill("Cancel");
   await chat.fill("Keep this unsent draft");
@@ -396,8 +599,8 @@ test("closing the workspace from a collapsed conversation restores chat and keep
   await expect(divider).toBeVisible();
   await expect(chat).toBeVisible();
   await expect(chat).toHaveValue("Keep this unsent draft");
-  await expect(plan).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "Case review", exact: true }).click();
+  await expect(plan).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Case workspace", exact: true }).click();
   await expect(review.getByRole("searchbox")).toHaveValue("Cancel");
   await expect(include).toBeVisible();
   await expect(include).not.toBeChecked();
@@ -431,24 +634,29 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   const { changes, writes } = await openBatch(page, "en");
   const tabs = page.getByRole("tablist", { name: "Case workspace" });
   const tab = (name: string) => tabs.getByRole("tab", { name, exact: true });
-  await expect(tabs.getByRole("tab")).toHaveText(["Case review", "Test plan", "Quality", "Query cases", "Playlists"], { useInnerText: true });
+  const sections = page.getByRole("navigation", { name: "Workbench sections" });
+  await expect(sections.getByRole("button")).toHaveText(["Test cases 2", "Test design", "Case workspace", "Uploaded files", "Context"], { useInnerText: true });
+  await expect(tabs.getByRole("tab")).toHaveText(["Case review", "Quality", "Query cases", "Playlists"], { useInnerText: true });
   await expect(tab("Case review")).toHaveAttribute("aria-selected", "true");
   const results = page.getByRole("region", { name: "Candidate results" });
   await expect(results.getByTestId("candidate-review-notice")).toHaveCount(0);
   await results.getByRole("button", { name: /Adopted.*1/ }).click();
   await results.getByRole("searchbox").fill("LIB-01");
-  await tab("Case review").press("ArrowRight");
-  await expect(tab("Test plan")).toBeFocused();
-  await expect(page.getByRole("tabpanel")).toContainText("Reservation status in the reader's account");
+  await tab("Case review").press("ArrowLeft");
+  await expect(tab("Playlists")).toBeFocused();
+  await sections.getByRole("button", {name: "Test design"}).click();
+  await expect(page.getByRole("region", {name: "Test design"})).toContainText("Reservation status in the reader's account");
+  await expect(tabs).toBeHidden();
   await expect(results).not.toBeVisible();
+  await sections.getByRole("button", {name: "Case workspace"}).click();
   await tab("Quality").click();
   await expect(page.getByTestId("candidate-review-notice")).toBeVisible();
   await tab("Quality").press("ArrowRight");
   await expect(tab("Query cases")).toBeFocused();
   const query = page.getByRole("region", { name: "Query results" });
-  await query.getByRole("searchbox").fill("waitlist");
+  await query.getByRole("searchbox").fill("LIB-01");
   await expect(query.locator("tbody tr")).toHaveCount(1);
-  await expect(query).toContainText("Join the waitlist");
+  await expect(query).toContainText("Reserve an available book");
   await tab("Query cases").press("End");
   await expect(tab("Playlists")).toBeFocused();
   const playlists = page.getByRole("region", { name: "Collection playlists" });
@@ -461,7 +669,7 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   await expect(tab("Case review")).toBeFocused();
   await expect(results.getByRole("searchbox")).toHaveValue("LIB-01");
   await expect(results.getByRole("button", { name: /Adopted.*1/ })).toHaveAttribute("aria-pressed", "true");
-  await results.getByRole("button", { name: "Select codex-batch-1" }).click();
+  await results.getByRole("button", { name: "Add to chat · LIB-01" }).click();
   await expect.poll(() => changes[0]).toEqual([{ kind: "case", case_ids: ["saved"] }]);
   await tab("Playlists").click();
   await playlists.getByRole("button", { name: "Preview playlist (1)" }).click();
@@ -494,25 +702,26 @@ test("narrow source filters support reuse and editing the requested draft", asyn
   const tags = batch.getByRole("group", { name: "按用例标签筛选" });
   await tags.getByRole("button", { name: /复用/ }).click();
   await expect(batch.locator("summary[data-review-item]")).toHaveCount(1);
-  await expect(batch.locator(".case-tags")).toHaveText("复用");
+  await expect(batch.locator(".task-source-badge")).toHaveText("参考已有用例");
   await tags.getByRole("button", { name: /已生成/ }).click();
   await expect(batch.locator("summary[data-review-item]")).toHaveCount(4);
   expect(await batch.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.getByRole("tablist", { name: "用例工作区" }).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("mobile.png"), animations: "disabled" });
-  await page.getByRole("tab", { name: "测试计划" }).click();
-  const plan = page.getByRole("tabpanel", { name: "测试计划" });
+  await page.getByRole("button", { name: "测试设计" }).click();
+  const plan = page.getByRole("region", { name: "测试设计" });
   await plan.getByRole("button", { name: "用例", exact: true }).click();
   await expect(plan.locator('[data-kind="case"]')).toHaveCount(6);
   expect(await plan.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("mobile-plan.png"), animations: "disabled" });
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await page.getByRole("tab", { name: "Playlists" }).click();
   await expect(page.getByText("Book smoke")).toBeVisible();
   await page.getByRole("tab", { name: "用例审阅" }).click();
   await expect(tags.getByRole("button", { name: /已生成/ })).toHaveAttribute("aria-pressed", "true");
   await batch.getByRole("button", { name: "对话修改 codex-batch-3" }).click();
   await expect(page.getByRole("textbox", { name: "对话消息" })).toBeFocused();
-  await expect(page.locator(".principle-target-context, .principle-targets")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "对话引用" })).toContainText("Cancel an active reservation");
   await expect.poll(() => changes).toEqual([[{ kind: "case", candidate_refs: ["codex-batch-3"] }]]);
   expect(writes).toEqual([]);
 });
@@ -533,7 +742,7 @@ test("natural-language edits keep the open review and sync the latest draft with
   await expect(chat).toBeFocused();
   await expect(chat).toHaveValue(instruction);
   await expect(chat).toHaveAttribute("placeholder", placeholder!);
-  await expect(page.locator(".principle-target-context, .principle-targets")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Chat references" })).toContainText("Join the waitlist");
   await expect(page.getByRole("button", { name: /^Rewrite/ })).toHaveCount(0);
   await chat.press("Enter");
   await expect(detail.locator("h2")).toHaveText("Waitlist a checked-out book");
@@ -541,8 +750,8 @@ test("natural-language edits keep the open review and sync the latest draft with
   await expect(rows.first()).toContainText("Waitlist a checked-out book");
   await expect(rows.nth(1)).toContainText("Cancel an active reservation");
   await expect(rows).toHaveCount(4);
-  await expect(rows.first().locator(".case-tags")).toHaveText("Generate");
-  await expect(rows.first().getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.first().locator(".task-source-badge")).toHaveText("Generated");
+  await expect(rows.first().getByRole("button", { name: "Add to chat · Draft 2" })).toHaveAttribute("aria-pressed", "true");
   await expect(chat).toHaveValue("");
   expect(requests[0]).toMatchObject({ content: instruction, selection_version: 1,
     targets: [{ kind: "case", candidate_refs: ["codex-batch-2"] }] });
@@ -551,10 +760,10 @@ test("natural-language edits keep the open review and sync the latest draft with
 
   await batch.getByRole("searchbox").fill("Cancel");
   await expect(rows).toHaveCount(1);
-  await rows.first().getByRole("button", { name: "Select codex-batch-3" }).click();
+  await rows.first().getByRole("button", { name: "Add to chat · Draft 3" }).click();
   const hiddenTargets = batch.locator(".task-hidden-targets");
-  await expect(hiddenTargets).toContainText("2 selected for revision or reference · 1 outside these results");
-  await hiddenTargets.getByRole("button", { name: "Clear selection" }).click();
+  await expect(hiddenTargets).toContainText("2 in chat · 1 outside these results");
+  await hiddenTargets.getByRole("button", { name: "Clear references" }).click();
   await expect(hiddenTargets).toHaveCount(0);
   await expect(batch.getByRole("button", { name: /collection \(5\)/ })).toBeEnabled();
   await batch.getByRole("searchbox").clear();
@@ -565,38 +774,48 @@ test("natural-language edits keep the open review and sync the latest draft with
   await expect(rows.nth(1)).toContainText("Cancel a reservation online");
   await expect(detail.locator("h2")).toHaveText("Cancel a reservation online");
   await expect(detail).toContainText("V2");
+  await expect(page.getByRole("region", { name: "Chat references" })).toContainText("Cancel a reservation online");
   await detail.getByRole("button", { name: "Previous case" }).click();
   await expect(detail.locator("h2")).toHaveText("Waitlist a checked-out book");
-  await expect(rows.nth(1).getByRole("button", { name: "Select codex-batch-3" })).toHaveAttribute("aria-pressed", "true");
-  await expect(rows.first().getByRole("button", { name: "Select codex-batch-2" })).toHaveAttribute("aria-pressed", "false");
-  await expect(rows.nth(1).locator(".case-tags")).toHaveText("Generate");
-  await expect(rows.first().locator(".case-tags")).toHaveText("Generate");
+  await expect(rows.nth(1).getByRole("button", { name: "Add to chat · Draft 3" })).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.first().getByRole("button", { name: "Add to chat · Draft 2" })).toHaveAttribute("aria-pressed", "false");
+  await expect(rows.nth(1).locator(".task-source-badge")).toHaveText("Generated");
+  await expect(rows.first().locator(".task-source-badge")).toHaveText("Generated");
   expect(changes.at(-1)).toEqual([]);
   expect(requests[1]).toMatchObject({ content: second, selection_version: 4, targets: [] });
   expect(requests[1]).not.toHaveProperty("workbench_action");
   await page.getByRole("button", { name: "View updated draft" }).last().click();
   await expect(page.locator(".principle-inspector h2")).toHaveText("Cancel a reservation online");
   await page.reload();
-  await expect(page.getByRole("checkbox", { name: "Revise or reference · Cancel a reservation online" })).toBeChecked();
+  await expect(page.getByRole("tablist", { name: "Candidate drafts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Case workspace", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("checkbox", { name: "Add to chat · Cancel a reservation online" })).toBeChecked();
   await expect(chat).toHaveValue("");
   expect(writes).toEqual([]);
 });
 
-test("current collection query finds existing formal cases and stable draft numbers after adoption", async ({ page }) => {
+test("current collection query, list and map exclude pending drafts after partial adoption", async ({ page }) => {
   await page.setViewportSize({ width: 1560, height: 950 });
   await openBatch(page, "en");
   await page.getByRole("tab", { name: "Query cases", exact: true }).click();
   const query = page.getByRole("region", { name: "Query results" });
+  await expect(query.locator("tbody tr")).toHaveCount(2);
+  await expect(query).not.toContainText("Join the waitlist");
   await query.getByRole("searchbox").fill("Draft 2");
-  await expect(query.locator("tbody tr")).toHaveCount(1);
-  await expect(query).toContainText("Join the waitlist");
+  await expect(query.locator("tbody tr")).toHaveCount(0);
   await query.getByRole("searchbox").fill("LIB-02");
   await expect(query.locator("tbody tr")).toHaveCount(1);
   await query.getByRole("button", { name: "Locate case" }).click();
   await expect(page.locator(".principle-inspector")).toContainText("LIB-02");
-  await expect(page.getByRole("checkbox", { name: "Show existing cases too" })).toBeChecked();
   const rows = page.locator(".principle-case-row");
-  await expect(rows).toHaveCount(7);
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator(".case-view-count")).toContainText("2 test cases");
+  await expect(page.locator(".draft-choice")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Mind map", exact: true }).click();
+  await expect(page.locator(".case-map-node--case")).toHaveCount(2);
+  await expect(page.locator(".case-mind-map")).not.toContainText("Join the waitlist");
+  await openCaseView(page, "list", "drafts");
+  await expect(rows).toHaveCount(5);
   await page.locator(".workbench-case-filter").getByRole("searchbox").fill("Draft 2");
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText("Join the waitlist");

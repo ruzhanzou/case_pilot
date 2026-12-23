@@ -357,7 +357,7 @@ def confirm_preview(db, account, conversation, message_id, confirmation):
                                   features=[case.feature for case in chosen])
     if staged.get("status") != "staged":
         raise HTTPException(409, staged.get("error_code", "invalid_chat_preview"))
-    action = drafts.persist()
+    action = drafts.persist(approved_preview=True)
     now = datetime.now(UTC)
     message.message_metadata = {
         **metadata,

@@ -88,15 +88,19 @@ def test_phase_receipt_exposes_only_the_objective_for_each_point(monkeypatch):
     drafts = build(monkeypatch, blocking=False)
     bridge = drafts.bridge
     bridge.account = SimpleNamespace(id=uuid4())
-    bridge.db = SimpleNamespace(add=lambda _: None, flush=lambda: None, scalar=lambda _: None)
+    saved = []
+    bridge.db = SimpleNamespace(add=saved.append, flush=lambda: None, scalar=lambda _: None)
     bridge.reference_binding = {}
     bridge.conversation = SimpleNamespace(
         context={}, id=uuid4(), collection_id=drafts._scope()[0], space_id=uuid4(),
+        account_id=bridge.account.id,
     )
     bridge.durable_run = SimpleNamespace(root_message_id=uuid4())
     assert drafts.generation_tool().handler({"goal": "生成草稿"})["status"] == "staged"
     assert drafts.snapshots[0]["test_point_ids"] == ["TP-1"]
-    assert drafts.persist()["phase_review"]["test_points"] == {"TP-1": {"objective": "现场提醒"}}
+    assert drafts.persist()["type"] == "test_design"
+    receipt = saved[0].design["receipt"]
+    assert receipt["phase_review"]["test_points"] == {"TP-1": {"objective": "现场提醒"}}
     assert drafts.phase_report["test_points"]["TP-1"]["evidence_ids"] == ["REQ-1"]
 
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { Activity, useId, useState, type ReactNode } from "react";
-import { CheckCircle2, CircleAlert, Clock3, History, LoaderCircle, MessageSquare, Search, ClipboardCheck, GitFork, ChartColumn, ListChecks } from "lucide-react";
+import { CheckCircle2, CircleAlert, Clock3, History, LoaderCircle, MessageSquare, Search, ClipboardCheck, ChartColumn, ListChecks } from "lucide-react";
 import { PlanViewProvider } from "@/components/workspace-plan-tree";
 import type { ConversationIntent } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
@@ -10,14 +10,13 @@ import { workspaceModificationRequirements, workspaceScopeLabel, workspaceTasks 
 type Task = ReturnType<typeof workspaceTasks>[number];
 const tabs = {
   review: ["Case review", "用例审阅", "Review", "审阅"],
-  plan: ["Test plan", "测试计划", "Plan", "计划"],
   quality: ["Quality", "质量", "Quality", "质量"],
   query: ["Query cases", "查询用例", "Query", "查询"],
   playlists: ["Playlists", "Playlists", "Lists", "清单"],
 } as const;
-export type WorkspaceTab = keyof typeof tabs;
-const tabIcons = { query: Search, review: ClipboardCheck, plan: GitFork, quality: ChartColumn, playlists: ListChecks };
-const tabOrder = Object.keys(tabs) as WorkspaceTab[];
+export type WorkspaceTab = keyof typeof tabs | "plan";
+const tabIcons = { query: Search, review: ClipboardCheck, quality: ChartColumn, playlists: ListChecks };
+const tabOrder = Object.keys(tabs) as (keyof typeof tabs)[];
 
 type Props = {
   tab: WorkspaceTab;
@@ -29,6 +28,7 @@ type Props = {
   selectedId: string;
   displayedVersion?: Task;
   onSelect: (id: string) => void;
+  onBrowseDrafts?: () => void;
   labels: Record<ConversationIntent, string>;
   statusLabels: Record<string, string>;
   running: boolean;
@@ -40,7 +40,7 @@ type Props = {
   children?: ReactNode;
 };
 
-export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, tasks, selectedId, displayedVersion, onSelect, labels, statusLabels, running, hasLiveResults, onConversation, onArtifact, onDiscard, activeTaskId, children }: Props) {
+export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, tasks, selectedId, displayedVersion, onSelect, onBrowseDrafts, labels, statusLabels, running, hasLiveResults, onConversation, onArtifact, onDiscard, activeTaskId, children }: Props) {
   const { pick } = useI18n();
   const id = useId();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -58,7 +58,7 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
   const failed = task?.status === "failed";
   const cancelled = task?.status === "cancelled";
   const taskLabel = (item: Task) => item.message.metadata.action === "module_created" ? pick("Create module", "创建模块") : labels[(item.operation?.intent ?? item.message.intent) as ConversationIntent];
-  const resultTitle = tab === "plan" ? pick("Test plan", "测试计划")
+  const resultTitle = tab === "plan" ? pick("Test design", "测试设计")
     : displayedTask?.message.metadata.change_set_id
     ? (displayedTask.operation?.intent === "CASE_DELETE" || displayedTask.message.intent === "CASE_DELETE"
       ? (displayedTask.status === "awaiting_confirmation" ? pick("Confirm deletion", "删除确认") : pick("Deletion result", "删除结果")) : pick("Review changes", "修改审阅"))
@@ -95,9 +95,15 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
   };
   return (
     <section className="case-task-workspace" aria-label={pick("Case workstation", "用例工作区")}>
-        <div className="case-task-layout" data-history-open={historyOpen}>
-          <nav hidden={!historyOpen} id="case-task-history" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setHistoryOpen(false); document.querySelector<HTMLElement>('[aria-controls="case-task-history"]')?.focus(); } }} className="case-task-history" aria-label={pick("Task history", "历史任务")}>
-            <h3><History size={15} />{pick("Case results", "用例结果")}</h3>
+        <div className="case-task-layout" data-history-open={tab !== "plan" && historyOpen}>
+          <nav hidden={tab === "plan" || !historyOpen} id="case-task-history" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setHistoryOpen(false); document.querySelector<HTMLElement>('[aria-controls="case-task-history"]')?.focus(); } }} className="case-task-history" aria-label={pick("Task history", "历史任务")}>
+            <div className="case-task-history__header">
+              <h3><History size={15} />{pick("Case results", "用例结果")}</h3>
+              {onBrowseDrafts && <button type="button" onClick={() => {
+                setHistoryOpen(false);
+                onBrowseDrafts();
+              }}>{pick("Browse all drafts", "查看全部候选")}</button>}
+            </div>
             {tasks.map((item, index) => <button type="button" key={item.id} aria-pressed={item.id === task?.id} onClick={() => { onSelect(item.id); setHistoryOpen(false); }}>
               <span className="case-task-history__title"><strong>{taskLabel(item)}</strong><small>#{tasks.length - index}</small></span>
               <span className="case-task-history__request">{String(item.operation?.payload.instruction ?? item.request?.content ?? item.message.content) || labels[item.message.intent!]}</span>
@@ -105,7 +111,7 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
             </button>)}
           </nav>
           <div className="case-task-detail" tabIndex={-1} role="region" aria-label={pick("Current task result", "当前任务结果")}>
-            <header>
+            {tab !== "plan" && <header>
               <div className="workspace-tabbar">
                 <div role="tablist" aria-label={pick("Case workspace", "用例工作区")}>
                   {tabOrder.map((key, index) => {
@@ -126,13 +132,17 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
                     </button>;
                   })}
                 </div>
-                {task && <div className="case-task-detail__actions">
+                {(task || onBrowseDrafts) && <div className="case-task-detail__actions">
                   {showResult && <button type="button" title={requestLabel} aria-label={requestLabel}
                     onClick={() => onConversation(displayedTask.request?.id ?? displayedTask.messageIds.at(-1))}><MessageSquare size={15} /></button>}
                   <button type="button" title={historyLabel} aria-label={historyLabel} aria-expanded={historyOpen} aria-controls="case-task-history"
                     onClick={() => {
                       setHistoryOpen(!historyOpen);
-                      if (!historyOpen) requestAnimationFrame(() => document.querySelector<HTMLElement>('#case-task-history button[aria-pressed="true"]')?.focus());
+                      if (!historyOpen) requestAnimationFrame(() => {
+                        const history = document.getElementById("case-task-history");
+                        const selected = history?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+                        (selected ?? history?.querySelector("button"))?.focus();
+                      });
                     }}><History size={15} /></button>
                 </div>}
               </div>
@@ -143,10 +153,12 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
                     {historical ? pick("Historical · read only", "历史版本 · 只读") : displayedTask.message.metadata.change_set_id && task.status === "awaiting_confirmation" ? pick("Awaiting review", "待审阅") : statusLabel(task.status)}
                   </span></div>
                 </div>}
-            </header>
+            </header>}
             {showResult && scopeLabel && <p data-testid="task-requested-scope">{pick("Requested scope", "请求范围")}：{scopeLabel}</p>}
             {showResult && (requirements ? <p>{pick("Modification requirements", "修改要求")}：{requirements}</p> : !!plan?.constraints?.length && <p>{pick("Preserve", "保留约束")}：{plan.constraints.join("；")}</p>)}
-            <div role="tabpanel" id={id + "panel"} aria-labelledby={id + tab}>
+            <div role={tab === "plan" ? "region" : "tabpanel"} id={id + "panel"}
+              aria-label={tab === "plan" ? resultTitle : undefined}
+              aria-labelledby={tab === "plan" ? undefined : id + tab}>
               <PlanViewProvider>
               {panel}
               {!panel && !task && <div className="case-task-empty">

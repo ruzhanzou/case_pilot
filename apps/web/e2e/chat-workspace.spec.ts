@@ -140,8 +140,8 @@ test("model choice, Enter and visible planning + Skill", async ({ page }, info) 
   await expect(page.locator(".agent-plan")).toContainText("审阅");
   await expect(page.locator('[data-skill="true"]')).toContainText("已加载");
   await page.screenshot({ path: info.outputPath("history.png") });
-  await page.getByRole("button", { name: /用例工作流/ }).click();
+  await page.getByRole("button", { name: "工具", exact: true }).click();
   await expect(page.getByRole("button", { name: /检索已有用例/ })).toBeVisible();
-  await page.locator(".chat-workflow").scrollIntoViewIfNeeded();
+  await expect(page.getByRole("region", { name: "用例操作" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("workflow.png") });
 });

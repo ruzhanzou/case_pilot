@@ -127,7 +127,10 @@ async def test_codex_screenshot_http(monkeypatch, tmp_path, mode):
                        "先检查截图并引用准确的截图证据，不要猜文字，不要正式入库。",
             "document_ids": [known["upload"]], "client_request_id": str(uuid4()),
         })
-        assert turn["action"]["candidate_count"] == 1, turn["assistant_message"]
+        assert turn["action"]["point_count"] == 1, turn["assistant_message"]
+        await send("POST", f"/workspaces/{wid}/design", {
+            "version": 1, "collection_id": cid, "action": "confirm", "selected": ["TP-01"],
+        })
         draft, = (await send("GET", f"/conversations/{wid}"))["candidates"]
         ref = next(x for x in draft["snapshot"]["source_refs"]
                    if x["document_id"] == known["upload"])
@@ -144,7 +147,10 @@ async def test_codex_screenshot_http(monkeypatch, tmp_path, mode):
                 "content": "根据同一张图继续准备草稿，不入库。",
                 "client_request_id": str(uuid4()),
             })
-            assert turn2["action"]["candidate_count"] == 1
+            assert turn2["action"]["point_count"] == 1
+            await send("POST", f"/workspaces/{wid}/design", {
+                "version": 2, "collection_id": cid, "action": "confirm", "selected": ["TP-01"],
+            })
         if mode == "tampered":
             with get_session_factory()() as db:
                 document = db.get(KnowledgeDocument, UUID(known["upload"]))

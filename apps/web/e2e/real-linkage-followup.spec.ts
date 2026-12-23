@@ -67,7 +67,7 @@ test('real review selection survives navigation; map target drives chat; QA and 
   await openCaseView(page, 'list');
   const filters = page.locator('.workbench-case-filter');
   await expect(filters).toBeVisible();
-  const clear = filters.getByRole('button', { name: /^(Clear selection|Clear drafts selected for revision or reference|清空选择|清空改写和参考选择)$/ });
+  const clear = filters.getByRole('button', { name: /^(Clear references|清空引用)$/ });
   if (await clear.isVisible()) await clear.click();
   await expect(clear).toHaveCount(0);
   await openCaseView(page, 'map');

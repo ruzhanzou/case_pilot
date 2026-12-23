@@ -22,9 +22,7 @@ from casepilot_agent.contracts import MAX_CASE_PRECONDITIONS, MAX_CASE_STEPS
 from casepilot_agent.skills import voice_design_guidance
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import func
 
-from casepilot_api.candidate_scope import current_candidates
 from casepilot_api.codex_evidence import CodexEvidence, assert_codex_evidence_spans
 from casepilot_api.codex_image_evidence import CodexImages, assert_image_evidence
 from casepilot_api.codex_workbench_runtime import _SAFE_ENV, _SERVER_ARGS, CodexTool
@@ -32,7 +30,6 @@ from casepilot_api.codex_workflow import (
     CoverageSession,
     batch_duplicate_error,
     duplicate_titles,
-    record_step,
     workflow,
 )
 from casepilot_api.collection_references import assert_reference_binding
@@ -40,7 +37,6 @@ from casepilot_api.models import (
     ConversationMessage,
     GenerationJob,
     GenerationStatus,
-    WorkspaceCandidate,
 )
 from casepilot_api.schemas import SOURCE_REF_EXCERPT_MAX_LENGTH, TestCaseCreate
 from casepilot_api.workbench_scope import project_binding
@@ -569,6 +565,10 @@ class CodexCaseDrafts:
         # functional scope attached to the reviewed point.
         for index, snapshot in enumerate(snapshots):
             snapshot["test_feature"] = features[index] if features else snapshot["module"]
+            if not features:
+                snapshot["test_module_path"] = [
+                    part.strip() for part in snapshot["module"].split("/") if part.strip()
+                ]
         binding = self.bridge.reference_binding
         self.result, self.binding, self.scope = result, binding, self._scope()
         self.snapshots = snapshots
@@ -619,7 +619,7 @@ class CodexCaseDrafts:
             })
         return snapshots
 
-    def persist(self):
+    def persist(self, *, approved_preview=False):
         if self.result is None:
             return None
         self.bridge.authorize()
@@ -659,35 +659,13 @@ class CodexCaseDrafts:
                 "codex_phase_review": self.phase_report,
             },
         )
-        db.add(job)
-        db.flush()
-        candidates = []
-        # The workbench turn holds the conversation lock. Append the batch without
-        # renumbering existing drafts or changing their batch-local references.
-        last = db.scalar(current_candidates(conversation).with_only_columns(
-            func.max(WorkspaceCandidate.position),
-        ))
-        start = 0 if last is None else last + 1
-        for pos, snapshot in enumerate(self.snapshots):
-            candidate = WorkspaceCandidate(
-                conversation_id=conversation.id, generation_job_id=job.id,
-                ref=f"codex-{job.id.hex}-{pos + 1}", version=1, position=start + pos,
-                created_by=account.id, status="candidate", included=True,
-                snapshot=deepcopy(snapshot),
-            )
-            candidates.append(candidate)
-            db.add(candidate)
-        db.flush()
-        conversation.context = {**(conversation.context or {}), "phase": "candidate_review"}
-        record_step(conversation, self.mode, count=len(candidates),
-                    batch_id=str(job.id), last_edits=[])
-        return {
+        from casepilot_api.design_lifecycle import propose
+
+        receipt = {
             "type": "generation", "status": "awaiting_review", "mode": self.mode,
             **({"context_pack_version": self.bridge.payload.context_pack_version}
                if self.pack else {}),
             **({"requested_case_count": self.requested_count} if self.requested_count else {}),
-            "candidate_ids": [str(candidate.id) for candidate in candidates],
-            "candidate_count": len(candidates), "batch_id": str(job.id),
             "requires_human_review": True, "independent_reviewed": self.phase_report is not None,
             "review_notes": [
                 _strip_citation_markers(note, self.evidence.refs)[:500]
@@ -702,3 +680,6 @@ class CodexCaseDrafts:
                 "usage": self.phase_report["usage"],
             }} if self.phase_report is not None else {}),
         }
+        return propose(db, conversation, job, self.snapshots, self.mode, receipt,
+                       approved_preview=approved_preview,
+                       redesign=getattr(self.bridge.payload, "redesign", None))

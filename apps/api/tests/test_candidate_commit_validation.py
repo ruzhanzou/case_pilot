@@ -79,7 +79,11 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
     monkeypatch.setattr(
         conversations, "TestCaseView", SimpleNamespace(model_validate=lambda case: case)
     )
-    args = (conversation.id, WorkspaceCandidateCommitRequest(), SimpleNamespace(id=uuid4()), db)
+    request = WorkspaceCandidateCommitRequest(
+        candidate_ids=[row.id for row in candidates],
+        candidate_versions={row.id: row.version for row in candidates},
+    )
+    args = (conversation.id, request, SimpleNamespace(id=uuid4()), db)
     if invalid_last:
         with pytest.raises(HTTPException) as caught:
             conversations.commit_workspace_candidates(*args)
@@ -126,3 +130,14 @@ def test_edit_legacy_candidate_with_long_excerpt(monkeypatch):
     ]
     assert len(snapshot["source_refs"][0]["excerpt"]) == 5000
     db.commit.assert_called_once()
+
+
+def test_commit_payload_supports_large_reviews_and_rejects_oversized_batches():
+    ids = [uuid4() for _ in range(2001)]
+    for count in (101, 2000):
+        request = WorkspaceCandidateCommitRequest(
+            candidate_ids=ids[:count], candidate_versions=dict.fromkeys(ids[:count], 1)
+        )
+        assert len(request.candidate_ids) == count
+    with pytest.raises(ValidationError):
+        WorkspaceCandidateCommitRequest(candidate_ids=ids, candidate_versions=dict.fromkeys(ids, 1))

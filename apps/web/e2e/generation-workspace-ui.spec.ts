@@ -37,13 +37,13 @@ for (const width of [1280, 768]) test(`generation workspace keeps scope compact 
   await expect(result.getByRole('button', { name: /已生成.*0/ })).toBeVisible();
   await expect(result.getByRole('button', { name: /复用.*1/ })).toBeVisible();
   await expect(result.locator('.task-candidate-stats')).toHaveCount(0);
-  await expect(result.locator('summary[data-review-item]').first().locator('[data-case-tag="reuse"]')).toHaveText('复用');
+  await expect(result.locator('summary[data-review-item]').first().locator('[data-case-tag="reuse"]')).toHaveText('直接复用');
   await expect(result.locator('summary[data-review-item]').first()).toContainText('历史Excel / Sheet1第2行');
   await expect(result.locator('summary[data-review-item]').first()).toContainText('TC-new');
   await expect(page.getByRole('tab', { name: '用例审阅' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.task-brief-result')).toHaveCount(0);
-  await page.getByRole('tab', { name: '测试计划' }).click();
-  const scope = page.getByRole('tabpanel', { name: '测试计划' });
+  await page.getByRole('tab', { name: '测试设计' }).click();
+  const scope = page.getByRole('tabpanel', { name: '测试设计' });
   await expect(scope.getByRole('heading', { name: '测试范围 · V1' })).toBeVisible();
   await expect(scope.getByRole('button', { name: '查看完整说明' })).toBeVisible();
   const tree = scope.getByRole('tree', { name: '测试计划树' });

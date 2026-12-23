@@ -181,7 +181,7 @@ test("手动选中用例后连续修改标题和优先级，工作区采纳最�
     const [target, other] = seeded.cases;
     await page.goto(`/workbench/collections/${seeded.id}`);
     await openCaseView(page, "list");
-    await page.getByRole("checkbox", { name: `选择 ${target.case_key}` }).check();
+    await page.getByRole("checkbox", { name: `加入对话 · ${target.case_key}` }).check();
     const input = page.getByRole("textbox", { name: "对话消息" });
     const review = page.locator(".collection-changes__review");
     const apply = review.getByRole("button", { name: "应用已选修改" });
@@ -209,7 +209,7 @@ test("已符合要求的结果可以结束审阅且不新增修订", async ({ pa
   try {
     await page.goto(`/workbench/collections/${seeded.id}`);
     await openCaseView(page, "list");
-    await page.getByRole("checkbox", { name: `选择 ${seeded.cases[0].case_key}` }).check();
+    await page.getByRole("checkbox", { name: `加入对话 · ${seeded.cases[0].case_key}` }).check();
     const input = page.getByRole("textbox", { name: "对话消息" });
     await input.fill("将所选用例的优先级改为P1。");
     await input.press("Enter");
@@ -272,7 +272,7 @@ test("分批采纳后未勾选的用例仍可审阅并独立保存", async ({ pa
     await page.goto(`/workbench/collections/${seeded.id}`);
     await openCaseView(page, "list");
     for (const row of seeded.cases) {
-      await page.getByRole("checkbox", { name: `选择 ${row.case_key}` }).check();
+      await page.getByRole("checkbox", { name: `加入对话 · ${row.case_key}` }).check();
     }
     const input = page.getByRole("textbox", { name: "对话消息" });
     await input.fill("将所选用例的优先级改为P2。");

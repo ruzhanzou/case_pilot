@@ -87,6 +87,9 @@ test('new dialogue generates cases, regenerates one point, then modifies adopted
     journal.stages.push('task_adoption_does_not_commit_hidden_candidates'); save();
     await page.reload();
     await openCaseView(page, 'list');
+    await expect(page.locator('.principle-case-row')).toHaveCount(1);
+    await expect(page.locator('.principle-case-row')).toHaveAttribute('data-case-id', adopted[0].id);
+    await openCaseView(page, 'list', 'drafts');
     await expect(page.getByRole('button', { name: '采纳入库 1 条', exact: true })).toBeVisible();
     const remaining = await postClick('/candidates/commit', () => page.getByRole('button', { name: '采纳入库 1 条', exact: true }).click());
     expect(remaining).toHaveLength(1);

@@ -49,6 +49,7 @@ def model_projection(tool, data):
             "selection": [{k: row[k] for k in ("ref", "version", "label") if k in row}
                           for row in selection.get("items", [])],
             "last_adoption": data.get("last_adoption", []),
+            **({"lifecycle": data["lifecycle"]} if "lifecycle" in data else {}),
         }
     if tool in {"select_assets", "select_collection"}:
         return {key: data[key] for key in ("version", "active_collection_id",
@@ -62,6 +63,8 @@ def model_projection(tool, data):
                 return row
             snap = row["snapshot"]
             fields = ("ref", "version", "kind", "snapshot_truncated")
+            if tool == "query_candidates":
+                fields += ("display_number",)
             if tool in {"query_assets", "get_case_asset"}:
                 fields += ("case_key",)
             return {**{k: row[k] for k in fields if k in row},

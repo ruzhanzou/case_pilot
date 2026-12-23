@@ -197,7 +197,8 @@ async def test_candidate_approval_waits_only_for_its_job_and_partial_does_not_ad
             db.commit()
         for index, candidate_id in enumerate(candidate_ids[:3]):
             response = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit",
-                                         json={"candidate_ids": [candidate_id]})
+                                         json={"candidate_ids": [candidate_id],
+                                               "candidate_versions": {candidate_id: 1}})
             assert response.status_code == 200, response.text
             with get_session_factory()() as db:
                 run = db.get(WorkbenchRun, run_id)

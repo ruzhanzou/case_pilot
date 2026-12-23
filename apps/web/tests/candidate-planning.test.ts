@@ -106,6 +106,9 @@ test('module paths stay distinct from explicit feature names and from other same
   const rows = [
     { module: ' 订单 // 支付 ' }, { module: '订单/支付' }, { module: '会员/支付' },
     { module: '新位置', test_feature: ' 订单 / 支付 ' }, { module: ' / ' },
+    { module: '新位置', test_feature: '支付/提交退款', test_module_path: ['支付', '提交退款'] },
+    { module: '支付/查询退款', test_feature: '支付/查询退款', test_module_path: ['支付', '查询退款'] },
+    { module: '支付/实验', test_feature: 'A/B' },
   ].map((fields, index) => ({
     ...draft, id: String(index), ref: 'codex-' + index,
     snapshot: { ...draft.snapshot, ...fields, test_point: '提交' },
@@ -113,7 +116,8 @@ test('module paths stay distinct from explicit feature names and from other same
   const points = pointCaseGroups(conversation, rows);
   assert.equal(new Set(points.map(point => point.key)).size, rows.length);
   assert.deepEqual(points.map(point => point.feature?.path),
-    [['订单', '支付'], ['订单', '支付'], ['会员', '支付'], ['订单 / 支付'], undefined]);
+    [['订单', '支付'], ['订单', '支付'], ['会员', '支付'], ['订单 / 支付'], undefined,
+      ['支付', '提交退款'], ['支付', '查询退款'], ['A/B']]);
   assert.equal(points[0].feature?.key, points[1].feature?.key);
   assert.notEqual(points[0].feature?.key, points[2].feature?.key);
   assert.notEqual(points[0].feature?.key, points[3].feature?.key);

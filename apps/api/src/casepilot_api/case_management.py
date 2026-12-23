@@ -435,6 +435,7 @@ def collection_lifecycle_status(
     phase_statuses = {
         "brief_drafting": CaseCollectionLifecycleStatus.BRIEF_DRAFTING,
         "brief_review": CaseCollectionLifecycleStatus.BRIEF_REVIEW,
+        "design_review": CaseCollectionLifecycleStatus.BRIEF_REVIEW,
         "generating": CaseCollectionLifecycleStatus.GENERATING,
         "candidate_review": CaseCollectionLifecycleStatus.CANDIDATE_REVIEW,
     }

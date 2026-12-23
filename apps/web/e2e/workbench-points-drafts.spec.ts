@@ -153,7 +153,7 @@ test("规划先生成可审阅的测试点，确认后才生成关联草稿", as
   await expect(inspector).toContainText(first.snapshot.steps[0].expected);
   await show("由测试点返回同一条 Draft", 1900);
   await page.keyboard.press("Escape");
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   await expect(page.locator(".principle-case-row")).toHaveCount(count);
   if (hundred) {
     const last = page.locator(".principle-case-row").filter({ hasText: "LIB-100 " });
@@ -173,12 +173,8 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
   const collection = await post("/spaces/" + spaceId + "/collections", { name: "订单取消" });
   const { id } = await post("/conversations", { collection_id: collection.id });
   await page.goto("/workbench/conversations/" + id);
-  const flow = page.locator(".codex-flow");
-  const expand = async () => {
-    const toggle = flow.locator(".flow-toggle");
-    await expect(toggle).toBeVisible();
-    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  };
+  const flow = page.getByRole("region", { name: "用例操作" });
+  const expand = () => page.getByRole("button", { name: "工具", exact: true }).click();
   const prompt = page.getByRole("textbox", { name: "对话消息", exact: true });
   const send = async (name: RegExp, region = flow) => {
     const response = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/conversations/" + id + "/messages"), { timeout: 360_000 });
@@ -186,12 +182,12 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
     expect((await response).ok()).toBe(true);
     return verifyPrivate(id);
   };
-  await expand();
   await prompt.fill("订单取消有四条规则：本人能取消未付款订单、已付款不可取消、二次确认点返回保留订单、确认取消后库存只释放一次。请先逐项列出这 4 个中文测试点，与当前空集合比对，供我审阅。先不生成候选。");
+  await expand();
   await show("提交需求 · 先分析四个测试点", 3300);
   const state = await send(/^分析覆盖缺口/);
   const plan = page.getByRole("region", { name: "测试点", exact: true });
-  await expect(page.getByRole("tab", { name: "测试计划" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
   await expect(plan.locator('[data-kind="point"]')).toHaveCount(4);
   await show("自动进入测试计划 · 4 个测试点，0 条候选");
   type Report = { id: string; points: { id: string; point: string; status: string }[] };
@@ -207,6 +203,7 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
   await points.first().scrollIntoViewIfNeeded();
   await show("审阅四个测试点 · 尚无候选", 3400);
   await points.last().scrollIntoViewIfNeeded();
+  await page.keyboard.press("Escape");
   await prompt.fill("确认以上测试点。每个缺口各生成 1 条中文候选，写明操作步骤和预期结果，暂不入库。");
   for (const point of report.points) await expect(plan).toContainText(point.point);
   await plan.getByRole("button", { name: /^确认并生成草稿/ }).hover();
@@ -232,7 +229,7 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
   await expect(drawer).toContainText(report.points[0].point);
   await show("核对候选详情 · 原始测试点、步骤与预期", 4100);
   await page.reload();
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   await expect(page.locator(".principle-case-row")).toHaveCount(4);
   await show("刷新后 · 四条候选仍在，均未入库", 2300);
   await finish(page);

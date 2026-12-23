@@ -60,11 +60,30 @@ export function candidateOrigin(candidate: WorkspaceCandidateDto, conversation?:
   return referenceOrigin(snapshot) ?? "generate";
 }
 
-export function candidateStage(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseStage | undefined {
-  if (candidate.status === "incorporated") return "adopted";
+export const reviewSources = {
+  generate: ["Generated", "全新生成"],
+  reuse: ["Reused", "直接复用"],
+  adapted: ["Adapted", "参考改写"],
+  examples: ["From examples", "参考已有用例"],
+  excel: ["Excel reference", "Excel 参考生成"],
+  import: ["Imported", "导入"],
+} as const;
+export type ReviewSource = keyof typeof reviewSources;
+
+// Adoption changes the stage, but the source still describes how the draft was made.
+export function candidateReviewInfo(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): {
+  stage?: CaseStage; origin?: CaseOrigin; source?: ReviewSource;
+} {
   const origin = candidateOrigin(candidate, conversation);
-  if (origin === "import") return;
-  return origin === "adapted" ? "reuse" : origin;
+  const source = origin === "reuse" && candidate.snapshot.reference_excel ? "excel"
+    : origin === "reuse" && candidate.snapshot.reference_cases?.length ? "examples" : origin;
+  const stage = candidate.status === "incorporated" ? "adopted"
+    : origin === "import" ? undefined : origin === "adapted" ? "reuse" : origin;
+  return { origin, stage, source };
+}
+
+export function candidateStage(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseStage | undefined {
+  return candidateReviewInfo(candidate, conversation).stage;
 }
 
 export function formalCaseOrigin(item: TestCaseDto, provenance?: { revision: string }): CaseOrigin | undefined {

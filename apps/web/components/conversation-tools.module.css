@@ -86,7 +86,7 @@ button.trigger, button.context, .controls button.preference {
   font-size: 13px;
   line-height: 1.45;
 }
-.panel header, .panel p, .panel button, .settings > label {
+.panel header, .panel p, .panel button[role="switch"], .settings > label {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -94,7 +94,7 @@ button.trigger, button.context, .controls button.preference {
 .panel header, .settings > label { justify-content: space-between; }
 .panel header { padding: 6px 9px; min-height: 36px; }
 .panel p { color: #64748b; margin: 0; padding: 10px 9px 13px; }
-.panel button {
+.panel button[role="switch"] {
   cursor: pointer;
   padding: 0;
   border: 0;

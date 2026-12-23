@@ -326,7 +326,10 @@ class DraftRevision:
             citations_by_job[job].update(cited)
         for job, cited in citations_by_job.items():
             original = job.input_payload
-            assert_reference_binding(db, bridge.account, conv, original["reference_binding"])
+            from casepilot_api.design_evidence import validate_job
+
+            validate_job(db, bridge.account, conv, original,
+                         [r.snapshot for r, j, _, _ in self.pending if j == job])
             spans = {
                 **original.get("codex_evidence_spans", {}),
                 **{
@@ -346,7 +349,17 @@ class DraftRevision:
             assert_codex_evidence_spans(db, conv.space_id, spans, lock=True)
             assert_image_evidence(db, conv.space_id, self.drafts.settings, images)
             if cited and original["reference_binding"] != bridge.reference_binding:
-                raise HTTPException(409, "reference_context_changed")
+                new_sources = {
+                    row["source_id"] for key, row in {**spans, **images}.items()
+                    if key in cited and row.get("source_id")
+                }
+                binding = original["reference_binding"]
+                allowed = {r["source_id"] for r in binding["sources"]}
+                if not new_sources or not new_sources <= allowed:
+                    raise HTTPException(409, "reference_context_changed")
+                assert_reference_binding(
+                    db, bridge.account, conv, binding, dependencies=new_sources,
+                )
             job.input_payload = {
                 **original,
                 "codex_evidence_spans": spans,
@@ -375,6 +388,8 @@ class DraftRevision:
                     "changed_fields": changes,
                 }
             )
+            row.revisions = [*(row.revisions or []),
+                             {"version": row.version, "snapshot": row.snapshot}]
             row.snapshot = {**snapshot, "last_edit": self.request.mode}
             row.version += 1
             refresh_selection_after_candidate_edit(conv, row)

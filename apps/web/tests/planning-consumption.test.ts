@@ -22,3 +22,10 @@ test('restoring a suggestion reveals the original action', () => {
   assert.equal(pointAction(restored, 'a'), 'reuse');
   assert.equal(consumptionSummary(restored, ['a']).included, 1);
 });
+
+test('empty selections stay empty and blocked points stay outside the default scope', () => {
+  const limited = { ...planning, test_points: planning.test_points.map(point => ({ ...point, executable: point.id !== 'b' })) };
+  assert.equal(consumptionSummary(limited, []).included, 0);
+  assert.equal(consumptionSummary(limited).included, 1);
+  assert.equal(consumptionSummary(limited, ['b']).included, 0);
+});

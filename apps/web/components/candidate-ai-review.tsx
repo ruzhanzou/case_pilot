@@ -73,7 +73,9 @@ export function CandidateAIReview({ conversationId, candidates, scope, unsaved }
 
   const current = new Map(candidates.map(item => [item.id, item]));
   const matches = ({ id, version }: { id: string; version: number }) => current.get(id)?.version === version;
-  const results = job?.results.filter(matches) ?? [];
+  const reviewed = new Map([...(job?.prior_results ?? []), ...(job?.results ?? [])]
+    .filter(matches).map(result => [result.id, result]));
+  const results = candidates.flatMap(item => reviewed.get(item.id) ?? []);
   const concerns = results.filter(item => item.issues.length || item.grounding_status === "unverified");
   const grounded = results.filter(item => item.grounding_status === "model_reviewed").length;
   const stale = job?.candidates.some(item => current.has(item.id) && !matches(item));

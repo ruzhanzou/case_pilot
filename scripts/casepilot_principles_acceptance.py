@@ -262,7 +262,7 @@ def main() -> None:
     require(
         owner.patch(
             f"/workspace-candidates/{first_candidate['id']}",
-            json={"snapshot": edited_snapshot},
+            json={"base_version": first_candidate["version"], "snapshot": edited_snapshot},
         ),
         200,
     )
@@ -270,14 +270,18 @@ def main() -> None:
     require(
         owner.patch(
             f"/workspace-candidates/{excluded_candidate['id']}",
-            json={"included": False},
+            json={"base_version": excluded_candidate["version"], "included": False},
         ),
         200,
     )
+    included = [row for row in workspace(owner, collection_id)["candidates"] if row["included"]]
     committed = require(
         owner.post(
             f"/workspaces/{workspace_id}/candidates/commit",
-            json={"candidate_ids": []},
+            json={
+                "candidate_ids": [row["id"] for row in included],
+                "candidate_versions": {row["id"]: row["version"] for row in included},
+            },
         ),
         200,
     )

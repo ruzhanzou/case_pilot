@@ -263,7 +263,9 @@ def capture_reference_binding(db, conversation, payload, *, lock=False):
     }
 
 
-def assert_reference_binding(db, account, conversation, binding, *, lock=True):
+def assert_reference_binding(db, account, conversation, binding, *, lock=True,
+                             dependencies=None, documents=None):
+    """Live requests use the entire snapshot. Frozen outputs can prove a narrower scope."""
     if not binding:
         return  # Existing artifacts created before reference snapshots retain old guards.
     require_space_membership(db, account.id, conversation.space_id)
@@ -273,11 +275,14 @@ def assert_reference_binding(db, account, conversation, binding, *, lock=True):
         str(conversation.collection_id) if conversation.collection_id else None
     ):
         raise HTTPException(409, "reference_context_changed")
+    known = {row["source_id"] for row in binding["sources"]}
+    scoped = (dependencies is not None and binding.get("schema_version") == 1
+              and not binding.get("source_collections") and dependencies <= known)
     payload = ConversationMessageCreate(
         content="Reference validation",
         source_collection_ids=[UUID(row["collection_id"])
                                for row in binding.get("source_collections", [])],
-        knowledge_source_ids=[UUID(row["source_id"]) for row in binding["sources"]],
+        knowledge_source_ids=[UUID(sid) for sid in sorted(dependencies if scoped else known)],
     )
     try:
         current = capture_reference_binding(db, conversation, payload, lock=lock)
@@ -285,6 +290,20 @@ def assert_reference_binding(db, account, conversation, binding, *, lock=True):
         if error.status_code in {404, 409}:
             raise HTTPException(409, "reference_context_changed") from None
         raise
+    if scoped:
+        # The set of originally bound dependencies must still be bound.
+        def relevant(value):
+            sources = [s for s in value["sources"] if s["source_id"] in dependencies]
+            docs = {d["id"] for source in sources for d in source["documents"]}
+            if documents is not None:
+                docs &= documents
+            return (
+                sources, dependencies.intersection(value["bound_source_ids"]),
+                dependencies.intersection(value["excluded_source_ids"]),
+                docs.intersection(value["excluded_document_ids"]),
+            )
+        if relevant(current) == relevant(binding):
+            return
     if current != binding:
         raise HTTPException(409, "reference_context_changed")
 

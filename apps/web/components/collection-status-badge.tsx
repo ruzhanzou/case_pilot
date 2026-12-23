@@ -57,6 +57,7 @@ export function collectionStatusFromPhase(
   phase: string,
   caseCount: number,
 ): CollectionLifecycleStatus {
+  if (phase === "design_review") return "brief_review";
   if (
     phase === "brief_drafting" ||
     phase === "brief_review" ||

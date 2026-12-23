@@ -545,17 +545,17 @@ for (const existing of [true, false]) {
     expect(submissions).toHaveLength(0);
     await submit.click();
     const review = page.getByRole("tab", { name: "用例审阅" });
-    const planTab = page.getByRole("tab", { name: "测试计划" });
+    const planTab = page.getByRole("button", { name: "测试设计" });
     const panel = page.getByRole("region", { name: "测试点", exact: true });
-    await expect(planTab).toHaveAttribute("aria-selected", "true");
+    await expect(planTab).toHaveAttribute("aria-pressed", "true");
     await expect(panel.getByRole("tree", { name: "测试计划树" })).toBeVisible();
     await expect(panel.getByRole("treeitem", { name: "密码验证 · 2 个测试点" })).toBeVisible();
     await expect(panel.locator(".plan-point-name")).toHaveText(points);
-    await review.click();
+    await page.getByRole("button", { name: "用例工作区", exact: true }).click();
     await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("暂无待审阅用例");
     await planTab.click();
     await page.reload();
-    await expect(planTab).toHaveAttribute("aria-selected", "true");
+    await expect(planTab).toHaveAttribute("aria-pressed", "true");
     await expect(panel.locator(".plan-point-name")).toHaveText(points);
     expect(confirmations).toEqual([]);
     const confirm = panel.getByRole("button", { name: "确认并生成草稿 · 2" });
@@ -564,7 +564,7 @@ for (const existing of [true, false]) {
     expect(confirmations).toEqual([{ collection_id: destination.id, selection_version: 0 }]);
     await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("正确密码");
     await planTab.click();
-    const reviewed = page.getByRole("tabpanel", { name: "测试计划" });
+    const reviewed = page.getByRole("region", { name: "测试设计" });
     await expect(reviewed.getByRole("treeitem", { name: "密码验证 · 2 个测试点" })).toBeVisible();
     await expect(reviewed.locator(".plan-point-name")).toHaveText(points);
     await expect(confirm).toHaveCount(0);
@@ -666,8 +666,12 @@ test("a search opens query results and keeps pending chat preview points availab
   });
   await page.goto("/workbench/conversations/first");
   await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
+  // Restoring a workspace opens the live collection. Only the query snapshot has this match.
+  await expect(page.getByRole("button", { name: "当前集合 · 0" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "查询结果" })).not.toContainText("已有登录用例");
+  await page.getByRole("button", { name: "查询快照 · 1" }).click();
   await expect(page.getByRole("region", { name: "查询结果" })).toContainText("已有登录用例");
-  const plan = page.getByRole("tab", { name: "测试计划" });
+  const plan = page.getByRole("button", { name: "测试设计" });
   await plan.click();
   const panel = page.getByRole("region", { name: "测试点", exact: true });
   await expect(panel.locator(".plan-point-name")).toHaveText(points);
@@ -711,7 +715,7 @@ test("a test plan link opens the original chat scenarios without regenerating ol
     return route.fallback();
   });
   await page.goto("/workbench/conversations/first?tab=plan");
-  const panel = page.getByRole("tabpanel", { name: "测试计划" });
+  const panel = page.getByRole("region", { name: "测试设计" });
   await expect(panel.locator(".plan-point-name")).toHaveText(points);
   await expect(panel).toContainText("无需重新生成");
   candidates.forEach((row, index) => { row.snapshot.tags = [points[index].split(" · ")[0]]; });
@@ -720,7 +724,7 @@ test("a test plan link opens the original chat scenarios without regenerating ol
   await expect(panel.getByRole("treeitem", { name: "Android · 1 个测试点" })).toContainText("断网后恢复登录");
   await expect(panel.getByRole("treeitem", { name: "iOS · 1 个测试点" })).toContainText("取消授权后返回登录页");
   await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
-  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("断网后恢复登录");
   expect(submitted).toEqual([]);
 });
@@ -772,7 +776,7 @@ for (const width of [1440, 390]) test(`original scenes support zoom, module over
     return route.fallback();
   });
   await page.goto("/workbench/conversations/first?tab=plan");
-  const panel = page.getByRole("tabpanel", { name: "测试计划" });
+  const panel = page.getByRole("region", { name: "测试设计" });
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   await expect(button("按平台")).toHaveCount(0);
   const branches = panel.locator('[data-kind="feature"]');
@@ -892,7 +896,7 @@ for (const width of [1440, 390]) test(`original scenes support zoom, module over
   await button("全部分支").click();
   await panel.getByRole("searchbox").fill("Android + iOS");
   await expect(panel.locator(".plan-point-name")).toHaveText([titles[14]]);
-  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await expect(page.locator(".task-included-count")).toContainText("14 / 15");
   await page.screenshot({ path: info.outputPath("review.png") });
 });

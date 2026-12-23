@@ -1,13 +1,19 @@
 """Bounded discovery and source provenance; attachment discovery never imports assets."""
 
 import json
+import re
+import unicodedata
 from copy import deepcopy
 from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from casepilot_api.candidate_scope import CANDIDATE_ORDER, current_candidates
+from casepilot_api.candidate_scope import (
+    CANDIDATE_HISTORY_ORDER,
+    CANDIDATE_ORDER,
+    current_candidates,
+)
 from casepilot_api.models import (
     CaseCollection,
     CollectionCaseMembership,
@@ -149,7 +155,13 @@ class WorkbenchSources:
                          search="", priorities=(), collection_ids=()):
         authorize(self.db, self.account, self.conversation)
         limit, offset = min(max(limit, 1), 100), max(offset, 0)
-        query = current_candidates(self.conversation)
+        numbers = select(
+            WorkspaceCandidate.id,
+            func.row_number().over(order_by=CANDIDATE_HISTORY_ORDER).label("display_number"),
+        ).where(WorkspaceCandidate.conversation_id == self.conversation.id).subquery()
+        query = current_candidates(self.conversation).join(
+            numbers, numbers.c.id == WorkspaceCandidate.id
+        ).add_columns(numbers.c.display_number)
         if scope == "selection":
             selected = (selection_state(self.conversation) or {}).get("items", [])
             query = query.where(WorkspaceCandidate.ref.in_([
@@ -158,16 +170,24 @@ class WorkbenchSources:
         if collection_ids and self.conversation.collection_id not in collection_ids:
             query = query.where(False)
         if search:
-            query = query.where(WorkspaceCandidate.snapshot["title"].astext.icontains(
-                search, autoescape=True))
+            number = re.fullmatch(
+                r"(?:候选|draft)\s*([0-9]{1,18})",
+                unicodedata.normalize("NFKC", search).strip(), re.I,
+            )
+            if number:
+                query = query.where(numbers.c.display_number == int(number[1]))
+            else:
+                query = query.where(WorkspaceCandidate.snapshot["title"].astext.icontains(
+                    search, autoescape=True))
         if priorities:
             query = query.where(WorkspaceCandidate.snapshot["priority"].astext.in_(priorities))
-        rows = list(self.db.scalars(
+        rows = list(self.db.execute(
             query.order_by(*CANDIDATE_ORDER).offset(offset).limit(limit + 1)
         ))
         cases = [
             {
                 "ref": f"candidate:{r.ref}",
+                "display_number": display_number,
                 "kind": "candidate",
                 "version": str(r.version),
                 "source_ref": {
@@ -177,7 +197,7 @@ class WorkbenchSources:
                 },
                 "snapshot": deepcopy(r.snapshot),
             }
-            for r in rows[:limit]
+            for r, display_number in rows[:limit]
         ]
         result = bounded_rows(cases, compact=self.compact)
         result.update(

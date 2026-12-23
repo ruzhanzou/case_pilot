@@ -1429,7 +1429,9 @@ class Journey:
         )
         self.passed("live_worker_generated_two_candidates")
         self.stage = "adoption"
-        adopted = await self.post(f"/workspaces/{cid}/candidates/commit", {})
+        adopted = await self.post(
+            f"/workspaces/{cid}/candidates/commit", exact_candidate_commit(workspace["candidates"])
+        )
         require(len(adopted) == 2, "adoption_quantity_mismatch")
         snapshots = {case["id"]: case["current_revision_id"] for case in adopted}
         case = adopted[0]

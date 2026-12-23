@@ -181,6 +181,7 @@ async def test_partial_generation_preserves_siblings_and_commit_reuses_only_live
             )
             assert update.status_code == 200, update.text
             assert update.json()["snapshot"]["test_point_ids"] == ["P1"]
+            version = update.json()["version"]
         if choice == "stale":
             edited = await client.patch(
                 f"/api/v1/test-cases/{case['id']}",
@@ -200,7 +201,9 @@ async def test_partial_generation_preserves_siblings_and_commit_reuses_only_live
                 )
                 db.commit()
         result = await client.post(
-            f"/api/v1/workspaces/{cid}/candidates/commit", json={"candidate_ids": ids}
+            f"/api/v1/workspaces/{cid}/candidates/commit", json={
+                "candidate_ids": ids, "candidate_versions": {ids[0]: version},
+            }
         )
         if choice == "stale":
             assert result.status_code == 409, result.text

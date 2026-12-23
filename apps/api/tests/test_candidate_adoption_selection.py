@@ -71,7 +71,7 @@ async def test_generated_drafts_survive_changes_to_rewrite_selection(monkeypatch
         assert data["operation_plan"] is None
         assert (await client.post(confirm, json={"version": brief["version"]})).status_code == 409
         # A changed selection is never permission to adopt implicitly or on stale versions.
-        assert (await client.post(f"{workspace}/candidates/commit", json={})).status_code == 409
+        assert (await client.post(f"{workspace}/candidates/commit", json={})).status_code == 422
         assert (await adopt([{**first, "version": first["version"] + 1}])).status_code == 409
         assert (await client.get(listing)).json() == []
         if mode == "partial":

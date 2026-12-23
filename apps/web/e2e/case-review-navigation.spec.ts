@@ -159,7 +159,7 @@ test("a single-module batch keeps repeated metadata in the expanded case and row
   const writes = await openWorkspace(page, "candidates", { singleModule: true });
   const row = page.locator(".task-result-cases [data-review-item]").first();
   await expect(row.locator(".case-row-meta")).toHaveText("TC-00");
-  await expect(row.locator(".case-tags")).toHaveCount(0);
+  await expect(row.locator(".task-source-badge")).toHaveText("全新生成");
   await expect(row.getByRole("checkbox")).toBeChecked();
   const edit = row.getByRole("button", { name: "编辑 TC-00" });
   await expect(edit).toHaveCSS("opacity", "0");
@@ -332,7 +332,7 @@ for (const mode of ["candidates", "changes"] as const) {
       await expect(drawer.locator("h2")).toHaveText("手机号登录");
       await expect(drawer.getByRole("button", { name: "对话修改", exact: true })).toBeEnabled();
       await page.keyboard.press("Escape");
-      await openCaseView(page, "list");
+      await openCaseView(page, "list", "drafts");
       await page.getByRole("button", { name: "编辑 手机号登录", exact: true }).click();
       const editor = page.locator(".principle-candidate-editor");
       await editor.locator("input").first().fill("未保存的标题");
@@ -479,15 +479,15 @@ test("narrow review drawer fits the viewport and returns to the current case", a
 
 test("candidate map edits target the opened node and survive inclusion changes", async ({ page }) => {
   const writes = await openWorkspace(page, "candidates");
-  await openCaseView(page, "map");
+  await openCaseView(page, "map", "drafts");
   await page.getByRole("button", { name: "打开解绑设备的完整编辑器" }).click();
   const editor = page.locator(".principle-inspector fieldset.principle-candidate-editor");
   const title = editor.getByLabel("标题", { exact: true });
   await expect(title).toHaveValue("解绑设备");
   await title.fill("解除绑定后设备下线");
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   const other = page.locator('[data-case-id="case-0"]');
-  await other.getByRole("checkbox", { name: "纳入", exact: true }).uncheck();
+  await other.getByRole("checkbox", { name: "待采纳", exact: true }).uncheck();
   await expect(editor.getByRole("button", { name: "保存候选修改" })).toBeEnabled();
   await expect(title).toHaveValue("解除绑定后设备下线");
   await editor.getByRole("button", { name: "保存并下一条" }).click();

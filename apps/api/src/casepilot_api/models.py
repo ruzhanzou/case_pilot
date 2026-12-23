@@ -189,6 +189,22 @@ class CollectionContextPack(Base):
     data: Mapped[dict] = mapped_column(JSONB, nullable=False)
 
 
+class ContextEdition(Base):
+    """Immutable input, published only by the initiating conversation."""
+
+    __tablename__ = "context_editions"
+    collection_id: Mapped[UUID] = mapped_column(
+        ForeignKey("case_collections.id", ondelete="CASCADE"), primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    project: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conversation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data: Mapped[dict] = mapped_column(JSONB)
+
+
 class CollectionReference(Base):
     __tablename__ = "collection_references"
 
@@ -819,6 +835,7 @@ class Conversation(TimestampMixin, Base):
 
 class WorkspaceTestBrief(TimestampMixin, Base):
     __tablename__ = "workspace_test_briefs"
+    design: Mapped[dict | None] = mapped_column(JSONB)
     __table_args__ = (
         UniqueConstraint(
             "conversation_id",
@@ -862,6 +879,8 @@ class WorkspaceTestBrief(TimestampMixin, Base):
 
 class WorkspaceCandidate(TimestampMixin, Base):
     __tablename__ = "workspace_candidates"
+    revisions: Mapped[list | None] = mapped_column(JSONB)
+    adoption: Mapped[dict | None] = mapped_column(JSONB)
     __table_args__ = (
         UniqueConstraint(
             "conversation_id",

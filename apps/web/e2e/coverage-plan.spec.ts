@@ -65,9 +65,9 @@ async function openConversation(page: Page, scenario: "current" | "with-history"
 
 test("restore all test points, keep them across tabs and only submit gaps on confirmation", async ({ page }) => {
   const { submissions } = await openConversation(page, "current");
-  const plan = page.getByRole("tab", { name: "测试计划" });
+  const plan = page.getByRole("button", { name: "测试设计" });
   const report = page.getByRole("region", { name: "测试点", exact: true });
-  await expect(plan).toHaveAttribute("aria-selected", "true");
+  await expect(plan).toHaveAttribute("aria-pressed", "true");
   await expect(report.getByRole("heading")).toHaveText("测试点 · 4");
   const tree = report.getByRole("tree", { name: "测试计划树" });
   for (const [i, point] of points.entries()) {
@@ -80,6 +80,7 @@ test("restore all test points, keep them across tabs and only submit gaps on con
   await expect(tree.locator('[data-kind="case"]')).toContainText("预约成功后取消");
   const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2", exact: true });
   await expect(confirm).toBeEnabled();
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await page.getByRole("tab", { name: "查询用例" }).click();
   await expect(report).toBeHidden();
   await plan.click();
@@ -106,10 +107,11 @@ test("a changed selection keeps the report readable but blocks draft generation"
 
 test("returning from a historical query restores the current coverage plan", async ({ page }) => {
   const { submissions } = await openConversation(page, "with-history");
-  const plan = page.getByRole("tab", { name: "测试计划" });
+  const plan = page.getByRole("button", { name: "测试设计" });
   const report = page.getByRole("region", { name: "测试点", exact: true });
-  await expect(plan).toHaveAttribute("aria-selected", "true");
+  await expect(plan).toHaveAttribute("aria-pressed", "true");
   await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
+  await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await page.getByRole("tab", { name: "查询用例" }).click();
   await expect(page.getByRole("region", { name: "查询结果" })).toContainText("预约成功后取消");
   await expect(report).toBeHidden();
@@ -122,14 +124,14 @@ test("returning from a historical query restores the current coverage plan", asy
 for (const scenario of ["superseded", "other-collection"] as const) {
   test(`${scenario} reports cannot take over the active plan or trigger generation`, async ({ page }) => {
     const { submissions } = await openConversation(page, scenario);
-    const plan = page.getByRole("tab", { name: "测试计划" });
-    await expect(plan).toHaveAttribute("aria-selected", "false");
+    const plan = page.getByRole("button", { name: "测试设计" });
+    await expect(plan).toHaveAttribute("aria-pressed", "false");
     if (scenario === "other-collection") {
       await expect(page.getByRole("button", { name: "查看查询结果" })).toHaveCount(0);
       await expect(page.getByRole("tabpanel", { name: "查询用例" })).toContainText("预约成功后取消");
     }
     await plan.click();
-    await expect(plan).toHaveAttribute("aria-selected", "true");
+    await expect(plan).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("region", { name: "测试点", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
     expect(submissions).toEqual([]);

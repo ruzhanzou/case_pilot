@@ -10,13 +10,17 @@ export function pointAction(planning: TestPlanningDto, pointId: string): Plannin
     ?? planning.reuse?.decisions.find(item => item.point_id === pointId)?.action ?? 'new';
 }
 
+export function canGeneratePoint(planning: TestPlanningDto, point: TestPlanningDto["test_points"][number]) {
+  return point.executable !== false && pointAction(planning, point.id) !== "exclude";
+}
+
 export function consumptionSummary(planning: TestPlanningDto, selected?: string[]) {
-  const selectedIds = selected?.length ? new Set(selected) : null;
+  const selectedIds = selected ? new Set(selected) : null;
   const decisions = new Map(planning.reuse?.decisions.map(item => [item.point_id, item.action]));
   const counts = { new: 0, reuse: 0, modify: 0, exclude: 0, copy: 0, included: 0 };
   for (const point of planning.test_points) {
     if (selectedIds && !selectedIds.has(point.id)) continue;
-    const action = planning.reuse?.user_choices?.[point.id] ?? decisions.get(point.id) ?? 'new';
+    const action = point.executable === false ? "exclude" : planning.reuse?.user_choices?.[point.id] ?? decisions.get(point.id) ?? 'new';
     counts[action]++;
     if (action !== 'exclude') counts.included++;
   }

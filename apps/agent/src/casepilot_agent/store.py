@@ -1398,7 +1398,10 @@ class JobStore:
             )
         )
         case_ids: list[str] = []
-        persist_cases = bool(job["input_payload"].get("persist_cases", True))
+        # Workbench generations only produce candidates. Older queued jobs can
+        # lack the flag or request direct persistence, but still need adoption.
+        payload = job["input_payload"]
+        persist_cases = not payload.get("conversation_id") and payload.get("persist_cases", True)
         current_count = (
             connection.scalar(
                 select(func.count(collection_items.c.id)).where(
@@ -1527,8 +1530,33 @@ class JobStore:
         )
         return version
 
+    @staticmethod
+    def _assert_point_scope(connection, job, drafts):
+        """Server-issued workspace jobs cannot widen the reviewed point set."""
+        payload = job["input_payload"]
+        if payload.get("output_contract") != "case_batch_v2" or not payload.get("conversation_id"):
+            return
+        version = payload.get("confirmed_test_brief_version")
+        selected = {p["id"] for p in (payload.get("confirmed_plan") or {}).get("test_points", [])}
+        if not version or not selected:
+            raise ValueError("test_brief_not_confirmed")
+        content = connection.scalar(
+            select(workspace_test_briefs.c.content).where(
+                workspace_test_briefs.c.conversation_id == UUID(str(payload["conversation_id"])),
+                workspace_test_briefs.c.version == version,
+                workspace_test_briefs.c.status == "confirmed",
+            )
+        )
+        points = (content or {}).get("planning", {}).get("test_points", [])
+        if not selected.issubset({p["id"] for p in points}) or any(
+            not draft.get("test_point_ids") or not set(draft["test_point_ids"]) <= selected
+            for draft in drafts
+        ):
+            raise ValueError("planning_selection_invalid")
+
     def persist_workspace_previews(self, connection, job, drafts):
         """Upsert validated batch previews without making them adoptable."""
+        self._assert_point_scope(connection, job, drafts)
         conversation_id = UUID(str(job["input_payload"]["conversation_id"]))
         now = datetime.now(UTC)
         existing = {
@@ -1599,6 +1627,7 @@ class JobStore:
         raw_conversation_id = job["input_payload"].get("conversation_id")
         if not raw_conversation_id:
             return []
+        self._assert_point_scope(connection, job, drafts)
         conversation_id = UUID(str(raw_conversation_id))
         planning = job["input_payload"].get("confirmed_plan") or {}
         # A regeneration can replace earlier generated rows only within its
@@ -1620,6 +1649,22 @@ class JobStore:
                 self._workspace_accepts_job(conversation_id, job)
             ).exists(),
         ]
+        # A new confirmation of the same operation supersedes its previous
+        # brief, including points outside this partial generation. Keep their
+        # snapshots intact for history, but never offer them for adoption.
+        operation = job["input_payload"].get("conversation_operation_id")
+        version = job["input_payload"].get("confirmed_test_brief_version")
+        if planning and operation and version:
+            source = generation_jobs.c.input_payload
+            superseded = select(generation_jobs.c.id).where(
+                source["conversation_operation_id"].astext == str(operation),
+                source["confirmed_test_brief_version"].as_integer() < version,
+            )
+            connection.execute(
+                update(workspace_candidates)
+                .where(*archive_filter, workspace_candidates.c.generation_job_id.in_(superseded))
+                .values(status="archived", included=False, updated_at=datetime.now(UTC))
+            )
         if planning.get("generation_budget", {}).get("preserve_existing"):
             archive_filter.append(workspace_candidates.c.generation_job_id == job["id"])
         elif planning:

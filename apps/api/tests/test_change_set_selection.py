@@ -468,7 +468,7 @@ def test_candidate_commit_cannot_bypass_pending_ai_review(monkeypatch):
     conversation = Conversation(
         id=uuid4(), collection_id=uuid4(), account_id=uuid4(), space_id=uuid4(), context={}
     )
-    candidate = SimpleNamespace(id=uuid4(), ref="TC-002", generation_job_id=None)
+    candidate = SimpleNamespace(id=uuid4(), ref="TC-002", generation_job_id=None, version=1)
     change = SimpleNamespace(
         items=[{"ref": "TC-002", "target_type": "candidate", "status": "ready"}]
     )
@@ -479,7 +479,9 @@ def test_candidate_commit_cannot_bypass_pending_ai_review(monkeypatch):
     monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
     with pytest.raises(HTTPException) as error:
         conversations.commit_workspace_candidates(
-            conversation.id, WorkspaceCandidateCommitRequest(), SimpleNamespace(id=uuid4()), db
+            conversation.id, WorkspaceCandidateCommitRequest(
+                candidate_ids=[candidate.id], candidate_versions={candidate.id: candidate.version}
+            ), SimpleNamespace(id=uuid4()), db
         )
     assert error.value.status_code == 409
     assert error.value.detail == "candidate_changes_need_review"

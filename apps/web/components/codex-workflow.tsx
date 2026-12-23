@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
-import { ChevronDown, Workflow, ArrowUpRight, ListChecks, ClipboardCheck } from "lucide-react";
+import { useState } from "react";
+import { ArrowUpRight, ListChecks, ClipboardCheck } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { usePointScope, WorkspacePlanTree } from "@/components/workspace-plan-tree";
+import { usePointScope } from "@/lib/use-point-scope";
+import { WorkspacePlanTree } from "@/components/workspace-plan-tree";
 import type { ContextMode, ConversationDto, WorkbenchAction } from "@/lib/casepilot-api";
 
 type Pin = { ref: string; version: string; title: string };
@@ -102,16 +103,14 @@ export function CoveragePlan({ report, selectionVersion, disabled, onGenerate }:
   </section>;
 }
 
-export function CodexWorkflow({ contextControl, readyMode, quickAction, requestedCaseCount, onCaseCount, expanded, onToggle, instructions, workspace, disabled, selected, included, onAction,
-  onCommit, onPlaylist, onTask, pending, onList, onMatches, selectionVersion, hasExcel }: {
-  contextControl?: ReactNode; readyMode?: ContextMode; hasExcel: boolean;
-  quickAction?: "generate";
+export function CaseActions({ onDismiss, readyMode, requestedCaseCount, onCaseCount, instructions, workspace, disabled, selected, included, onAction,
+  onCommit, onPlaylist, onTask, pending, onMatches, selectionVersion, hasExcel }: {
+  onDismiss: () => void; readyMode?: ContextMode; hasExcel: boolean;
   requestedCaseCount?: number; onCaseCount?: (count?: number) => void;
-  expanded: boolean; onToggle: () => void;
   instructions: string; workspace: ConversationDto; selectionVersion: number; disabled: boolean; selected: number; included: number;
   onAction: (action: WorkbenchAction, content: string) => void;
   onCommit: () => void; onPlaylist: () => void;
-  onTask: (id: string, description: string) => void; pending: boolean; onList: () => void; onMatches: () => void;
+  onTask: (id: string, description: string) => void; pending: boolean; onMatches: () => void;
 }) {
   const { pick } = useI18n();
   const flow = workspaceFlow(workspace);
@@ -131,11 +130,11 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
   const current = groups.find(group => group.actions.includes(last?.replace(/^prepare_/, "") ?? "")) ?? groups[0];
   const [tab, setTab] = useState("");
   const group = groups.find(item => item.id === tab) ?? current;
-  const showCountPicker = expanded && group.id === "draft";
   const [confirming, setConfirming] = useState(false);
   const reviewRows = workspace.candidates.filter(row => row.included);
   const [text, setText] = useState("");
   const run = (action: WorkbenchAction, prompt: string) => {
+    onDismiss();
     onAction(action, [prompt, instructions.trim()].filter(Boolean).join("\n"));
   };
   const playlist = flow.playlist;
@@ -143,23 +142,12 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
   const open = (id: string) => {
     setTab(id);
     setConfirming(false);
-    if (id === "review") onList();
   };
-  return <section className="codex-flow" aria-label={pick("Case workflow", "用例工作流")}>
-    <div className="flow-heading">
-      <button className="flow-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
-        <Workflow size={16} />{pick("Case workflow", "用例工作流")}<ChevronDown size={14} />
-      </button>
-      {!expanded && quickAction === "generate" && <button type="button" className="flow-pack" disabled={disabled}
-        onClick={() => run("generate", pick("Draft cases using the attached requirements", "依据附件和以下需求生成待审用例"))}>
-        {pick("From files", "用附件生成")}
-      </button>}
-      {contextControl}
-    </div>
-    {expanded && <nav>{groups.map(item => <button key={item.id} type="button" aria-pressed={item === group}
-      onClick={() => open(item.id)}>{item.label}</button>)}</nav>}
-    {onCaseCount && (showCountPicker || requestedCaseCount !== undefined) && <div className="flow-draft-count">
-      {showCountPicker ? <label>
+  return <section className="codex-flow" aria-label={pick("Case actions", "用例操作")}>
+    <nav>{groups.map(item => <button key={item.id} type="button" aria-pressed={item === group}
+      onClick={() => open(item.id)}>{item.label}</button>)}</nav>
+    {onCaseCount && group.id === "draft" && <div className="flow-draft-count">
+      <label>
         {pick("New drafts", "本次新增")}
         <select disabled={disabled} value={requestedCaseCount ?? ""}
           onChange={event => onCaseCount(event.target.value ? Number(event.target.value) : undefined)}>
@@ -167,81 +155,85 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
           {Array.from({ length: 20 }, (_, i) =>
             <option key={i} value={i + 1}>{pick(String(i + 1), `${i + 1} 条`)}</option>)}
         </select>
-      </label> : <span>{pick(`Next workflow run · ${requestedCaseCount} new drafts`, `下次工作流生成 · 新增 ${requestedCaseCount} 条候选`)}</span>}
-      {showCountPicker && <small>{pick("Drafts only", "仅生成候选")}</small>}
+      </label>
+      <small>{pick("Drafts only", "仅生成候选")}</small>
       {requestedCaseCount !== undefined && <button type="button" disabled={disabled} onClick={() => onCaseCount()}
         aria-label={pick("Clear new draft count", "清空本次新增数量")}>{pick("Clear", "清空")}</button>}
     </div>}
-    {expanded && <>
-      <div className="flow-controls">
-        {group.id === "draft" && <button disabled={disabled || (!instructions.trim() && readyMode !== "requirement")}
-          onClick={() => run("generate", pick("Draft cases for this requirement", "根据以下需求生成待审用例"))}>{readyMode === "requirement" && !instructions.trim() ? pick("Generate from Context", "按 Context 生成") : pick("From requirements", "需求生成")}</button>}
-        {group.id === "draft" && <>
-          <button disabled={disabled} onClick={() => run("search", pick("Find related existing cases", "查找相关的已有用例"))}>{pick("Search library", "检索已有用例")}</button>
-          <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>{pick("Analyze coverage", "分析覆盖缺口")}</button>
-        </>}
-        {group.id === "coverage" && <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>
-          {report ? pick("Reanalyze", "重新分析") : pick("Analyze coverage", "分析覆盖缺口")}</button>}
-        {group.id === "coverage" && <button disabled={disabled || !!warning || !count} onClick={() => run("fill_gaps", instruction)}>
-          {pick("Fill gaps", "补充生成")} · {count}</button>}
-        {hasExcel && group.id === "draft" && <button disabled={disabled}
-          onClick={() => run("reference_excel", pick("Draft new cases from Excel examples", "参考 Excel 中的用例生成新候选，保留原始示例"))}>
-          {pick("From Excel", "Excel 参考生成")}</button>}
-        {selected > 0 && (group.id === "draft" || group.id === "review") && <button disabled={disabled}
-          onClick={() => run("reference", pick("Generate new drafts from selected examples", "参考选中用例生成新的候选，保留原用例"))}>
-          {pick("Use as reference", "参考生成")} · {selected}</button>}
-        {group.id === "review" && !confirming && workspace.candidates.length > 0 && <>
-          <button onClick={() => { setConfirming(true); onList(); }}>{pick("Review", "核对入库")}</button>
-        </>}
-        {group.id === "review" && confirming && workspace.candidates.length > 0 && <button disabled={disabled || !included} onClick={onCommit}>{pick("Confirm adoption", "确认入库")} · {included}</button>}
-        {group.id === "execute" && !!flow.adopted?.length && <button disabled={disabled || pending}
-          onClick={onPlaylist}>{pick("Create Playlist from last adoption", "用上次入库用例创建 Playlist")} · {flow.adopted.length}</button>}
-        {group.id === "execute" && <Link href="/playlists">{pick("Manage Playlists", "管理 Playlist")} ↗</Link>}
-        {playlist && group.id === "execute" && !pending && <>
-          <input aria-label={pick("Task description", "任务描述")} placeholder={playlist.label} value={text} onChange={e => setText(e.target.value)} />
-          <button disabled={disabled} onClick={() => onTask(playlist.resource_id, text.trim() || playlist.label)}>{pick("Preview task", "预览执行任务")}</button>
-        </>}
-      </div>
-      {group.id === "draft" && !!flow.matches?.length && <button type="button" onClick={onMatches}>
-        {pick("View matches in workspace", "在工作区查看检索结果")} · {flow.matches.length}
-      </button>}
-      {group.id === "draft" && flow.matches?.length === 0 && <small>{pick("No matches in scope", "当前范围内没有匹配用例")}</small>}
-      {group.id === "coverage" && warning && <small>{warning}</small>}
-      {group.id === "coverage" && report && <details open><summary>{pick("Compared", "已比对")} {report.observed_count} {pick("cases", "条用例")}
-        {report.partial_search && pick(" · Limited results", " · 检索结果不完整，结论仅适用于已读用例")}</summary>
-        {report.points.map(point => <div key={point.id}><b data-status={point.status}>{names[point.status]}</b>
-          <span>{point.point} · {point.reason}<small>{report.sources.filter(row => point.refs.includes(row.ref)).map(row => row.title).join(" / ")}</small></span></div>)}</details>}
-      {group.id === "review" && !workspace.candidates.length && <small>{pick("Generate drafts first.", "生成候选后即可审阅。")}</small>}
-      {group.id === "review" && !confirming && workspace.candidates.length > 0 && <small>{pick("Describe the draft and your changes in chat.", "直接在对话中说明要修改的候选和内容。")}</small>}
-      {group.id === "review" && !confirming && flow.last_edits?.map((item, index) => <small key={index}>{item.title} · v{item.version} · {item.changed_fields.map(k => pick(k, fields[k] ?? k)).join(" / ")}</small>)}
-      {group.id === "review" && confirming && (reviewRows.length ? <details open>
-        <summary>{pick("Review selected versions before saving", "核对将要入库的版本与预期")}</summary>
-        {reviewRows.map(({id, version, snapshot}) => <div key={id}>
-          <span><strong>{snapshot.title}</strong> · v{version} · {snapshot.priority}
-            {snapshot.preconditions.length > 0 && <small>{snapshot.preconditions.join(" / ")}</small>}
-            {snapshot.steps.map((step, i) => <small key={i}>{i + 1}. {step.action} → {step.expected}</small>)}
-          </span></div>)}
-      </details> : <small>{flow.adopted?.map(row => row.title).join(" / ") ||
-        pick("No drafts included", "暂无勾选入库的候选")}</small>)}
-      {group.id === "execute" && !flow.adopted?.length && !playlist && <small>{pick("Choose official cases in the list, then create a Playlist.", "在列表勾选正式用例，点击创建 Playlist。")}</small>}
-      {group.id === "execute" && !!flow.adopted?.length && !playlist && !task && <small>{pick("Create a Playlist first.", "先确认创建 Playlist，再预览执行任务。")}</small>}
-      {events.length > 1 && <details className="flow-log">
-        <summary>{pick("Activity", "操作记录")} · {events.length}</summary>
-        {events.slice().reverse().map(event => {
-          const kind = event.kind.replace(/^prepare_/, "");
-          const action = groups.find(item => item.actions.includes(kind))?.label ?? kind;
-          const label = event.kind === "preview_points" ? pick("Test points", "测试点") :
-            event.kind === "regenerate" ? pick("Regenerated", "重新生成") :
-            event.kind === "reference" ? pick("From reference", "参考生成") :
-            event.kind === "fill_gaps" ? pick("Filled gaps", "补充生成") : action;
-          return <div key={event.at}><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
-            <span>{event.kind.startsWith("prepare_") && pick("Preview ", "预览")}{label} · {event.count}</span></div>;
-        })}
-      </details>}
-    </>}
-    {(playlist || task) && <div className="flow-receipts">
-      {playlist && <a href={`/playlists/${encodeURIComponent(playlist.resource_id)}`}><ListChecks size={18} /><span>Playlist · {playlist.case_count}<strong>{playlist.label}</strong></span><ArrowUpRight size={15} /></a>}
-      {task && <a href={`/executions/tasks/${encodeURIComponent(task.resource_id)}`}><ClipboardCheck size={18} /><span>{pick("Task created", "已创建任务")} · {task.case_count}<strong>{task.label}</strong></span><ArrowUpRight size={15} /></a>}
-    </div>}
+    <div className="flow-controls">
+      {group.id === "draft" && <button disabled={disabled || (!instructions.trim() && readyMode !== "requirement")}
+        onClick={() => run("generate", pick("Draft cases for this requirement", "根据以下需求生成待审用例"))}>{readyMode === "requirement" && !instructions.trim() ? pick("Generate from Context", "按 Context 生成") : pick("From requirements", "需求生成")}</button>}
+      {group.id === "draft" && <>
+        <button disabled={disabled} onClick={() => run("search", pick("Find related existing cases", "查找相关的已有用例"))}>{pick("Search library", "检索已有用例")}</button>
+        <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>{pick("Analyze coverage", "分析覆盖缺口")}</button>
+      </>}
+      {group.id === "coverage" && <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>
+        {report ? pick("Reanalyze", "重新分析") : pick("Analyze coverage", "分析覆盖缺口")}</button>}
+      {group.id === "coverage" && <button disabled={disabled || !!warning || !count} onClick={() => run("fill_gaps", instruction)}>
+        {pick("Fill gaps", "补充生成")} · {count}</button>}
+      {hasExcel && group.id === "draft" && <button disabled={disabled}
+        onClick={() => run("reference_excel", pick("Draft new cases from Excel examples", "参考 Excel 中的用例生成新候选，保留原始示例"))}>
+        {pick("From Excel", "Excel 参考生成")}</button>}
+      {selected > 0 && (group.id === "draft" || group.id === "review") && <button disabled={disabled}
+        onClick={() => run("reference", pick("Generate new drafts from selected examples", "参考选中用例生成新的候选，保留原用例"))}>
+        {pick("Use as reference", "参考生成")} · {selected}</button>}
+      {group.id === "review" && !confirming && workspace.candidates.length > 0 && <>
+        <button onClick={() => setConfirming(true)}>{pick("Review", "核对入库")}</button>
+      </>}
+      {group.id === "review" && confirming && workspace.candidates.length > 0 && <button disabled={disabled || !included} onClick={() => { onDismiss(); onCommit(); }}>{pick("Confirm adoption", "确认入库")} · {included}</button>}
+      {group.id === "execute" && !!flow.adopted?.length && <button disabled={disabled || pending}
+        onClick={() => { onDismiss(); onPlaylist(); }}>{pick("Create Playlist from last adoption", "用上次入库用例创建 Playlist")} · {flow.adopted.length}</button>}
+      {group.id === "execute" && <Link href="/playlists">{pick("Manage Playlists", "管理 Playlist")} ↗</Link>}
+      {playlist && group.id === "execute" && !pending && <>
+        <input aria-label={pick("Task description", "任务描述")} placeholder={playlist.label} value={text} onChange={e => setText(e.target.value)} />
+        <button disabled={disabled} onClick={() => { onDismiss(); onTask(playlist.resource_id, text.trim() || playlist.label); }}>{pick("Preview task", "预览执行任务")}</button>
+      </>}
+    </div>
+    {group.id === "draft" && !!flow.matches?.length && <button type="button" onClick={() => { onDismiss(); onMatches(); }}>
+      {pick("View matches in workspace", "在工作区查看检索结果")} · {flow.matches.length}
+    </button>}
+    {group.id === "draft" && flow.matches?.length === 0 && <small>{pick("No matches in scope", "当前范围内没有匹配用例")}</small>}
+    {group.id === "coverage" && warning && <small>{warning}</small>}
+    {group.id === "coverage" && report && <details open><summary>{pick("Compared", "已比对")} {report.observed_count} {pick("cases", "条用例")}
+      {report.partial_search && pick(" · Limited results", " · 检索结果不完整，结论仅适用于已读用例")}</summary>
+      {report.points.map(point => <div key={point.id}><b data-status={point.status}>{names[point.status]}</b>
+        <span>{point.point} · {point.reason}<small>{report.sources.filter(row => point.refs.includes(row.ref)).map(row => row.title).join(" / ")}</small></span></div>)}</details>}
+    {group.id === "review" && !workspace.candidates.length && <small>{pick("Generate drafts first.", "生成候选后即可审阅。")}</small>}
+    {group.id === "review" && !confirming && workspace.candidates.length > 0 && <small>{pick("Describe the draft and your changes in chat.", "直接在对话中说明要修改的候选和内容。")}</small>}
+    {group.id === "review" && !confirming && flow.last_edits?.map((item, index) => <small key={index}>{item.title} · v{item.version} · {item.changed_fields.map(k => pick(k, fields[k] ?? k)).join(" / ")}</small>)}
+    {group.id === "review" && confirming && (reviewRows.length ? <details open>
+      <summary>{pick("Review selected versions before saving", "核对将要入库的版本与预期")}</summary>
+      {reviewRows.map(({id, version, snapshot}) => <div key={id}>
+        <span><strong>{snapshot.title}</strong> · v{version} · {snapshot.priority}
+          {snapshot.preconditions.length > 0 && <small>{snapshot.preconditions.join(" / ")}</small>}
+          {snapshot.steps.map((step, i) => <small key={i}>{i + 1}. {step.action} → {step.expected}</small>)}
+        </span></div>)}
+    </details> : <small>{flow.adopted?.map(row => row.title).join(" / ") ||
+      pick("No drafts included", "暂无勾选入库的候选")}</small>)}
+    {group.id === "execute" && !flow.adopted?.length && !playlist && <small>{pick("Choose official cases in the list, then create a Playlist.", "在列表勾选正式用例，点击创建 Playlist。")}</small>}
+    {group.id === "execute" && !!flow.adopted?.length && !playlist && !task && <small>{pick("Create a Playlist first.", "先确认创建 Playlist，再预览执行任务。")}</small>}
+    {events.length > 1 && <details className="flow-log">
+      <summary>{pick("Activity", "操作记录")} · {events.length}</summary>
+      {events.slice().reverse().map(event => {
+        const kind = event.kind.replace(/^prepare_/, "");
+        const action = groups.find(item => item.actions.includes(kind))?.label ?? kind;
+        const label = event.kind === "preview_points" ? pick("Test points", "测试点") :
+          event.kind === "regenerate" ? pick("Regenerated", "重新生成") :
+          event.kind === "reference" ? pick("From reference", "参考生成") :
+          event.kind === "fill_gaps" ? pick("Filled gaps", "补充生成") : action;
+        return <div key={event.at}><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
+          <span>{event.kind.startsWith("prepare_") && pick("Preview ", "预览")}{label} · {event.count}</span></div>;
+      })}
+    </details>}
   </section>;
+}
+
+export function CaseActionReceipts({ flow }: { flow: Flow }) {
+  const { pick } = useI18n();
+  const { playlist, execute_task: task } = flow;
+  if (!playlist && !task) return null;
+  return <div className="flow-receipts">
+    {playlist && <a href={`/playlists/${encodeURIComponent(playlist.resource_id)}`}><ListChecks size={18} /><span>Playlist · {playlist.case_count}<strong>{playlist.label}</strong></span><ArrowUpRight size={15} /></a>}
+    {task && <a href={`/executions/tasks/${encodeURIComponent(task.resource_id)}`}><ClipboardCheck size={18} /><span>{pick("Task created", "已创建任务")} · {task.case_count}<strong>{task.label}</strong></span><ArrowUpRight size={15} /></a>}
+  </div>;
 }

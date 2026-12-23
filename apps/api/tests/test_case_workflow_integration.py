@@ -138,7 +138,10 @@ async def test_analysis_to_candidates_keeps_history_and_blocks_overlapping_messa
             preview_id = preview["candidate_history"][0]["id"]
             assert preview["candidate_history"][0]["status"] == "generating"
             blocked = await client.post(
-                f"/api/v1/workspaces/{workspace_id}/candidates/commit", json={}
+                f"/api/v1/workspaces/{workspace_id}/candidates/commit", json={
+                    "candidate_ids": [preview_id],
+                    "candidate_versions": {preview_id: preview["candidate_history"][0]["version"]},
+                }
             )
             assert blocked.status_code == 409
             with store.connection() as connection:
@@ -172,7 +175,10 @@ async def test_analysis_to_candidates_keeps_history_and_blocks_overlapping_messa
             assert result["operation_history"][1]["status"] == "awaiting_confirmation"
             assert result["operation_history"][1]["payload"]["source_operation_id"] == operation_id
             committed = await client.post(
-                f"/api/v1/workspaces/{workspace_id}/candidates/commit", json={}
+                f"/api/v1/workspaces/{workspace_id}/candidates/commit", json={
+                    "candidate_ids": [preview_id],
+                    "candidate_versions": {preview_id: result["candidates"][0]["version"]},
+                }
             )
             assert committed.status_code == 200, committed.text
             result = (await client.get(f"/api/v1/conversations/{workspace_id}")).json()

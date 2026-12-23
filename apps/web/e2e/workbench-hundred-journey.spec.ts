@@ -157,7 +157,7 @@ test("百条用例从对话生成到跨批多轮改写、入库与参考生成",
   }
   const snapshot = (name: string) => save(name, drafts.map(d => ({ ...content(d.snapshot), version: d.version })).sort(byKey));
   snapshot("original");
-  await openCaseView(page, "list");
+  await openCaseView(page, "list", "drafts");
   await expect(rows).toHaveCount(100);
   await expect(filter.locator('[type="search"]')).toBeVisible();
   await capture("合并查看 100 条", "列表汇总 5 批共 100 条，覆盖 10 个模块，每模块 10 条，编号和候选引用均无重复。");
@@ -172,7 +172,7 @@ test("百条用例从对话生成到跨批多轮改写、入库与参考生成",
   await inspector.getByRole("button", { name: "关闭用例详情" }).click();
   await clear.click();
   await expect(rows).toHaveCount(100);
-  await openCaseView(page, "map");
+  await openCaseView(page, "map", "drafts");
   const map = page.locator(".case-mind-map");
   // At 100 cases React Flow virtualizes the map. Check the navigator and actual focus.
   const mapStatus = map.locator('.case-map-search [role="status"]');
@@ -261,7 +261,7 @@ test("百条用例从对话生成到跨批多轮改写、入库与参考生成",
   await send("清空已选用例");
   await expect(filter.getByRole("button", { name: "清空改写和参考选择" })).toHaveCount(0);
   await page.reload();
-  await active("用例列表");
+  await openCaseView(page, "list", "drafts");
   await expect(rows).toHaveCount(100);
   expect((await read()).candidates).toEqual(drafts);
   expect(await formal()).toHaveLength(0);

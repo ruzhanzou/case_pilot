@@ -123,3 +123,22 @@ test("Codex notes belong to the generating batch and never certify an edited dra
   assert.equal(group.status, "not_assessed");
   assert.deepEqual(group.notes.map(note => note.message), ["Check boundaries", "Review expected text"]);
 });
+
+
+test("revision notes follow the exact saved versions alongside generation notes", () => {
+  const draft = { ...candidates[0], version: 2, snapshot: { ...candidates[0].snapshot, title: "锁定规则" } };
+  const receipt = (id: string, version: number, note: string) => ({
+    id: note, role: "assistant", status: "completed", metadata: { codex_work: {
+      type: "generation", mode: "rewrite", edits: [{ id, version }], review_notes: [note, note],
+    } },
+  });
+  const history = { ...conversation, messages: [
+    receipt(draft.id, 1, "旧版说明"), receipt("other", 2, "其他候选"), receipt(draft.id, 2, "核对时间阈值"),
+  ] } as unknown as ConversationDto;
+  const html = renderToStaticMarkup(createElement(I18nProvider, null,
+    createElement(CandidateReviewNotice, { conversation: history, candidates: [draft], expanded: true })));
+  assert.match(html, /Unverified/);
+  assert.match(html, /锁定规则 · V2/);
+  assert.equal(html.split("核对时间阈值").length, 2);
+  assert.doesNotMatch(html, /旧版说明|其他候选/);
+});

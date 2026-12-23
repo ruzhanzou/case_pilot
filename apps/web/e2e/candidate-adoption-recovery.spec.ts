@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import * as XLSX from "xlsx";
 import { expect, test, type Page } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 import type { ConversationDto } from "../lib/casepilot-api";
 
 const api = (process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000") + "/api/v1";
@@ -31,11 +32,49 @@ async function generateDrafts(page: Page) {
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/workbench/conversations/" + thread.id);
   const results = page.getByRole("region", { name: "候选结果" });
-  const choose = results.getByRole("button", { name: /^选择 .*用于 AI 改写或参考/ }).first();
+  const choose = results.getByRole("button", { name: /^加入对话 · / }).first();
   const adopt = results.getByRole("button", { name: "纳入正式集合（2）" });
   await expect(adopt).toBeEnabled();
   return { thread, read, formal, choose, adopt };
 }
+
+test("生成和勾选不会入库，分批采纳后集合只显示已采纳的用例", async ({ page }) => {
+  const { read, formal } = await generateDrafts(page);
+  const [first, other] = (await read()).candidates;
+  const rows = page.locator(".principle-case-row");
+  await openCaseView(page, "list");
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator(".case-view-count")).toContainText("0 条用例");
+  await expect(page.locator(".principle-case-list")).toContainText("采纳候选后");
+  await openCaseView(page, "list", "drafts");
+  await expect(rows).toHaveCount(2);
+  const saved = page.waitForResponse(response => response.request().method() === "PATCH" &&
+    response.url().endsWith("/workspace-candidates/" + other.id));
+  await page.locator(`[data-case-id="${other.id}"] .draft-choice`).getByRole("checkbox").last().uncheck();
+  expect((await saved).ok()).toBe(true);
+  expect(await formal()).toEqual([]);
+  const committed = page.waitForResponse(response => response.request().method() === "POST" &&
+    response.url().endsWith("/candidates/commit"));
+  await page.getByRole("button", { name: "采纳入库 1 条", exact: true }).click();
+  const result = await committed;
+  expect(result.ok()).toBe(true);
+  const [adopted] = await result.json();
+  expect(adopted.title).toBe(first.snapshot.title);
+  expect(await formal()).toEqual([adopted]);
+  await expect.poll(async () => (await read()).candidates.map(row => row.id)).toEqual([other.id]);
+  await expect(page.getByText(/已采纳 1 条候选用例.*剩余 1 条待审阅/)).toBeVisible();
+  await page.reload();
+  await openCaseView(page, "list");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveAttribute("data-case-id", adopted.id);
+  await expect(page.locator(".case-view-count")).toContainText("1 条用例");
+  await openCaseView(page, "map");
+  await expect(page.locator(".case-map-node--case")).toHaveCount(1);
+  await openCaseView(page, "list", "drafts");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveAttribute("data-case-id", other.id);
+  await expect(rows.locator(".draft-choice").getByRole("checkbox").last()).not.toBeChecked();
+});
 
 for (const mode of ["取消选择并丢失回执", "保留选择并手动核对", "保留选择并联网自动核对"]) {
   test(`候选入库独立于改写选择，刷新后可继续，${mode}`, async ({ page }) => {

@@ -193,7 +193,11 @@ async def test_missing_plan_correction_preserves_full_goal_through_real_worker_a
         await asyncio.to_thread(tasks.generate_test_cases.run, generation_job)
         assert (await execute(event_id(state["id"], "job_completed", source_id=generation_job)))[
             "status"] == "waiting_approval"
-        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={})
+        rows = (await client.get(f"/api/v1/conversations/{cid}")).json()["candidates"]
+        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={
+            "candidate_ids": [row["id"] for row in rows],
+            "candidate_versions": {row["id"]: row["version"] for row in rows},
+        })
         assert adopted.status_code == 200, adopted.text
         assert (await execute(event_id(state["id"], "approval_completed",
                                        source_id=generation_job)))["status"] == "active"

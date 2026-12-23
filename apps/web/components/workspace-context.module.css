@@ -42,3 +42,7 @@
 .sections section { min-width: 0; overflow-wrap: anywhere; border-top: 1px solid #e8edf5; padding-top: 10px; }
 .sections section h4 { margin: 0; color: #334155; font-size: 13px; }
 .sections section ul { margin: 6px 0; padding-inline-start: 18px; }
+.impact > div { padding: 10px 0; border-bottom: 1px solid #e4eaf2; }
+.impact > div button { color: #1d4ed8; padding: 0; border: none; text-align: left; }
+.impact > div small { white-space: nowrap; }
+.impact > div p { color: #526079; font-size: 12px; }

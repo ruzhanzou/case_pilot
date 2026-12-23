@@ -70,11 +70,11 @@ async function mockWorkspace(page: Page) {
   return { requests, writes, source, workspace };
 }
 
-test("ordinary chat routes tool results to query and review, with an empty disabled Context", async ({ page }, info) => {
+test("ordinary chat routes tool results to query and review, with Context Build off and no published requirements", async ({ page }, info) => {
   const { requests, writes, source } = await mockWorkspace(page);
   await page.goto("/workbench/collections/books");
   const nav = page.locator(".principle-viewbar");
-  await expect(nav.getByRole("button")).toHaveText(["测试用例", "用例工作区", "上传文件", "Context"], { useInnerText: true });
+  await expect(nav.getByRole("button")).toHaveText(["测试用例", "测试设计", "用例工作区", "上传文件", "Context"], { useInnerText: true });
   const filters = page.locator(".workbench-case-filter");
   await expect(filters.getByRole("group", { name: "按用例标签筛选" })).toHaveCount(0);
   await expect(filters.getByRole("button", { name: "审阅所选用例" })).toHaveCount(0);
@@ -89,7 +89,11 @@ test("ordinary chat routes tool results to query and review, with an empty disab
   await page.getByRole("tab", { name: "用例脑图" }).press("Home");
   await expect(list).toHaveAttribute("aria-selected", "true");
   await nav.getByRole("button", { name: "Context", exact: true }).click();
-  await expect(page.getByLabel("Context Pack", { exact: true })).toBeEmpty();
+  const pack = page.getByLabel("Context Pack", { exact: true });
+  await expect(pack.getByRole("switch", { name: /Context Build/ })).not.toBeChecked();
+  await expect(pack).toContainText("共享需求 · 尚未发布");
+  await expect(pack).toContainText("新设计仅使用本轮需求");
+  await expect(pack).toContainText("0 份长期资料");
   const chat = page.getByRole("textbox", { name: "对话消息" });
   await expect(page.locator(".workbench-composer-hint")).toHaveCount(0);
   await chat.fill(question);
@@ -176,13 +180,13 @@ test("a result from the landing conversation opens its own tab despite a saved l
   await expect(page).toHaveURL(/\/workbench\/conversations\/conversation$/);
 });
 
-test("the workflow generation shortcut opens the returned batch for review", async ({ page }) => {
+test("the generation shortcut in Tools opens the returned batch for review", async ({ page }) => {
   const { requests } = await mockWorkspace(page);
   await page.goto("/workbench/conversations/conversation");
   await page.getByRole("button", { name: "关闭工作区" }).click();
-  const flow = page.getByRole("region", { name: "用例工作流" });
-  await flow.getByRole("button", { name: "用例工作流" }).click();
   await page.getByRole("textbox", { name: "对话消息", exact: true }).fill(instruction);
+  await page.getByRole("button", { name: "工具", exact: true }).click();
+  const flow = page.getByRole("region", { name: "用例操作" });
   await flow.getByRole("button", { name: "需求生成", exact: true }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "候选结果" })).toContainText("拒绝重复预约");

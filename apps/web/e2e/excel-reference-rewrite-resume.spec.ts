@@ -1,3 +1,4 @@
+import { candidateCommitPayload } from "../lib/candidate-adoption";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Synthetic real-provider QA evidence. */
 import {expect,test} from '@playwright/test';
 import { expectExcelRewrite } from './expect-excel-rewrite';
@@ -56,7 +57,7 @@ test('confirmed Excel reference changes existing candidate actions and retains b
   await page.getByRole('button',{name:'查看更新后的候选',exact:true}).click();
   await expectExcelRewrite(page);
   await page.screenshot({path:info.outputPath('completed.png'),fullPage:true});
-  await post(`/workspaces/${cid}/candidates/commit`,{candidate_ids:state.candidates.map((c:any)=>c.id)});
+  await post(`/workspaces/${cid}/candidates/commit`,candidateCommitPayload(state.candidates));
   const final=await get(`/conversations/${cid}`);const cases=await get(`/collections/${collection.id}/test-cases`);
   expect(cases).toHaveLength(2);const points=before.flatMap((c:any)=>c.snapshot.test_point_ids);
   for(const c of cases){const links=final.planning_case_links.filter((l:any)=>l.test_case_id===c.id);expect(links.length).toBeGreaterThan(0);for(const l of links){expect(points).toContain(l.test_point_id);expect(l.revision_id).toBe(c.current_revision_id);expect(l.stale).toBe(false);}}

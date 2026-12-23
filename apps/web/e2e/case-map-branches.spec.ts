@@ -35,12 +35,12 @@ for (const locale of ['en', 'zh-CN']) test(`display branches split a flat module
     await route.fulfill({ json: data });
   });
   await page.goto('/workbench/conversations/thread');
-  await openCaseView(page, 'list');
+  await openCaseView(page, 'list', 'drafts');
   await page.locator('[data-case-id="draft-6"] > button').first().click();
   await expect(page.locator('.principle-inspector')).toBeVisible();
   await page.locator('.principle-inspector').press('Escape');
   await expect(page.locator('.principle-inspector')).toBeHidden();
-  await openCaseView(page, 'map');
+  await openCaseView(page, 'map', 'drafts');
   const map = page.locator('.case-mind-map');
   const groups = map.locator('.case-map-node--group');
   await expect(groups).toHaveCount(9);

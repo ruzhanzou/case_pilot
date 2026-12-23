@@ -150,3 +150,27 @@
   .plan .levels button { min-height: 34px; }
 }
 @media (prefers-reduced-motion: reduce) { .plan .card { transition: none; } }
+
+/* The design inspector follows the point even while a child case has keyboard focus. */
+.plan[data-design] .surface {
+  background: radial-gradient(circle, #dfe7f3 .8px, transparent 1px) 0 0 / 18px 18px, #fbfcfe;
+  border: 1px solid #e3eaf4; border-radius: 10px;
+}
+.plan[data-design] .item[data-kind=point] > .card {
+  background: white; border: 1px solid #dfe7f2; box-shadow: 0 1px 2px #1a345008;
+}
+.plan[data-design] .item[data-kind=point][aria-current=true] > .card {
+  border-color: #749cf2; background: #eff5ff; color: #173e93;
+}
+.plan[data-design] .item[data-kind=feature] > .card { background: #edf2fa; }
+.plan[data-design] .item[data-kind=point] .body { font-size: 13px; }
+.plan[data-design] .item[data-kind=point] .code { font-weight: 600; }
+.badge { border-radius: 5px; padding: 2px 6px; color: #536780; background: #eef2f7; font-size: 12px; white-space: nowrap; }
+.badge[data-tone=covered], .state[data-state=adopted] { color: #087657; background: #e1f6ed; }
+.badge[data-tone=pending] { color: #966007; background: #fff4db; }
+.badge[data-tone=review], .badge[data-tone=invalid] { color: #a63f29; background: #fff0ea; }
+@container plan (min-width: 680px) {
+  .plan[data-design] .item[data-horizontal=true][data-kind=feature] { grid-template-columns: clamp(140px, 17cqi, 218px) minmax(0,1fr); }
+  .plan[data-design] .item[data-horizontal=true][data-kind=root] > .card { top: min(50%, 230px); }
+  .plan[data-design] .item[data-horizontal=true] { gap: clamp(24px, 3cqi, 48px); }
+}

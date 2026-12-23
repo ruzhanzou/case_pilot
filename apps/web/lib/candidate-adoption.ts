@@ -1,5 +1,14 @@
 import type { ConversationDto, ConversationMessageDto } from "./casepilot-api";
 
+export const maxCandidateAdoption = 2000;
+
+export function candidateCommitPayload(rows: { id: string; version: number }[]) {
+  return {
+    candidate_ids: rows.map(row => row.id),
+    candidate_versions: Object.fromEntries(rows.map(row => [row.id, row.version])),
+  };
+}
+
 export type CandidateAdoption = {
   conversationId: string;
   collectionId: string;

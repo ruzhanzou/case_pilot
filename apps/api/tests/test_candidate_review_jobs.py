@@ -209,3 +209,23 @@ async def test_review_rejects_foreign_invalid_or_mixed_targets_before_enqueue(wo
             setattr(job, field, previous)
         db.commit()
     assert (await client.get(f"{reviews}/latest")).json() is None
+
+
+async def test_latest_includes_other_reviewed_batches_only_for_the_saved_version(workspace):
+    client, url, before, targets = workspace
+    reviews = f"{url}/candidate-reviews"
+    for target in targets:
+        started = await client.post(reviews, json={"candidates": [target]})
+        assert started.status_code == 202, started.text
+        await asyncio.to_thread(tasks.review_candidates.run, started.json()["id"])
+    latest = (await client.get(f"{reviews}/latest")).json()
+    assert latest["reviewed_count"] == latest["total_count"] == 1
+    assert [row["id"] for row in latest["results"]] == [targets[-1]["id"]]
+    assert [row["id"] for row in latest["prior_results"]] == [targets[0]["id"]]
+    assert "snapshot" not in latest["prior_results"][0]
+    first = before["candidates"][0]
+    updated = await client.patch(f"/api/v1/workspace-candidates/{first['id']}", json={
+        "base_version": first["version"], "snapshot": {"title": "更新标题"},
+    })
+    assert updated.status_code == 200, updated.text
+    assert (await client.get(f"{reviews}/latest")).json()["prior_results"] == []

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ConversationDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
-import { aiReviewCandidates, candidateReviewGroups } from "@/lib/candidate-generation-review";
+import { aiReviewCandidates, candidateReviewGroups, revisionReviewNotes } from "@/lib/candidate-generation-review";
 import { CandidateAIReview, type CandidateAIReviewProps } from "@/components/candidate-ai-review";
 import { useI18n } from "@/lib/i18n";
 
@@ -16,7 +16,9 @@ export function CandidateReviewNotice({ conversation, candidates, aiReview, expa
   const groups = candidateReviewGroups(conversation, candidates);
   const targets = aiReview ? aiReviewCandidates(conversation, aiReview.candidates) : [];
   if (!groups.length && !targets.length) return null;
-  const noteCount = groups.reduce((count, group) => count + group.notes.length, 0);
+  const revisions = revisionReviewNotes(conversation, candidates);
+  const noteCount = groups.reduce((count, group) => count + group.notes.length, 0)
+    + revisions.reduce((count, revision) => count + revision.messages.length, 0);
   return <aside role="note" className="task-generation-notes" data-testid="candidate-review-notice">
     {groups.length > 0 && <details open={expanded || groups.some(group => group.notes.some(note => note.severity === "error"))}>
     <summary>{pick("Business content needs independent review", "请复核业务预期和覆盖范围")} · {targets.length > 0 && aiReview?.scope === "all"
@@ -24,6 +26,11 @@ export function CandidateReviewNotice({ conversation, candidates, aiReview, expa
       : pick(`${candidates.length} candidates`, `${candidates.length} 条候选`)}
       {noteCount > 0 && pick(` · Review notes (${noteCount})`, ` · ${noteCount} 条待核对说明`)}</summary>
     <p>{pick("Accepting saves cases; it does not certify business expectations or coverage. Review the content and sources before accepting.", "采纳仅保存用例，不代表业务预期或覆盖已认证。请先审阅内容与原始依据。")}</p>
+    {revisions.map(revision => <details key={revision.key} open>
+      <summary>{pick("Current revision notes", "本轮修改待核对")} · {revision.messages.length}</summary>
+      <p>{revision.edited.map(row => `${row.snapshot.title} · V${row.version}`).join("、")}</p>
+      <ul>{revision.messages.map(message => <li key={message}>{message}</li>)}</ul>
+    </details>)}
     {groups.map(group => <div key={group.key}>
       <p>{group.count} {pick("candidate(s)", "条候选")} · {group.status === "pending_manual"
         ? pick("Pending manual review", "待人工评审")
@@ -35,6 +42,6 @@ export function CandidateReviewNotice({ conversation, candidates, aiReview, expa
       </details>}
     </div>)}
     </details>}
-    {aiReview && targets.length > 0 && <CandidateAIReview key={aiReview.conversationId} {...aiReview} candidates={targets} />}
+    {aiReview && targets.length > 0 && <CandidateAIReview key={[aiReview.conversationId, ...targets.map(row => row.id)].join(":")} {...aiReview} candidates={targets} />}
   </aside>;
 }

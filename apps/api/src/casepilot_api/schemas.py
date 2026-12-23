@@ -519,7 +519,13 @@ class SendAttachments(BaseModel):
     document_ids: list[UUID] = Field(min_length=1, max_length=100)
 
 
+class PointRedesign(BaseModel):
+    version: int = Field(ge=1)
+    point_id: str = Field(pattern=r"^TP-[A-Za-z0-9_-]{1,64}$")
+
+
 class ConversationMessageCreate(BaseModel):
+    redesign: PointRedesign | None = None
     # Omission keeps the conversation choice. "auto" and "off" are explicit resets.
     internal_project_id: str | None = Field(default=None, min_length=1, max_length=80)
     # Omitted by legacy clients. An explicit empty list disables all optional tools.
@@ -570,6 +576,8 @@ class ConversationMessageCreate(BaseModel):
 
     @model_validator(mode="after")
     def count_for_new_cases_only(self):
+        if self.redesign and self.workbench_action != "generate":
+            raise ValueError("redesign_requires_generation")
         if self.requested_case_count is not None and self.workbench_action not in {
             "generate", "reference", "reference_excel",
         }:
@@ -762,6 +770,7 @@ class TestBriefContent(BaseModel):
                         isinstance(point.get(key), str) and point[key].strip()
                         for key in ("id", "title")
                     )
+                    or not isinstance(point.get("executable", True), bool)
                     or not isinstance(point.get("feature_point_ids"), list)
                     or not point.get("feature_point_ids")
                     or not all(isinstance(ref, str) for ref in point["feature_point_ids"])
@@ -951,7 +960,10 @@ class TestBriefCreate(BaseModel):
 
 class TestBriefConfirmRequest(BaseModel):
     reuse_confirmation: Literal["reuse", "fresh"] | None = None
-    selected_test_point_ids: list[str] = Field(default_factory=list, max_length=1000)
+    selected_test_point_ids: list[str] = Field(
+        default_factory=list, min_length=1, max_length=2000,
+        description="Omit for all eligible points. An explicit selection must be nonempty.",
+    )
     version: int = Field(ge=1)
     model_id: str = Field(
         default="auto",
@@ -973,9 +985,29 @@ class WorkspaceCandidateUpdate(BaseModel):
         return self
 
 
+class WorkspaceCandidateInclusionUpdate(BaseModel):
+    expected_collection_id: UUID
+    candidate_versions: dict[UUID, Annotated[int, Field(strict=True, ge=1)]] = Field(
+        min_length=1, max_length=2000
+    )
+    included: bool = Field(strict=True)
+
+
 class WorkspaceCandidateCommitRequest(BaseModel):
-    candidate_versions: dict[UUID, int] = Field(default_factory=dict)
-    candidate_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    """Adopt the exact reviewed versions as one atomic batch of up to 2000 candidates."""
+
+    expected_collection_id: UUID | None = None
+    candidate_ids: list[UUID] = Field(min_length=1, max_length=2000)
+    candidate_versions: dict[UUID, Annotated[int, Field(strict=True, ge=1)]] = Field(
+        min_length=1, max_length=2000
+    )
+
+    @model_validator(mode="after")
+    def require_exact_versions(self) -> "WorkspaceCandidateCommitRequest":
+        if (len(self.candidate_ids) != len(self.candidate_versions)
+                or set(self.candidate_ids) != set(self.candidate_versions)):
+            raise ValueError("candidate_version_conflict")
+        return self
 
 
 class ConversationMessageView(BaseModel):
@@ -1072,6 +1104,7 @@ class CandidateReviewView(BaseModel):
     error_code: str | None
     candidates: list[ReviewedCandidate]
     results: list[CandidateReviewResult]
+    prior_results: list[CandidateReviewResult] = Field(default_factory=list)
 
 
 class ConversationView(BaseModel):

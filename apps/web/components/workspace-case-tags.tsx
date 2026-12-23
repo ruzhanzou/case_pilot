@@ -2,7 +2,7 @@
 
 import { CheckCheck, FileInput, FilePenLine, Repeat2, Sparkles, CircleHelp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import type { CaseOrigin, CaseStage, CaseTagFilter } from "@/lib/workspace-case-tags";
+import { reviewSources, type CaseOrigin, type CaseStage, type CaseTagFilter, type ReviewSource } from "@/lib/workspace-case-tags";
 
 const tags = {
   all: ["All", "全部", null],
@@ -39,16 +39,20 @@ export function CaseTagBar({ counts, value, onChange }: {
   </div>;
 }
 
-export function CaseTags({ stage, origin }: { stage?: CaseStage; origin?: CaseOrigin }) {
+export function CaseTags({ stage, origin, source }: { stage?: CaseStage; origin?: CaseOrigin; source?: ReviewSource }) {
   const { pick } = useI18n();
-  if (!stage) return null;
-  const [en, zh, Icon] = tags[stage];
+  if (!stage && !source) return null;
+  const showStage = stage && (!source || stage === "adopted");
+  const [en, zh, Icon] = tags[stage ?? "all"];
   const [originEn, originZh, OriginIcon] = origins[origin ?? "unknown"];
   return <span className="case-tags">
-    <span data-case-tag={stage} title={pick(en, zh)}>
+    {showStage && Icon && <span data-case-tag={stage} title={pick(en, zh)}>
       <Icon size={13} aria-hidden="true" /><span className="case-stage-name">{pick(en, zh)}</span>
-    </span>
-    {stage === "adopted" && <span data-case-origin={origin ?? "unknown"}
+    </span>}
+    {source ? <span className="task-source-badge" data-source={source} data-case-origin={origin}
+      data-case-tag={stage === "adopted" ? undefined : stage}>
+      {pick(reviewSources[source][0], reviewSources[source][1])}
+    </span> : stage === "adopted" && <span data-case-origin={origin ?? "unknown"}
       title={pick("Source · " + originEn, "来源 · " + originZh)}>
       <OriginIcon size={13} aria-hidden="true" />
       <span><span className="sr-only">{pick("Source · ", "来源 · ")}</span>{pick(originEn, originZh)}</span>

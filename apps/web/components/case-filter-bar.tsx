@@ -11,12 +11,13 @@ type Props<Field extends string> = {
   onClearExtra?: () => void;
   fields?: readonly (readonly [Field, string, string])[];
   statuses?: { value: string; en: string; zh: string }[];
+  choices?: Partial<Record<Field, Record<string, readonly [string, string]>>>;
   children?: ReactNode;
   summary?: ReactNode;
 };
 
 export function CaseFilterBar<Field extends string>({
-  value, onChange, onClearExtra, fields, statuses, children, summary,
+  value, onChange, onClearExtra, fields, statuses, choices, children, summary,
 }: Props<Field>) {
   const { pick } = useI18n();
   const [expanded, setExpanded] = useState(true);
@@ -60,6 +61,7 @@ export function CaseFilterBar<Field extends string>({
     </div>
     {conditions.length > 0 && <div id={rowsId} className="case-filters__rows" hidden={!expanded}>
       {conditions.map(({ id, field, operator, value }, index) => {
+        const values = choices?.[field];
         const label = pick(`Filter ${index + 1} value`, `条件 ${index + 1} 值`);
         return <div className="case-filters__row" key={id}>
           <span>{index === 0 ? pick("Where", "条件") : mode.toUpperCase()}</span>
@@ -74,10 +76,12 @@ export function CaseFilterBar<Field extends string>({
             <option value="equals">{pick("EQUALS", "EQUALS · 等于")}</option>
             <option value="not_equals">{pick("NOT EQUALS", "NOT EQUALS · 不等于")}</option>
           </select>
-          {field === "status" || field === "priority" ?
+          {values || field === "status" || field === "priority" ?
             <select aria-label={label} value={value} onChange={event => update(id, { value: event.target.value })}>
               <option value="">{pick("Choose a value", "请选择")}</option>
-              {field === "status" ? statuses?.map(option =>
+              {values ? Object.entries(values).map(([key, [en, zh]]) =>
+                <option key={key} value={key}>{pick(en, zh)}</option>)
+                : field === "status" ? statuses?.map(option =>
                 <option key={option.value} value={option.value}>{pick(option.en, option.zh)}</option>)
                 : ["P0", "P1", "P2"].map(key => <option key={key}>{key}</option>)}
             </select> :

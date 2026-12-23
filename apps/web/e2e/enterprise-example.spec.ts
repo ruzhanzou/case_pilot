@@ -84,8 +84,8 @@ test("extension actions only receive confirmed revisions during save, rollback a
   await page.goto(`/workbench/conversations/${thread.id}`);
   const action = page.locator(".principle-canvas").getByRole("button", { name: "Execution tasks" });
   await expect(action).toBeEnabled();
-  const first = page.getByRole("checkbox", { name: "Select A", exact: true });
-  const second = page.getByRole("checkbox", { name: "Select B", exact: true });
+  const first = page.getByRole("checkbox", { name: "Add to chat · A", exact: true });
+  const second = page.getByRole("checkbox", { name: "Add to chat · B", exact: true });
   await first.check();
   const confirmed = async () => {
     await expect(action).toBeEnabled();

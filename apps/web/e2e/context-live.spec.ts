@@ -77,8 +77,8 @@ for (const build of [true, false]) {
       await submit(() => pack.getByRole("button", { name: "按 Context 生成" }).click(), "generate");
     } else {
       await input.fill(prompt + rule);
-      const workflow = chat.getByRole("region", { name: "用例工作流" });
-      await workflow.getByRole("button", { name: "用例工作流" }).click();
+      await chat.getByRole("button", { name: "工具", exact: true }).click();
+      const workflow = page.getByRole("region", { name: "用例操作" });
       await submit(() => workflow.getByRole("button", { name: "需求生成" }).click(), "generate");
     }
     const rows = page.locator(".principle-case-row");

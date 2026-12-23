@@ -232,7 +232,9 @@ async def test_stale_change_set_is_read_only_history(switch_collection):
         assert before["operation_plan"]["current_operation_id"] == str(operation_id)
         assert (await client.get(change_url)).json()["status"] == "ready"
         commit_url = f"/api/v1/workspaces/{cid}/candidates/commit"
-        commit_input = {"candidate_ids": [str(candidate_id)]}
+        commit_input = {
+            "candidate_ids": [str(candidate_id)], "candidate_versions": {str(candidate_id): 1},
+        }
         approval_required = await client.post(commit_url, json=commit_input)
         assert approval_required.status_code == 409, approval_required.text
         assert approval_required.json()["detail"] == "candidate_changes_need_review"

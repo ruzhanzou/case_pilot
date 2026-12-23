@@ -54,6 +54,19 @@ const categories = [
 const byType = new Map(categories.flatMap(category =>
   category[2].split('|').map(type => [type, category] as const)));
 
+function groupsForType(type: string, pick: PickLabel) {
+  const key = type.toLowerCase().replace(/(?:测试(?:用例)?| tests?)$/, '').trim();
+  const group = byType.get(key);
+  return {
+    family: group && pick(group[0][0], group[0][1]),
+    category: group && pick(group[1][0], group[1][1]),
+  };
+}
+
+export function testTypeBranch(type: string, pick: PickLabel) {
+  return groupsForType(type, pick).category ?? type;
+}
+
 type Branch = { id: string; parent?: string; title: string; count: number; depth: number };
 type Leaf<T> = { row: T; parent?: string; labels: string[] };
 
@@ -68,12 +81,8 @@ export function caseMapBranches<T extends CaseRow>(
   const dimensions = ['feature', 'family', 'category', 'type', 'platform'] as const;
   const entries = rows.map(row => {
     const { feature, platform } = hints?.get(row.id) ?? {};
-    const type = row.case_type?.trim();
-    const key = type?.toLowerCase().replace(/(?:测试(?:用例)?| tests?)$/, '').trim();
-    const group = byType.get(key);
-    const family = group && pick(group[0][0], group[0][1]);
-    const category = group && pick(group[1][0], group[1][1]);
-    return { row, feature, platform, type, family, category };
+    const type = row.case_type?.trim() ?? "";
+    return { row, feature, platform, type, ...groupsForType(type, pick) };
   });
 
   function visit(items: typeof entries, labels: string[], parent?: string, start = 0) {

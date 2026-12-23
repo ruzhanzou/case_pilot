@@ -97,7 +97,7 @@ test("录屏验收：选定用例后通过 AI 对话自然语言修改", async (
     const caseRow = page.locator(".principle-case-row").filter({ hasText: initialTitle });
     await expect(caseRow).toBeVisible();
     await caseRow.getByRole("button").first().click();
-    const select = caseRow.getByRole("checkbox", { name: `选择 ${caseKey}` });
+    const select = caseRow.getByRole("checkbox", { name: `加入对话 · ${caseKey}` });
     await expect(select).not.toBeChecked();
     await select.check();
     await expect(select).toBeChecked();

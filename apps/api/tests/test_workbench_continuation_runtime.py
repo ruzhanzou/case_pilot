@@ -114,7 +114,11 @@ async def test_one_request_continues_after_actual_workers_and_exact_human_review
             assert db.scalar(select(func.count()).select_from(WorkbenchContinuation).where(
                 WorkbenchContinuation.run_id == state["id"],
                 WorkbenchContinuation.event_kind == "next_step")) == 0
-        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={})
+        rows = (await client.get(f"/api/v1/conversations/{cid}")).json()["candidates"]
+        adopted = await client.post(f"/api/v1/workspaces/{cid}/candidates/commit", json={
+            "candidate_ids": [row["id"] for row in rows],
+            "candidate_versions": {row["id"]: row["version"] for row in rows},
+        })
         assert adopted.status_code == 200, adopted.text
         approval = event_id(state["id"], "approval_completed", source_id=next_job)
         assert (await execute(approval))["status"] == "active"

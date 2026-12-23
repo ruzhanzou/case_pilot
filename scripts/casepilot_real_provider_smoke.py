@@ -179,10 +179,14 @@ def main() -> None:
         candidate_count = len(workspace["candidates"])
         if candidate_count == 0:
             raise AssertionError("real provider returned no workspace candidates")
+        included = [row for row in workspace["candidates"] if row["included"]]
         committed = require(
             client.post(
                 f"/workspaces/{workspace_id}/candidates/commit",
-                json={"candidate_ids": []},
+                json={
+                    "candidate_ids": [row["id"] for row in included],
+                    "candidate_versions": {row["id"]: row["version"] for row in included},
+                },
             ),
             200,
         )

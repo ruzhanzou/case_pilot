@@ -46,7 +46,9 @@ async function setup(page: Page, kind: "coverage" | "review" | "modify" | "delet
       data = cases[0];
     }
     else if (path.endsWith("/case-change-sets/change/apply")) {
-      submitted = route.request().postDataJSON().accepted_fields;
+      const decision = route.request().postDataJSON();
+      expect(decision.review_refs).toEqual(["case0"]);
+      submitted = decision.accepted_fields;
       settled = "applied";
       cases = kind === "delete" ? cases.filter((item) => !submitted?.[item.id]?.includes("delete"))
         : cases.map((item) => submitted?.[item.id]?.includes("title") ? { ...item, title: "Updated title", revision_number: 2 } : item);
@@ -104,7 +106,7 @@ for (const kind of ["modify", "delete"] as const) {
     await review.getByRole("button", { name: kind === "delete" ? "Apply selected deletions" : "Apply selected changes" }).click();
     await expect(page.locator('.collection-changes__badge')).toHaveText('Applied');
     await expect(review.getByRole('button', { name: /Apply selected/ })).toHaveCount(0);
-    expect(state.submitted()).toEqual({ case0: [kind === "delete" ? "delete" : "title"], case1: [] });
+    expect(state.submitted()).toEqual({ case0: [kind === "delete" ? "delete" : "title"] });
     expect(state.cases().find((item) => item.id === "case1")?.revision_number).toBe(1);
     await expect(page).toHaveURL(/workbench\/collections\/alpha/);
     await openCaseView(page, "list");
@@ -125,6 +127,9 @@ test("cancel leaves cases unchanged and retains a read-only review", async ({ pa
 
 test("candidate confirmation keeps the user in the collection workspace", async ({ page }) => {
   await setup(page, "candidate");
+  await expect(page.locator(".principle-case-row")).toHaveCount(2);
+  await expect(page.locator('[data-case-id="candidate"]')).toHaveCount(0);
+  await openCaseView(page, "list", "drafts");
   await page.getByRole("button", { name: "Adopt 1 draft", exact: true }).click();
   await expect(page).toHaveURL(/workbench\/collections\/alpha/);
   await expect(page.locator(".principle-case-row")).toHaveCount(2);

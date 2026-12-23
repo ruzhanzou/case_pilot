@@ -118,6 +118,12 @@ class Journey:
         self.record["generated"] = deepcopy(candidates)
         return candidates
 
+    async def adopt(self, candidates):
+        return await self.req("POST", f"/workspaces/{self.cid}/candidates/commit", {
+            "candidate_ids": [row["id"] for row in candidates],
+            "candidate_versions": {row["id"]: row["version"] for row in candidates},
+        })
+
     async def rewrite(self, text):
         turn = await self.say(text, "CASE_MODIFY")
         if not turn["action"].get("job_id"):
@@ -356,8 +362,7 @@ async def scenario(kind, model, output, natural_confirmation=False):
                     )
                 )
                 if kind == "append":
-                    original_cases = await j.req("POST", f"/workspaces/{j.cid}/candidates/commit",
-                        {"candidate_ids": [c["id"] for c in candidates]})
+                    original_cases = await j.adopt(candidates)
                     assert len(original_cases) == 2
                     turn = await j.say(
                         "原来的两条留着，再补两条退出登录用例，集合一共四条就够。新增两个测试点："
@@ -368,8 +373,7 @@ async def scenario(kind, model, output, natural_confirmation=False):
                     assert not {c["id"] for c in candidates} & {c["id"] for c in added}
                     for old in original_cases:
                         assert await j.req("GET", f"/test-cases/{old['id']}") == old
-                    await j.req("POST", f"/workspaces/{j.cid}/candidates/commit",
-                        {"candidate_ids": [c["id"] for c in added]})
+                    await j.adopt(added)
                     final_cases = await j.req("GET", f"/collections/{collection['id']}/test-cases")
                     assert len(final_cases) == 4, "append confused final total with new output count"
                     record["final_collection"] = final_cases
@@ -410,11 +414,7 @@ async def scenario(kind, model, output, natural_confirmation=False):
                     assert (await j.state())["candidates"] == before_chat, (
                         "QA mutated candidates"
                     )
-                    formal = await j.req(
-                        "POST",
-                        f"/workspaces/{j.cid}/candidates/commit",
-                        {"candidate_ids": [c["id"] for c in candidates]},
-                    )
+                    formal = await j.adopt(before_chat)
                     record["committed"] = formal
                     assert len(formal) == 2
                     assert any(

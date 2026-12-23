@@ -56,7 +56,9 @@ def _candidate(evidence_id, expected=EXCEPTION):
     }], "review_notes": []}
 
 
-@pytest.mark.parametrize("mode", ["bound", "chat_only", "changed_binding", "changed_text"])
+@pytest.mark.parametrize("mode", [
+    "bound", "chat_only", "changed_binding", "changed_text", "unrelated", "extra_binding",
+])
 @pytest.mark.asyncio
 async def test_codex_document_scope_citations_and_freshness(monkeypatch, mode):
     settings = get_settings()
@@ -132,12 +134,30 @@ async def test_codex_document_scope_citations_and_freshness(monkeypatch, mode):
         assert by_text[GLOSSARY]["origins"] == ["collection", "conversation"]
         assert by_text[EXCEPTION]["origins"] == ["collection"]
         assert observed["stage"]["status"] == "staged"
+        assert not candidates
+        approved = await request("POST", f"/workspaces/{wid}/design", {
+            "version": 1, "collection_id": cid, "action": "confirm", "selected": ["TP-01"],
+        })
+        candidates = approved["candidates"]
         assert len(candidates) == 1
         draft = candidates[0]
         ref = draft["snapshot"]["source_refs"][0]
         assert (ref["document_id"], ref["excerpt"]) == (docs[0], EXCEPTION)
         assert draft["snapshot"]["step_evidence_ids"] == [[by_text[EXCEPTION]["evidence_id"]]]
         assert await request("GET", f"/collections/{cid}/test-cases") == []
+        if mode == "unrelated":
+            from casepilot_api.models import Conversation
+
+            with get_session_factory()() as db:
+                conv = db.get(Conversation, UUID(wid))
+                conv.context = {**conv.context, "excluded_document_ids": [docs[1]],
+                                "excluded_source_ids": [str(uuid4())]}
+                db.commit()
+        if mode == "extra_binding":
+            extra, _ = _source(sid, account["id"], specification="不相关的补充材料")
+            await request("PUT", f"/collections/{cid}/references", {
+                "base_version": 1, "source_ids": [source_id, extra],
+            })
         if mode == "changed_binding":
             other, _ = _source(sid, account["id"], specification="外置音箱产生一次测试提醒。")
             await request("PUT", f"/collections/{cid}/references", {
@@ -154,9 +174,13 @@ async def test_codex_document_scope_citations_and_freshness(monkeypatch, mode):
             assert (await request("POST", path, data, status=(409,))) == {
                 "detail": "reference_context_changed",
             }
+            scoped = await request("POST", path, {**data, "expected_collection_id": cid},
+                                   status=(409,))
+            assert scoped["detail"] == {"code": "candidate_evidence_conflict",
+                                       "candidate_ids": [draft["id"]]}
             assert await request("GET", f"/collections/{cid}/test-cases") == []
         else:
-            assert len(await request("POST", path, data)) == 1
+            assert len(await request("POST", path, {**data, "expected_collection_id": cid})) == 1
 
 
 @pytest.mark.asyncio
@@ -192,10 +216,15 @@ async def test_real_codex_responds_to_bound_spec_revision_without_upload(monkeyp
                 "content": REQ + "只生成恰好一条用例；明确提醒次数及规范要求的日志。",
                 "client_request_id": str(uuid4()),
             })
-            assert turn["action"].get("candidate_count") == 1, (
-                turn["assistant_message"]["content"]
-            )
-            draft, = (await request("GET", f"/conversations/{wid}"))["candidates"]
+            assert turn["action"]["type"] == "test_design", turn["assistant_message"]["content"]
+            state = await request("GET", f"/conversations/{wid}")
+            assert not state["candidates"]
+            design = state["context"]["designs"][-1]
+            approved = await request("POST", f"/workspaces/{wid}/design", {
+                "version": design["version"], "collection_id": cid, "action": "confirm",
+                "selected": [point["id"] for point in design["points"]],
+            })
+            draft, = approved["candidates"]
             snapshot = draft["snapshot"]
             assertion = " ".join(s["expected"] for s in snapshot["steps"])
             assert marker in assertion, snapshot
@@ -267,11 +296,15 @@ async def test_real_phased_codex_generates_bound_draft(monkeypatch, tmp_path):
                 "本次不测试删除、跨录音操作或实时性能，勿正式入库。"
             ),
         })
-        assert turn["action"].get("candidate_count") == 1, (
-            turn["assistant_message"]["content"],
-            turn["assistant_message"]["metadata"]["workbench_agent"]["events"],
-        )
-        phase = turn["action"]["phase_review"]
+        assert turn["action"]["type"] == "test_design", turn["assistant_message"]["content"]
+        state = await req("GET", f"/conversations/{wid}")
+        assert not state["candidates"]
+        design = state["context"]["designs"][-1]
+        approved = await req("POST", f"/workspaces/{wid}/design", {
+            "version": design["version"], "collection_id": cid, "action": "confirm",
+            "selected": [point["id"] for point in design["points"]],
+        })
+        phase = approved["messages"][-1]["metadata"]["codex_work"]["phase_review"]
         print("casepilot_phased_usage:", phase["usage"], flush=True)
         assert phase["mode"] == "separate_model_context"
         labels = [row["phase"] for row in phase["usage"]]

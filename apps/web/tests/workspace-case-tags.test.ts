@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationDto, TestCaseDto, WorkspaceCandidateDto } from "../lib/casepilot-api";
 import {
-  candidateOrigin, candidateStage, filterCaseTags, formalCaseOrigin, formalCaseStage, workspaceAdoptions,
+  candidateOrigin, candidateReviewInfo, candidateStage, filterCaseTags, formalCaseOrigin, formalCaseStage, workspaceAdoptions,
 } from "../lib/workspace-case-tags";
 
 function draft(overrides: Partial<WorkspaceCandidateDto["snapshot"]> = {}) {
@@ -21,6 +21,17 @@ test("Generate, Adopted and Reuse are exclusive and independent of inclusion", (
   assert.deepEqual(filterCaseTags(rows, "generate", candidateStage).matches, [rows[0]]);
   assert.deepEqual(filterCaseTags(rows, "adopted", candidateStage).matches, [rows[1]]);
   assert.deepEqual(filterCaseTags(rows, "all", candidateStage).matches, rows);
+});
+
+test("source filters distinguish generated, example, Excel and imported drafts across adoption", () => {
+  const example = draft({ reference_cases: [{ ref: "asset:saved", version: "r1", label: "LIB-01" }] });
+  const rows = [draft(), example, draft({ reference_excel: true }), { ...draft(), ref: "upload-3" }];
+  for (const status of ["candidate", "incorporated"]) {
+    assert.deepEqual(rows.map(row => candidateReviewInfo({ ...row, status }).source),
+      ["generate", "examples", "excel", "import"]);
+  }
+  assert.equal(candidateReviewInfo({ ...example, status: "incorporated" }).stage, "adopted");
+  assert.equal(candidateReviewInfo({ ...example, status: "generating" }).source, undefined);
 });
 
 test("a reference must belong to this draft or the planning version it used", () => {

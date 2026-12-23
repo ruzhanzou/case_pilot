@@ -384,7 +384,8 @@ async def test_context_mcp_loop(sandbox, monkeypatch, limit):  # noqa: F811
     assert first["action"]["status"] == ("limited" if limit else "ready"), first["action"]
     assert len(calls) == (15 if limit else 2)
     fresh = await post("/conversations", {"collection_id": collection})
-    pack = fresh["context"]["context_pack"]
+    assert fresh["context"]["context_pack"] is None
+    pack = (await c.get(f"/conversations/{wid}")).json()["context"]["context_pack"]
     assert pack["rounds"] == len(calls)
     assert pack["lookups"][-1]["titles"] == ["指南"]
     assert not fresh["candidates"]

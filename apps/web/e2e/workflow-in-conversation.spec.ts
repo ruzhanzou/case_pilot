@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-for (const width of [1440, 390]) test(`workflow scrolls with messages and streams task steps at ${width}px`, async ({ page }, info) => {
+for (const width of [1440, 390]) test(`tools preserve the conversation layout and stream task steps at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   // Keep the stream open and deliver individual updates while the POST is pending.
@@ -82,9 +82,13 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
   });
   await page.goto("/workbench/conversations/workspace");
   const messages = page.locator(".principle-messages");
-  const flow = messages.getByRole("region", { name: "用例工作流" });
+  const flow = page.getByRole("region", { name: "用例操作" });
   const composer = page.locator(".principle-composer");
-  await expect(flow).toBeInViewport();
+  const tools = composer.getByRole("button", { name: "工具", exact: true });
+  await expect(tools).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(用例工作流|打开工作流)$/ })).toHaveCount(0);
+  await expect(messages.getByRole("switch", { name: /Context Build/ })).toBeVisible();
+  await expect(flow).toBeHidden();
   await expect(messages.getByText("任务已停止 · 未执行业务操作")).toBeVisible();
   await expect(messages.getByText("执行证据 · 0")).toHaveCount(0);
   const answer = messages.locator("#case-message-answer details.workbench-agent-activity");
@@ -106,21 +110,23 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
   await expect(saved.locator('[data-kind="Tool"]')).toContainText("返回 2 条");
   await expect(saved).not.toContainText("PRIVATE_");
   await saved.locator("summary").click();
+  await composer.locator("textarea").fill("生成登录和注册测试用例");
   const height = await messages.evaluate(el => el.clientHeight);
   const composerTop = (await composer.boundingBox())!.y;
-  await flow.getByRole("button", { name: "用例工作流" }).click();
+  await tools.click();
   const count = flow.getByRole("combobox", { name: "本次新增" });
   await count.selectOption("10");
   await expect(flow).toBeInViewport({ ratio: 0.95 });
   expect(await messages.evaluate(el => el.clientHeight)).toBe(height);
   expect((await composer.boundingBox())!.y).toBe(composerTop);
   expect(await messages.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(flow).toBeHidden();
+  await expect(messages).toContainText("下次生成 · 新增 10 条候选");
   await messages.evaluate(el => { el.scrollTop = 0; });
-  await expect(flow).not.toBeInViewport();
-  await composer.getByRole("button", { name: "打开工作流" }).click();
+  await tools.click();
   await expect(flow).toBeInViewport({ ratio: 0.95 });
   await expect(count).toHaveValue("10");
-  await composer.locator("textarea").fill("生成登录和注册测试用例");
   try {
     await flow.getByRole("button", { name: "需求生成" }).click();
     const live = messages.getByRole("region", { name: "Agent 实时进度" });
@@ -181,6 +187,7 @@ for (const width of [1440, 390]) test(`workflow scrolls with messages and stream
     await expect(summary.getByRole("timer")).toHaveCount(0);
     await expect(stop).toHaveCount(0);
   } finally { finish(); }
-  await expect(flow.getByRole("button", { name: "用例工作流" })).toHaveAttribute("aria-expanded", "false");
-  await expect(flow).toContainText("新增 10 条候选");
+  await expect(flow).toBeHidden();
+  await tools.click();
+  await expect(count).toHaveValue("10");
 });
