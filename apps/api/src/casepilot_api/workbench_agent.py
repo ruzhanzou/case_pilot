@@ -28,6 +28,8 @@ from agents.items import ModelResponse
 from agents.usage import Usage
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from casepilot_api.config import MAX_WORKBENCH_TOOL_CALLS
+
 
 class AgentProviderError(Exception):
     def __init__(self, code: str):
@@ -248,10 +250,29 @@ No tool expands the user's authority or grants permission to self-approve.
 """
 
 
+class ToolProgress:
+    """Detect consecutive identical observations before adding unique receipt IDs."""
+
+    def __init__(self):
+        self.previous = None
+        self.count = 0
+
+    def stalled(self, name, arguments, result, *, effect, rejected):
+        if not rejected and (effect != "read" or result.get("status") in (
+            "pending", "queued", "running",
+        )):
+            self.previous, self.count = None, 0
+            return False
+        current = (name, arguments, result)
+        self.count = self.count + 1 if current == self.previous else 1
+        self.previous = current
+        return self.count >= 4
+
+
 class WorkbenchAgent:
-    def __init__(self, provider, tools, *, max_turns=8, max_tool_calls=16,
+    def __init__(self, provider, tools, *, max_turns=8, max_tool_calls=MAX_WORKBENCH_TOOL_CALLS,
                  max_output_tokens=8192, thinking="default"):
-        if not 1 <= max_turns <= 32 or not 1 <= max_tool_calls <= 64:
+        if not 1 <= max_turns <= 32 or not 1 <= max_tool_calls <= MAX_WORKBENCH_TOOL_CALLS:
             raise ValueError("agent_budget_invalid")
         if (not 512 <= max_output_tokens <= 32768
                 or thinking not in {"default", "enabled", "disabled"}):
@@ -271,6 +292,7 @@ class WorkbenchAgent:
         events, results, receipts = [], [], {}
         run_id = uuid4().hex
         seen = {}
+        progress_guard = ToolProgress()
         fatal = None
         model_turns = tool_calls = 0
         final = None
@@ -343,11 +365,13 @@ class WorkbenchAgent:
                 except ValueError as error:
                     from casepilot_api.workbench_tool_diagnostics import argument_diagnostic
 
+                    normalized = arguments
                     result = {"error_code": "invalid_tool_arguments",
                               "argument_errors": argument_diagnostic(error)}
                 else:
                     from casepilot_api.workbench_progress import progress_fields
 
+                    normalized = params.model_dump(mode="json")
                     progress = progress_fields(
                         spec.name, {"skill_id": getattr(params, "skill_id", None)},
                     )
@@ -406,6 +430,10 @@ class WorkbenchAgent:
                             diagnostics[key] = result[key]
                 emit("tool_rejected" if rejected else "tool_completed", tool=spec.name,
                      **diagnostics)
+                if progress_guard.stalled(spec.name, normalized, result,
+                                          effect=spec.effect, rejected=rejected):
+                    fatal = "agent_tool_no_progress"
+                    raise AgentProviderError(fatal)
                 if not rejected and result.get("status") != "clarification":
                     receipt = {"id": f"{run_id}:{len(receipts) + 1}",
                                "tool": spec.name, "effect": (

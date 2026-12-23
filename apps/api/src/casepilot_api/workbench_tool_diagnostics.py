@@ -16,6 +16,12 @@ REJECTION_CODES = frozenset(
         "workbench_plan_step_mismatch",
         "collection_proposal_requires_review",
         "agent_selection_requires_observed_sources",
+        "invalid_source_batch",
+        "workbench_source_changed",
+        "workbench_selection_version_conflict",
+        "workbench_selection_target_conflict",
+        "formal_case_exact_selection_required",
+        "formal_case_arguments_invalid",
         "duplicate_uploaded_source",
         "invalid_tool_arguments",
     }

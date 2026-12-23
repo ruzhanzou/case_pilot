@@ -6,6 +6,9 @@ from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 QWEN_ASR_MODEL = "Qwen/Qwen3-ASR-1.7B"
+MAX_WORKBENCH_TURNS = 20
+MAX_WORKBENCH_TOOL_CALLS = 64
+MAX_WORKBENCH_SEGMENTS = 8
 
 
 class Settings(BaseSettings):
@@ -82,10 +85,12 @@ class Settings(BaseSettings):
         default=12, ge=2, le=45, alias="CASEPILOT_CODEX_KNOWLEDGE_MCP_TIMEOUT_SECONDS",
     )
     workbench_agent_max_turns: int = Field(
-        default=8, ge=1, le=20, validation_alias="CASEPILOT_WORKBENCH_AGENT_MAX_TURNS",
+        default=8, ge=1, le=MAX_WORKBENCH_TURNS,
+        validation_alias="CASEPILOT_WORKBENCH_AGENT_MAX_TURNS",
     )
     workbench_agent_max_tool_calls: int = Field(
-        default=16, ge=1, le=40, validation_alias="CASEPILOT_WORKBENCH_AGENT_MAX_TOOL_CALLS",
+        default=MAX_WORKBENCH_TOOL_CALLS, ge=1, le=MAX_WORKBENCH_TOOL_CALLS,
+        validation_alias="CASEPILOT_WORKBENCH_AGENT_MAX_TOOL_CALLS",
     )
     agent_base_url: str = Field(
         default="https://ark.cn-beijing.volces.com/api/coding/v3",

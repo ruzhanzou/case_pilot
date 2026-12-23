@@ -24,7 +24,8 @@ function fixture() {
 }
 test("live event parser discards arbitrary content and unsupported event types",()=>{
  assert.deepEqual(parseAgentStreamEvent(JSON.stringify({sequence:1,type:"tool_completed",tool:"query_cases",arguments:{secret:1},text:"Saved everything"})),{sequence:1,type:"tool_completed",tool:"query_cases"});
- for(const data of ["invalid", "null", JSON.stringify({sequence:1,type:"applied"}),JSON.stringify({sequence:1001,type:"run_completed"})]) assert.equal(parseAgentStreamEvent(data),null);
+ assert.equal(parseAgentStreamEvent(JSON.stringify({sequence:1216,type:"run_completed"}))?.sequence,1216);
+ for(const data of ["invalid", "null", JSON.stringify({sequence:1,type:"applied"}),JSON.stringify({sequence:1217,type:"run_completed"})]) assert.equal(parseAgentStreamEvent(data),null);
 });
 test("reconnect resumes cursor, deduplicates replay and refreshes only on actual terminal",()=>{
  const f=fixture();f.sources[0].activity(1,"run_started");f.sources[0].activity(2,"tool_completed");

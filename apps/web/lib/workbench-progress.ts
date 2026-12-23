@@ -1,6 +1,9 @@
 import type { AgentEvent } from "./workbench-agent-activity";
 import { agentToolLabels } from "./workbench-agent-tool-labels";
 
+// Match workbench_events.MAX_EVENT_SEQUENCE, including resumed segments.
+export const maxWorkbenchEventSequence = 8 * (20 + 2 * 64 + 4);
+
 const steps = {
   search: ["Find cases", "查找用例"], coverage: ["Check coverage", "分析覆盖"],
   fill_gaps: ["Fill gaps", "补齐缺口"], reference: ["Use references", "参考生成"],
@@ -75,7 +78,7 @@ export function publicAgentEvent(value: unknown): AgentEvent | null {
   const raw = value as Record<string, unknown>;
   const { type, sequence, tool, returned_count } = raw;
   if (typeof type !== "string" || !eventTypes.has(type) || typeof sequence !== "number" ||
-      !Number.isSafeInteger(sequence) || sequence < 1 || sequence > 1000) return null;
+      !Number.isSafeInteger(sequence) || sequence < 1 || sequence > maxWorkbenchEventSequence) return null;
   const event: AgentEvent = { type, sequence };
   if (type.startsWith("tool_") && typeof tool === "string" && publicTools.has(tool)) {
     event.tool = tool;

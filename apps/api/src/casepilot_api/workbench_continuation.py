@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from casepilot_api.config import MAX_WORKBENCH_SEGMENTS, MAX_WORKBENCH_TOOL_CALLS
 from casepilot_api.models import (
     Account,
     CaseCollection,
@@ -31,11 +32,21 @@ from casepilot_api.models import (
 from casepilot_api.task_outbox import enqueue_task
 from casepilot_api.workbench_artifact_version import change_set_version as change_set_version
 from casepilot_api.workbench_scope import assert_project_scope
+from casepilot_api.workbench_selection import formal_sources_in_space
 
 TASK_NAME = "casepilot.workbench.continue"
 QUEUE = "workbench"
 TERMINAL = {"completed", "cancelled", "invalidated", "failed", "budget_exhausted"}
-DEFAULT_BUDGET = {"segments": 8, "model_turns": 32, "tool_calls": 64, "reserved_sdk_requests": 64}
+DEFAULT_BUDGET = {
+    "segments": MAX_WORKBENCH_SEGMENTS, "model_turns": 32,
+    "tool_calls": MAX_WORKBENCH_TOOL_CALLS * MAX_WORKBENCH_SEGMENTS, "reserved_sdk_requests": 64,
+}
+
+
+def segment_budget(settings):
+    return {"segments": 1, "model_turns": settings.workbench_agent_max_turns,
+            "tool_calls": settings.workbench_agent_max_tool_calls,
+            "reserved_sdk_requests": settings.workbench_agent_max_turns}
 
 
 def selection_binding(conversation):
@@ -143,16 +154,13 @@ def validate_binding(db, run, conversation=None, *, allow_legacy=False):
         if (collection is None or collection.deleted_at is not None
                 or collection.space_id != run.space_id):
             raise HTTPException(409, "workbench_run_binding_changed")
-    for source in run.binding.get("sources", []):
+    sources = run.binding.get("sources", [])
+    assets = formal_sources_in_space(db, run.space_id, sources)
+    for source in sources:
         kind, _, identifier = source["ref"].partition(":")
         if kind == "asset":
-            case = db.get(TestCase, UUID(identifier), populate_existing=True)
-            available = db.scalar(select(CollectionCaseMembership.test_case_id).join(
-                CaseCollection, CaseCollection.id == CollectionCaseMembership.collection_id
-            ).where(CollectionCaseMembership.test_case_id == UUID(identifier),
-                    CaseCollection.space_id == run.space_id, CaseCollection.deleted_at.is_(None)))
-            if (case is None or case.deleted_at is not None or case.space_id != run.space_id
-                    or str(case.current_revision_id) != source["version"] or available is None):
+            asset = assets.get(source["ref"])
+            if asset is None or asset["version"] != source["version"]:
                 raise HTTPException(409, "workbench_run_source_changed")
         elif kind == "candidate":
             candidate = db.scalar(select(WorkspaceCandidate).where(

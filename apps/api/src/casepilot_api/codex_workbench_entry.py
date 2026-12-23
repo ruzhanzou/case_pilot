@@ -13,7 +13,11 @@ from casepilot_api.codex_case_assets import case_asset_tools
 from casepilot_api.codex_context_envelope import MAX_HISTORY_MESSAGES, compact_history
 from casepilot_api.codex_draft_revision import DraftRevision
 from casepilot_api.codex_execution_tools import CodexExecutionTools
-from casepilot_api.codex_formal_cases import FORMAL_CASE_GUIDANCE, formal_case_tools
+from casepilot_api.codex_formal_cases import (
+    FORMAL_CASE_GUIDANCE,
+    formal_case_tools,
+    with_asset_batches,
+)
 from casepilot_api.codex_knowledge_mcp import knowledge_mcp_tool
 from casepilot_api.codex_workbench_drafts import CodexCaseDrafts
 from casepilot_api.codex_workbench_runtime import (
@@ -50,7 +54,9 @@ playlists or execution task status. Use total for counts, offset to page. Do not
 collection just to read the inventory. Report the observed results with effect=read.
 For search_case_assets in an unbound chat without a selection use scope=space.
 """
-_READ = """Prefer search_case_assets for discovery, get_case_asset for details. Asset IDs are
+_READ = """Use query_assets for multiple cases: each page includes preconditions and steps.
+Follow next_offset while has_more. Never fetch those same details one case at a time.
+Use search_case_assets for discovery and get_case_asset for a single detail. Asset IDs are
 ref without asset: and version is revision_id. Use scope=selection for selected cases.
 Display the observed case_key as the case number. Never use internal UUIDs as numbers.
 For a case lookup or list request return kind=action, effect=read after querying.
@@ -357,6 +363,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
             instructions += "\n" + drafts.design_instructions()
     else:
         instructions = _INSTRUCTIONS + FORMAL_CASE_GUIDANCE
+        tools = with_asset_batches(bridge, tools)
         if _allow_chat_preview(bridge, payload, continuation):
             from casepilot_api.chat_preview import preview_count, preview_tool
 

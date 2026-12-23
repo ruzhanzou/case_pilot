@@ -1,5 +1,5 @@
 import { parseDurableRun, type DurableRun } from "./workbench-durable-run";
-import { type PlanStep, publicAgentEvent } from "./workbench-progress";
+import { maxWorkbenchEventSequence, type PlanStep, publicAgentEvent } from "./workbench-progress";
 export type AgentEvent = {
   plan?: PlanStep[]; skill_id?: string; sequence: number; type: string; tool?: string;
   returned_count?: number; truncated?: boolean; has_more?: boolean;
@@ -13,7 +13,7 @@ export function parseAgentActivity(value: unknown): AgentActivity | null {
   if (!value || typeof value !== "object") return null;
   const input = value as Record<string, unknown>;
   if (typeof input.status !== "string" || !Array.isArray(input.events)) return null;
-  const events = input.events.map(publicAgentEvent).filter(event => event !== null).slice(-1000);
+  const events = input.events.map(publicAgentEvent).filter(event => event !== null).slice(-maxWorkbenchEventSequence);
   const receipts: AgentReceipt[] = Array.isArray(input.receipts) ? input.receipts.flatMap(raw => {
     if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || typeof raw.tool !== "string" || !["read", "plan", "prepare"].includes(raw.effect)) return [];
     return [{ id: raw.id, tool: raw.tool, effect: raw.effect }];

@@ -12,7 +12,12 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from casepilot_api.auth import CurrentAccount, DbSession, require_space_membership
-from casepilot_api.config import get_settings
+from casepilot_api.config import (
+    MAX_WORKBENCH_SEGMENTS,
+    MAX_WORKBENCH_TOOL_CALLS,
+    MAX_WORKBENCH_TURNS,
+    get_settings,
+)
 from casepilot_api.models import Conversation
 
 router = APIRouter(prefix="/api/v1", tags=["workbench-events"])
@@ -44,6 +49,7 @@ ERROR_CODES = {
     "agent_execution_unverified",
     "agent_cancelled", "agent_tool_failed", "agent_stopped", "invalid_tool_arguments",
     "tool_not_allowed", "agent_tool_budget_exhausted", "agent_turn_budget_exhausted",
+    "agent_tool_no_progress",
     "agent_invalid_tool_call", "agent_tool_call_id_conflict", "agent_final_effect_invalid",
     "agent_final_receipt_invalid", "agent_final_receipt_required", "agent_model_contract_invalid",
     "agent_output_validation_failed", "agent_sdk_configuration_invalid", "agent_provider_error",
@@ -61,7 +67,7 @@ def safe_event(event):
             or event["type"] not in EVENT_TYPES):
         return None
     sequence = event.get("sequence")
-    if type(sequence) is not int or not 1 <= sequence <= 1000:
+    if type(sequence) is not int or not 1 <= sequence <= MAX_EVENT_SEQUENCE:
         return None
     clean = {"type": event["type"], "sequence": sequence}
     if type(event.get("turn")) is int and 1 <= event["turn"] <= 32:
@@ -115,11 +121,15 @@ def segment_event_bound(max_turns, max_tool_calls):
     return max_turns + 2 * max_tool_calls + 4
 
 
+MAX_SEGMENT_EVENTS = segment_event_bound(MAX_WORKBENCH_TURNS, MAX_WORKBENCH_TOOL_CALLS)
+MAX_EVENT_SEQUENCE = MAX_WORKBENCH_SEGMENTS * MAX_SEGMENT_EVENTS
+
+
 def reserved_segment_base(used, max_turns, max_tool_calls):
     end = (used.get("model_turns", 0) + 2 * used.get("tool_calls", 0)
            + 4 * used.get("segments", 0))
     base = end - segment_event_bound(max_turns, max_tool_calls)
-    if base < 0 or end > 1000:
+    if base < 0 or end > MAX_EVENT_SEQUENCE:
         raise ValueError("workbench_event_budget_invalid")
     return base
 
@@ -252,7 +262,7 @@ def stream_events(
     conversation_id: UUID, request_id: UUID, request: Request,
     account: CurrentAccount, db: DbSession,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-    cursor: int = Query(default=0, ge=0, le=1000),
+    cursor: int = Query(default=0, ge=0, le=MAX_EVENT_SEQUENCE),
 ):
     store = authorized_store(db, account, conversation_id, request_id)
     # Authentication is complete; no ORM objects are used by the generator.
@@ -263,7 +273,7 @@ def stream_events(
             cursor = int(last_event_id)
         except ValueError:
             raise HTTPException(status_code=422, detail="activity_cursor_invalid") from None
-        if not 0 <= cursor <= 1000:
+        if not 0 <= cursor <= MAX_EVENT_SEQUENCE:
             raise HTTPException(status_code=422, detail="activity_cursor_invalid")
     return StreamingResponse(event_stream(request, store, cursor), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

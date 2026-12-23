@@ -61,7 +61,8 @@ def test_redacted_ordered_replay_and_ttl():
     assert len(channel.read(1)) == 1
     assert "private" not in json.dumps(channel.client.values)
     assert set(channel.client.expiries.values()) == {900}
-    assert not channel.publish({"sequence": 1001, "type": "run_started"})
+    assert channel.publish({"sequence": 1216, "type": "run_completed"})
+    assert not channel.publish({"sequence": 1217, "type": "run_started"})
     assert not channel.publish({"sequence": 1, "type": "private body"})
 
 

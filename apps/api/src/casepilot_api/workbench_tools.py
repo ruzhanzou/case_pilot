@@ -1349,10 +1349,12 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                        reserve=None, cancel_check=None, attachment_request=None,
                        confirmed_context_message=None):
     from casepilot_api import conversations as service
+    from casepilot_api.config import MAX_WORKBENCH_SEGMENTS
     from casepilot_api.models import ConversationMessage, ConversationOperation
     from casepilot_api.schemas import ConversationTurnView
     from casepilot_api.submissions import SubmissionTransaction, after_commit
     from casepilot_api.workbench_events import (
+        MAX_SEGMENT_EVENTS,
         TERMINAL,
         WorkbenchEventStore,
         reserved_segment_base,
@@ -1371,20 +1373,22 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
     owns_transaction = not isinstance(db, SubmissionTransaction)
     if owns_transaction:
         db = SubmissionTransaction(db)
-    from casepilot_api.workbench_continuation import create_run, reserve_initial_segment
+    from casepilot_api.workbench_continuation import (
+        create_run,
+        reserve_initial_segment,
+        segment_budget,
+    )
     from casepilot_api.workbench_turn_pause import pause_prior_runs, resolve_question
     if durable_run is None:
         from casepilot_api.database import get_session_factory
         request_id = payload.client_request_id or uuid4()
         paused_prior_ids = pause_prior_runs(
             get_session_factory(), account.id, conversation.id, request_id)
-        reserve_initial_segment(get_session_factory(), account.id, conversation.id, request_id,
-            {"segments": 1, "model_turns": settings.workbench_agent_max_turns,
-             "tool_calls": settings.workbench_agent_max_tool_calls,
-             "reserved_sdk_requests": settings.workbench_agent_max_turns},
-            budget={"segments": 8, "model_turns": settings.workbench_agent_max_turns * 8,
-                    "tool_calls": settings.workbench_agent_max_tool_calls * 8,
-                    "reserved_sdk_requests": settings.workbench_agent_max_turns * 8})
+        segment = segment_budget(settings)
+        reserve_initial_segment(
+            get_session_factory(), account.id, conversation.id, request_id, segment,
+            budget={key: value * MAX_WORKBENCH_SEGMENTS for key, value in segment.items()},
+        )
         db.refresh(conversation, with_for_update=True)
         if attachment_request is not None:
             payload = service._resolve_turn_attachments(
@@ -1448,7 +1452,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         events.append(event)
         conversation.context = {
             **dict(conversation.context),
-            "workbench_agent": {"run_id": run_id, "status": "running", "events": events[-100:]},
+            "workbench_agent": {"run_id": run_id, "status": "running",
+                                "events": events[-MAX_SEGMENT_EVENTS:]},
         }
         db.flush()
         if event.get("type") not in TERMINAL:
@@ -1597,7 +1602,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         else result.status,
         "agent_turn_status": result.status,
         "completion": result.completion_diagnostic,
-        "events": events[-100:],
+        "events": events[-MAX_SEGMENT_EVENTS:],
         "error_code": result.error_code,
         "final": final,
         "receipts": [item["receipt"] for item in result.tool_results if item.get("receipt")],
@@ -1705,6 +1710,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                    f"其中 {gaps} 个可补充。尚未生成新用例。")
         if report["partial_search"]:
             content += "检索范围不完整，请核对未读结果。"
+    elif result.status == "failed" and result.error_code == "agent_tool_no_progress":
+        content = "工具连续重复相同请求且结果没有变化，已停止本轮操作。请核对目标范围后重试。"
     elif result.status == "failed" and result.error_code in {
         "agent_tool_budget_exhausted", "agent_turn_budget_exhausted",
         "agent_cumulative_budget_exhausted",

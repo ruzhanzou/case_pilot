@@ -608,6 +608,10 @@ export CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
 export CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
 ```
 
+工作台每个执行阶段默认最多调用工具 64 次。通过 `CASEPILOT_WORKBENCH_AGENT_MAX_TOOL_CALLS` 可设为 1 到 64，API 和工作台 worker 使用相同配置。工具拒绝的请求也计数。连续 4 次用相同参数读取相同结果或收到相同拒绝时，工作台会停止重复请求。读取不同用例或不同分页可以继续。模型超时和知识库检索仍有各自的限制。
+
+对话中要求重新生成整组正式用例时，Codex 可以批量读取详情，并在同一轮用 `source_batch` 引用完整结果。分页未读完、内容被截断或目标与已选范围冲突时，不提供整批引用。准备改写前会重新核对范围和版本，正式变更仍须人工确认。
+
 模型默认沿用 CLI 配置，也可以设置 `CASEPILOT_CODEX_APP_SERVER_MODEL`。
 仅在模型支持时，可以通过 `CASEPILOT_CODEX_BATCH_REASONING_EFFORT` 为大批量纯文字生成设置 `low`、`medium` 或 `high`。默认留空，沿用模型设置。此设置只影响空集合新对话指定 10–20 条时的直接生成，附件、参考和分阶段任务继续沿用原设置。较低档位可能缩短等待时间，需复核关键操作和预期。
 对话区的模型选择器通过 App Server 的 `model/list` 读取可用模型，缓存约五分钟。可用

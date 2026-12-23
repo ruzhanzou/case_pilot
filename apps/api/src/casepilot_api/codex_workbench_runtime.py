@@ -17,8 +17,9 @@ from pydantic import ValidationError
 
 from casepilot_api.codex_batch_generation import generate_batch
 from casepilot_api.codex_context_envelope import compact_schema, model_projection
-from casepilot_api.workbench_agent import AgentProviderError, AgentResult, FinalAnswer
+from casepilot_api.workbench_agent import AgentProviderError, AgentResult, FinalAnswer, ToolProgress
 from casepilot_api.workbench_progress import progress_fields
+from casepilot_api.workbench_tool_diagnostics import argument_diagnostic, safe_tool_diagnostic
 
 # The App Server child must not inherit database, broker or other service secrets.
 _SAFE_ENV = {
@@ -87,6 +88,7 @@ def run_codex_workbench(
         raise ValueError("duplicate_codex_tools")
     events, rows, receipts, seen = [], [], {}, {}
     attempted = 0
+    progress_guard = ToolProgress()
     fatal = None
     dynamic_tools = [
         {"type": "function", "name": tool.name, "description": tool.description,
@@ -161,8 +163,9 @@ def run_codex_workbench(
         except HTTPException as error:
             safe_detail = error.detail if isinstance(error.detail, str) else "tool_rejected"
             data = {"error_code": safe_detail}
-        except ValidationError:
-            data = {"error_code": "invalid_tool_arguments"}
+        except ValidationError as error:
+            data = {"error_code": "invalid_tool_arguments",
+                    "argument_errors": argument_diagnostic(error)}
         except AgentProviderError:
             event("tool_failed", tool=name)
             raise
@@ -185,7 +188,8 @@ def run_codex_workbench(
                 "id": f"{namespace}:{len(receipts) + 1}", "tool": name, "effect": spec.effect,
             }
             receipts[receipt["id"]] = receipt
-        response = {**model_projection(name, data), "_receipt": receipt}
+        projected = model_projection(name, data)
+        response = {**projected, "_receipt": receipt}
         sizes["tool_results_utf8_bytes"] += len(
             json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
         )
@@ -197,11 +201,16 @@ def run_codex_workbench(
             "knowledge_mcp_budget_unavailable",
         ):
             event("tool_failed", tool=name)
+        elif rejected:
+            diagnostic = safe_tool_diagnostic({
+                "rejection_code": data.get("error_code"),
+                "argument_errors": data.get("argument_errors"),
+            })
+            event("tool_rejected", tool=name, diagnostic=diagnostic)
         else:
-            if rejected:
-                event("tool_rejected", tool=name)
-            else:
-                event("tool_completed", tool=name, **progress_fields(name, data))
+            event("tool_completed", tool=name, **progress_fields(name, data))
+        if progress_guard.stalled(name, encoded, projected, effect=spec.effect, rejected=rejected):
+            raise AgentProviderError("agent_tool_no_progress")
         if on_tool_result:
             on_tool_result(row)
         return response
@@ -210,6 +219,8 @@ def run_codex_workbench(
 
     def observe(method, params):
         nonlocal last_poll
+        if fatal:
+            raise AgentProviderError(fatal)
         # Stream deltas can arrive for each token. The tool and commit boundaries
         # still check unconditionally, regardless of the last stream poll.
         now = monotonic()
@@ -312,7 +323,7 @@ def run_codex_workbench(
     except AgentProviderError as error:
         code = error.code
     except CodexAppServerError:
-        code = "codex_app_server_turn_failed"
+        code = fatal or "codex_app_server_turn_failed"
     except ValidationError:
         code = "agent_output_validation_failed"
     return AgentResult(

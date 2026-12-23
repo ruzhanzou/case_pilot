@@ -215,12 +215,17 @@ async def test_cancel_binding_change_or_budget_exhaustion_never_calls_model(monk
 
 
 @pytest.mark.asyncio
-async def test_crash_after_reservation_recovery_is_conservative_and_idempotent(monkeypatch):
+@pytest.mark.parametrize("prior_limit", [None, 16])
+async def test_crash_after_reservation_recovery_is_conservative_and_idempotent(
+    monkeypatch, prior_limit,
+):
     from casepilot_api import workbench_tools
 
     provider = activate(monkeypatch, [("get_workspace_context", {})])
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        cid, _, pending = await pending_segment(client)
+        budget = ({"segments": 8, "model_turns": 64, "tool_calls": prior_limit * 8,
+                   "reserved_sdk_requests": 64} if prior_limit else None)
+        cid, _, pending = await pending_segment(client, budget=budget)
     original = workbench_tools.run_workbench_turn
 
     def crash(*args, **kwargs):
@@ -231,6 +236,7 @@ async def test_crash_after_reservation_recovery_is_conservative_and_idempotent(m
         execute_workbench_continuation(pending)
     before = run_state(cid)
     assert before["used"]["segments"] == 1
+    assert before["used"]["tool_calls"] == (prior_limit or 64)
     assert not provider.observations
     monkeypatch.setattr(workbench_tools, "run_workbench_turn", original)
     assert (await execute(pending))["status"] == "completed"

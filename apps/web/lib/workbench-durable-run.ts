@@ -1,3 +1,5 @@
+import { maxWorkbenchEventSequence } from "./workbench-progress";
+
 export const durableStatuses = ["active", "running", "paused", "waiting_job", "waiting_approval", "completed", "failed", "cancelled", "invalidated", "budget_exhausted"] as const;
 export type DurableStatus = typeof durableStatuses[number];
 export const budgetKeys = ["segments", "model_turns", "tool_calls", "reserved_sdk_requests"] as const;
@@ -27,7 +29,7 @@ export function parseDurableRun(value: unknown): DurableRun | null {
   };
   const reason = typeof raw.reason === "string" && ["side_question_in_progress", "new_user_instruction", "new_mutating_instruction", "selection_changed", "scope_requires_selection"].includes(raw.reason) ? raw.reason : undefined;
   const requestId = typeof raw.request_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw.request_id) ? raw.request_id : undefined;
-  const segmentBase = nonnegative(raw.segment_sequence_base) && raw.segment_sequence_base <= 1000 ? raw.segment_sequence_base : undefined;
+  const segmentBase = nonnegative(raw.segment_sequence_base) && raw.segment_sequence_base <= maxWorkbenchEventSequence ? raw.segment_sequence_base : undefined;
   return { id: raw.id, ...(requestId && segmentBase !== undefined ? {request_id: requestId, segment_sequence_base: segmentBase} : {}), reason, status: status as DurableStatus, epoch: raw.epoch, cursor: raw.cursor, plan: { steps }, budget: numbers(raw.budget), used: numbers(raw.used) };
 }
 export function durableFromConversation(value: unknown): DurableRun | null {

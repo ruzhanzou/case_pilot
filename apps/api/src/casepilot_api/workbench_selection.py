@@ -83,6 +83,38 @@ def _resolve_sources(db, account, conversation, sources):
     return _resolve_sources_in_space(db, conversation, sources)
 
 
+def formal_sources_in_space(db, space_id, sources):
+    """Resolve current formal revisions and live memberships in one authorized space."""
+    try:
+        ids = {item["ref"]: UUID(item["ref"][6:]) for item in sources
+               if item["ref"].startswith("asset:")}
+    except ValueError:
+        raise HTTPException(404, "source_not_found") from None
+    if not ids:
+        return {}
+    statement = (
+        select(TestCase.id, TestCaseRevision.id, TestCaseRevision.title, CaseCollection.id)
+        .select_from(TestCase)
+        .join(TestCaseRevision, TestCase.current_revision_id == TestCaseRevision.id)
+        .join(CollectionCaseMembership, CollectionCaseMembership.test_case_id == TestCase.id)
+        .join(CaseCollection, CaseCollection.id == CollectionCaseMembership.collection_id)
+        .where(
+            TestCase.id.in_(ids.values()), TestCase.space_id == space_id,
+            TestCase.deleted_at.is_(None), TestCaseRevision.test_case_id == TestCase.id,
+            CaseCollection.space_id == space_id, CaseCollection.deleted_at.is_(None),
+        )
+        .order_by(TestCase.id, CaseCollection.id)
+    )
+    rows = {}
+    for case_id, revision_id, title, collection_id in db.execute(statement):
+        row = rows.setdefault(case_id, {
+            "kind": "asset", "case_id": str(case_id), "version": str(revision_id),
+            "label": title, "collection_ids": [],
+        })
+        row["collection_ids"].append(str(collection_id))
+    return {ref: {"ref": ref, **rows[cid]} for ref, cid in ids.items() if cid in rows}
+
+
 _CURRENT_COLLECTION = object()
 
 
@@ -95,52 +127,15 @@ def _resolve_sources_in_space(db, conversation, sources, *, collection_id=_CURRE
     """
     if collection_id is _CURRENT_COLLECTION:
         collection_id = conversation.collection_id
+    sources = [s.model_dump() if isinstance(s, BaseModel) else s for s in sources]
+    assets = formal_sources_in_space(db, conversation.space_id, sources)
     result = []
     for source in sources:
-        source = source.model_dump() if isinstance(source, BaseModel) else source
         ref, expected = source["ref"], str(source.get("version", ""))
         if ref.startswith("asset:"):
-            try:
-                identifier = UUID(ref[6:])
-            except ValueError:
-                raise HTTPException(404, "source_not_found") from None
-            row = db.execute(
-                select(TestCase, TestCaseRevision)
-                .join(TestCaseRevision, TestCase.current_revision_id == TestCaseRevision.id)
-                .where(
-                    TestCase.id == identifier,
-                    TestCase.space_id == conversation.space_id,
-                    TestCase.deleted_at.is_(None),
-                )
-                .execution_options(populate_existing=True)
-            ).first()
-            if row is None:
+            if ref not in assets:
                 raise HTTPException(404, "source_not_found")
-            case, revision = row
-            collections = list(
-                db.scalars(
-                    select(CaseCollection.id)
-                    .join(
-                        CollectionCaseMembership,
-                        CollectionCaseMembership.collection_id == CaseCollection.id,
-                    )
-                    .where(
-                        CollectionCaseMembership.test_case_id == case.id,
-                        CaseCollection.space_id == conversation.space_id,
-                        CaseCollection.deleted_at.is_(None),
-                    )
-                )
-            )
-            if not collections:
-                raise HTTPException(404, "source_not_found")
-            item = {
-                "ref": ref,
-                "kind": "asset",
-                "version": str(revision.id),
-                "case_id": str(case.id),
-                "label": revision.title,
-                "collection_ids": [str(value) for value in collections],
-            }
+            item = assets[ref]
         elif ref.startswith("candidate:"):
             candidate = db.scalar(
                 select(WorkspaceCandidate)

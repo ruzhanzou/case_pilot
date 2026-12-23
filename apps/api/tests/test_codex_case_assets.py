@@ -43,6 +43,19 @@ def test_results_paginate_without_full_case_content():
     assert "literal/_/%" in query.params.values()
 
 
+def test_batch_requires_exact_membership_and_current_revisions():
+    assets = service()
+    a, b, c = [(uuid4(), uuid4()) for _ in range(3)]
+    pairs = [(f"asset:{cid}", str(version)) for cid, version in [a, b]]
+    with patch("casepilot_api.codex_case_assets.authorize") as authorize:
+        for rows in ([], [a], [a, (b[0], uuid4())], [a, c], [a, b, c]):
+            assets.db.execute.return_value = rows
+            assert not assets.matches_batch("current_collection", pairs)
+        assets.db.execute.return_value = [b, a]
+        assert assets.matches_batch("current_collection", pairs)
+        assert authorize.call_count == 6
+
+
 def test_detail_denies_unavailable_or_stale_without_fallback():
     assets = service()
     cid, revision = uuid4(), uuid4()

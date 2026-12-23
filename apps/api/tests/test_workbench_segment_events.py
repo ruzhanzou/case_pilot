@@ -54,6 +54,15 @@ def test_two_segments_reconnect_dedup_late_terminal_and_expiry(channel):
 
 
 def test_maximum_configured_segment_budget_is_bounded_even_with_correction():
+    from itertools import count
+
+    from casepilot_api.config import Settings
+    from casepilot_api.workbench_events import MAX_EVENT_SEQUENCE
+
+    assert Settings.model_fields["workbench_agent_max_tool_calls"].default == 64
+    pages = count()
+    query = ToolSpec("query", "Read", NoArguments, lambda _: {"page": next(pages)})
+
     class Provider:
         count = 0
 
@@ -67,12 +76,11 @@ def test_maximum_configured_segment_budget_is_bounded_even_with_correction():
             return ModelTurn(final=FinalAnswer(kind="action", message="Actual read", effect="read",
                 receipt_ids=["invalid" if self.count == 19 else receipts[-1]]))
 
-    result = WorkbenchAgent(Provider(), [ToolSpec("query", "Read", NoArguments,
-        lambda _: {"status": "completed"})], max_turns=20, max_tool_calls=40).run(
+    result = WorkbenchAgent(Provider(), [query], max_turns=20, max_tool_calls=64).run(
             [{"role": "user", "content": "read"}], "Read")
     assert result.status == "completed"
     assert any(event["type"] == "final_correction" for event in result.events)
-    assert len(result.events) + 1 <= segment_event_bound(20, 40)
+    assert len(result.events) + 1 <= segment_event_bound(20, 64)
 
     class ToolsOnly:
         count = 0
@@ -80,16 +88,15 @@ def test_maximum_configured_segment_budget_is_bounded_even_with_correction():
         def complete(self, messages, tools, instructions):
             self.count += 1
             return ModelTurn(calls=[ToolCall(f"limit-{self.count}-{i}", "query", "{}")
-                                    for i in range(2)])
+                                    for i in range(4 if self.count <= 4 else 3)])
 
-    limited = WorkbenchAgent(ToolsOnly(), [ToolSpec("query", "Read", NoArguments,
-        lambda _: {"status": "completed"})], max_turns=20, max_tool_calls=40).run(
+    limited = WorkbenchAgent(ToolsOnly(), [query], max_turns=20, max_tool_calls=64).run(
             [{"role": "user", "content": "read"}], "Read")
     assert limited.error_code == "agent_turn_budget_exhausted"
-    assert sum(event["type"] == "tool_completed" for event in limited.events) == 40
-    assert len(limited.events) + 1 <= segment_event_bound(20, 40)
-    last = reserved_segment_base({"model_turns": 160, "tool_calls": 320, "segments": 8}, 20, 40)
-    assert last + segment_event_bound(20, 40) == 832 < 1000
+    assert sum(event["type"] == "tool_completed" for event in limited.events) == 64
+    assert len(limited.events) + 1 <= segment_event_bound(20, 64)
+    last = reserved_segment_base({"model_turns": 160, "tool_calls": 512, "segments": 8}, 20, 64)
+    assert last + segment_event_bound(20, 64) == MAX_EVENT_SEQUENCE == 1216
     rejected = WorkbenchAgent(Provider(), [], max_turns=20, max_tool_calls=40).run(
         [{"role": "user", "content": "read"}], "Read", reserve_budget=lambda amounts: False)
     assert rejected.error_code == "agent_cumulative_budget_exhausted"

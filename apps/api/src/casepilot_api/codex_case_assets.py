@@ -110,6 +110,14 @@ class CodexCaseAssets:
                 "next_offset": offset + limit if len(rows) > limit else None,
                 "search_mode": "ranked_keyword" if terms else "catalog"}
 
+    def matches_batch(self, scope, pairs):
+        """Recheck membership and all revisions without fetching snapshots again."""
+        statement = self._query(
+            TestCase.id, TestCase.current_revision_id, scope=scope, collection_id=None,
+        ).limit(len(pairs) + 1)
+        current = {(f"asset:{cid}", str(version)) for cid, version in self.db.execute(statement)}
+        return bool(pairs) and len(pairs) == len(current) and current == set(pairs)
+
     def detail(self, case_id, revision_id, *, scope="current_collection", collection_id=None):
         """Fetch the exact revision observed in search; do not silently substitute newer content."""
         statement = self._query(

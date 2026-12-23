@@ -1,6 +1,8 @@
 """Ordinary messages through Codex with real selection, proposal, and review checks."""
 
+import asyncio
 import json
+import os
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
 
 from casepilot_api import codex_workbench_entry as entry
 from casepilot_api import codex_workbench_runtime as runtime
+from casepilot_api import conversations
 
 
 @pytest.fixture
@@ -70,6 +73,7 @@ async def workspace(sandbox, monkeypatch):  # noqa: F811
         client=client,
         post=post,
         path=path,
+        wid=wid,
         official=official,
         cid=cid,
         asset=asset,
@@ -83,6 +87,128 @@ def select(call, row, base_version=0):
     selected = call("select_assets", base_version=base_version, sources=[source])
     assert selected["status"] == "completed", selected
     return source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("real", [False, True], ids=["protocol", "real-codex"])
+async def test_regenerate_fifteen_formal_cases_in_one_batch(workspace, monkeypatch, real):
+    from casepilot_agent import tasks
+
+    if real and os.environ.get("CASEPILOT_RUN_REAL_CODEX") != "1":
+        pytest.skip("opt-in real model on synthetic cases")
+    w = workspace
+    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    for index in range(2, 16):
+        await w.post(w.official, {
+            "case_key": f"LOG-{index}", "title": f"登录场景 {index}", "priority": "P2",
+            "steps": [{"action": f"输入测试账号 {index}", "expected": "进入首页"}],
+        })
+    before = (await w.client.get(w.official)).json()
+    assert len(before) == 15
+    reset = await w.client.patch(f"/workspaces/{w.wid}/selection",
+                                 json={"base_version": 0, "action": "clear"})
+    assert reset.is_success
+
+    def rewrite(call):
+        page = call("query_assets", scope="current_collection", limit=100)
+        assert len(page["cases"]) == 15 and all(r["snapshot"]["steps"] for r in page["cases"])
+        batch = page["source_batch"]
+        selection = call("select_assets", base_version=page["selection_version"], sources=batch)
+        assert len(selection["selection"]["items"]) == 15
+        result = call("prepare_rewrite", base_version=selection["selection"]["version"],
+                      sources=batch, plan={"steps": ["重新生成"], "plan_actions": ["CASE_MODIFY"]})
+        assert result["_receipt"], result
+
+    message = "重新生成所有用例"
+    if real:
+        monkeypatch.setattr(entry, "run_codex_workbench", runtime.run_codex_workbench)
+        turn = await w.post(w.path + "/messages", {
+            "content": message, "selection_version": 1, "target_scope": "selected",
+            "targets": [{"kind": "case", "collection_id": w.cid}],
+        })
+    else:
+        turn = await w.send(message, rewrite, effect="prepare")
+    agent = turn["assistant_message"]["metadata"]["workbench_agent"]
+    calls = [e["tool"] for e in agent["events"] if e["type"] == "tool_started"]
+    assert "get_case_asset" not in calls and len(calls) < 16, calls
+    assert "prepare_rewrite" in calls and turn["action"].get("change_set_id"), (
+        agent["events"], turn["assistant_message"]["content"],
+    )
+    selected = (await w.state())["context"]["workbench_selection"]["items"]
+    assert {(row["case_id"], row["version"]) for row in selected} == {
+        (item["id"], item["current_revision_id"]) for item in before
+    }
+    # The live option tests model tool routing. Keep the downstream rewrite provider offline.
+    await asyncio.to_thread(tasks.rewrite_test_cases_batch.run, turn["action"]["job_id"])
+    path = f"/case-change-sets/{turn['action']['change_set_id']}"
+    preview = (await w.client.get(path)).json()
+    assert preview["status"] == "ready"
+    assert {item["ref"] for item in preview["items"]} == {item["id"] for item in before}
+    assert (await w.client.get(w.official)).json() == before
+
+
+@pytest.mark.asyncio
+async def test_batch_cannot_expand_partial_results_or_cross_turns(workspace):
+    w = workspace
+    await w.post(w.official, {
+        "title": "登录失败", "priority": "P1",
+        "steps": [{"action": "输入错误密码", "expected": "提示密码错误"}],
+    })
+    tokens = []
+
+    def read(call):
+        for filters in ({"limit": 1}, {"offset": 1}, {"search": "登录成功"}, {"scope": "space"}):
+            assert "source_batch" not in call("query_assets", **filters)
+        tokens.append(call("query_assets")["source_batch"])
+
+    await w.send("查看正式用例", read)
+
+    def reject(call):
+        assert call("select_assets", base_version=0, sources=tokens[0])[
+            "error_code"] == "invalid_source_batch"
+        page = call("query_assets")
+        batch = page["source_batch"]
+        assert call("select_assets", base_version=1, sources=batch)[
+            "error_code"] == "selection_version_conflict"
+        assert call("select_assets", action="clear", base_version=0, sources=batch)[
+            "error_code"] == "invalid_source_batch"
+        select(call, page["cases"][0])
+        assert "source_batch" not in call("query_assets")
+        assert not call("select_assets", base_version=1, sources=batch)["_receipt"]
+        assert not call("prepare_rewrite", base_version=1, sources=batch)["_receipt"]
+
+    turn = await w.send("仅选择第一条", reject, effect="prepare")
+    assert len((await w.state())["context"]["workbench_selection"]["items"]) == 1
+    events = turn["assistant_message"]["metadata"]["workbench_agent"]["events"]
+    denied = [e["diagnostic"]["rejection_code"] for e in events if e["type"] == "tool_rejected"]
+    assert denied[:2] == ["invalid_source_batch", "selection_version_conflict"]
+    assert tokens[0] not in json.dumps(events)
+
+
+@pytest.mark.asyncio
+async def test_repeated_rejections_roll_back_but_distinct_pages_reach_call_64(workspace):
+    w = workspace
+
+    def stalled(call):
+        select(call, call("query_assets")["cases"][0])
+        for _ in range(4):
+            result = call("select_assets", base_version=1, sources="private-value")
+        assert result == {"error_code": "agent_tool_no_progress"}
+
+    turn = await w.send("准备选择", stalled)
+    message = turn["assistant_message"]
+    assert message["metadata"]["workbench_agent"]["error_code"] == "agent_tool_no_progress"
+    assert "没有变化" in message["content"]
+    assert not (await w.state())["context"].get("workbench_selection", {}).get("items")
+
+    def pages(call):
+        for index in range(64):
+            assert call("query_assets", offset=index)["_receipt"]
+
+    turn = await w.send("按页查看", pages)
+    state = turn["assistant_message"]["metadata"]["workbench_agent"]
+    assert state["status"] == "completed" and len(state["receipts"]) == 64
+    assert state["events"][0]["type"] == "run_started" and len(state["events"]) == 130
 
 
 @pytest.mark.asyncio

@@ -45,8 +45,7 @@ export function useWorkbenchAgentRun(
         setView(current => current?.requestId === requestId && current.conversationId === id ? change(current) : current);
       };
       run.close = watchAgentStream({ url: workbenchAgentEventsUrl(id, requestId),
-        // The stream parser bounds the monotonically increasing sequence at
-        // 1000. Keep the full trace so a long run doesn't lose its first plan.
+        // The parser bounds the full trace. Keep the first plan even on long runs.
         onEvent: event => update(current => ({ ...current, events: [...current.events, event] })),
         onState: connection => update(current => current.connection === connection ? current : { ...current, connection }),
         onTerminal: () => { if (active.current === run) void refresh(id).catch(() => undefined); },

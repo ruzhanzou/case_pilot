@@ -45,8 +45,9 @@ test("SSE reconnect resumes actual cursor at monotonic segment offset",()=>{
  assert.deepEqual(urls,["/events?cursor=104","/events?cursor=106"]);sources[1].event(106,"tool_started");sources[1].event(107,"tool_completed");assert.deepEqual(events,[105,106,107]);close();
 });
 test("projection strips malformed stream metadata and rejects monotonic base regression",()=>{
+ assert.equal(projection(1064).segment_sequence_base,1064);
  assert.equal(projection(104).request_id,root);assert.equal(projection(104).segment_sequence_base,104);
- for(const raw of [{...projection(104),request_id:"/arbitrary?url"},{...projection(104),segment_sequence_base:1001},{...projection(104),segment_sequence_base:-1}]) assert.equal(parseDurableRun(raw)?.request_id,undefined);
+ for(const raw of [{...projection(104),request_id:"/arbitrary?url"},{...projection(104),segment_sequence_base:1217},{...projection(104),segment_sequence_base:-1}]) assert.equal(parseDurableRun(raw)?.request_id,undefined);
  assert.equal(acceptsDurableProjection(projection(104),projection(0)),false);
  assert.equal(acceptsDurableProjection(projection(0),projection(104)),true);
 });

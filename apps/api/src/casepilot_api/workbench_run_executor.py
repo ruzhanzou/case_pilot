@@ -32,6 +32,7 @@ from casepilot_api.workbench_continuation import (
     load_run,
     recover_claim,
     reserve_budget,
+    segment_budget,
 )
 
 settings = get_settings()
@@ -182,9 +183,14 @@ def execute_workbench_continuation(event_id, *, session_factory=None):
                                     "error_code": "workbench_scope_requires_selection"})
                     db.commit()
                     return {"status": "waiting_approval"}
-                limits = {"segments": 1, "model_turns": settings.workbench_agent_max_turns,
-                          "tool_calls": settings.workbench_agent_max_tool_calls,
-                          "reserved_sdk_requests": settings.workbench_agent_max_turns}
+                # An upgrade must not spend several old reservations on one continuation.
+                segment_settings = settings
+                original_limit = run.budget["tool_calls"] // max(1, run.budget["segments"])
+                if 0 < original_limit < settings.workbench_agent_max_tool_calls:
+                    segment_settings = settings.model_copy(update={
+                        "workbench_agent_max_tool_calls": original_limit,
+                    })
+                limits = segment_budget(segment_settings)
                 phase = "reserve"
                 if not reserve_budget(db, run.id, limits):
                     event.status, event.receipt = "completed", {"error_code": "budget_exhausted"}
@@ -192,8 +198,7 @@ def execute_workbench_continuation(event_id, *, session_factory=None):
                     return {"status": "budget_exhausted"}
                 from casepilot_api.workbench_events import reserved_segment_base
                 run.checkpoint = {**run.checkpoint, "event_sequence_base": reserved_segment_base(
-                    run.used, settings.workbench_agent_max_turns,
-                    settings.workbench_agent_max_tool_calls)}
+                    run.used, limits["model_turns"], limits["tool_calls"])}
                 db.commit()  # Durable conservative reservation precedes any provider call.
             from casepilot_api.submissions import SubmissionTransaction
             from casepilot_api.workbench_tools import run_workbench_turn
@@ -220,7 +225,7 @@ def execute_workbench_continuation(event_id, *, session_factory=None):
                                 or current.cursor != original_cursor)
 
                 phase = "segment"
-                run_workbench_turn(transaction, account, conversation, payload, settings,
+                run_workbench_turn(transaction, account, conversation, payload, segment_settings,
                     durable_run=run, continuation_observation=observation,
                     reserve=lambda amounts: True, cancel_check=stopped)
                 phase = "commit"

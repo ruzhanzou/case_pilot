@@ -190,6 +190,14 @@ def test_budgets_bound_model_and_tool_calls():
     )
 
 
+def test_identical_reads_stop_but_distinct_arguments_are_progress():
+    tool = ToolSpec("query", "Query", Args, lambda _: {"cases": []})
+    stalled = run(Provider(*(call(identifier=str(i)) for i in range(4))), [tool])
+    assert stalled.error_code == "agent_tool_no_progress"
+    pages = [call(identifier=str(i), arguments=json.dumps({"query": str(i)})) for i in range(5)]
+    assert run(Provider(*pages, action), [tool]).status == "completed"
+
+
 def test_nested_sync_sdk_handler_and_client_cleanup_use_worker_loop(caplog):
     from agents import Agent, RunConfig, Runner
 

@@ -1,4 +1,4 @@
-import { agentTerminalEvents, publicAgentEvent } from "./workbench-progress";
+import { agentTerminalEvents, maxWorkbenchEventSequence, publicAgentEvent } from "./workbench-progress";
 import type { AgentEvent } from "./workbench-agent-activity";
 export type AgentStreamState = "connecting" | "live" | "reconnecting" | "unavailable" | "terminal";
 type Source = { addEventListener(type: string, listener: EventListener): void; removeEventListener(type: string, listener: EventListener): void; close(): void };
@@ -18,7 +18,7 @@ export function watchAgentStream(input: {
 }) {
   const create = input.createSource ?? (url => new EventSource(url, { withCredentials: true }));
   const schedule = input.schedule ?? setTimeout, clear = input.clearSchedule ?? clearTimeout;
-  let closed = false, cursor = Number.isSafeInteger(input.initialCursor) && input.initialCursor! >= 0 && input.initialCursor! <= 1000 ? input.initialCursor! : 0, retries = 0;
+  let closed = false, cursor = Number.isSafeInteger(input.initialCursor) && input.initialCursor! >= 0 && input.initialCursor! <= maxWorkbenchEventSequence ? input.initialCursor! : 0, retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposeSource: (() => void) | undefined;
   const close = () => { closed = true; disposeSource?.(); if (timer !== undefined) clear(timer); };
