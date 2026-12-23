@@ -192,7 +192,7 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
   const state = await send(/^分析覆盖缺口/);
   const plan = page.getByRole("region", { name: "测试点", exact: true });
   await expect(page.getByRole("tab", { name: "测试计划" })).toHaveAttribute("aria-selected", "true");
-  await expect(plan.locator("li")).toHaveCount(4);
+  await expect(plan.locator('[data-kind="point"]')).toHaveCount(4);
   await show("自动进入测试计划 · 4 个测试点，0 条候选");
   type Report = { id: string; points: { id: string; point: string; status: string }[] };
   const report = (state.context.codex_flows as Record<string, { coverage: Report }>)[collection.id].coverage;

@@ -8,6 +8,7 @@ import { CaseImportDialog } from "@/components/case-import-dialog";
 import { CaseLibrary } from "@/components/case-library";
 import { landingWorkspaceEntry, workspaceDestination, type WorkspaceEntry } from "@/lib/workspace-tasks";
 import { CaseWorkbench } from "@/components/case-workbench";
+import { currentPreviewPlan, workspaceFlow } from "@/components/codex-workflow";
 import { CollectionEditorDialog } from "@/components/collection-editor-dialog";
 import { ConversationHistoryDrawer } from "@/components/conversation-history-drawer";
 import { ExecutionWorkspace } from "@/components/execution-workspace";
@@ -588,7 +589,9 @@ export function CaseManagementApp({
       // The mounted workbench observes the job. A detached landing watcher could
       // otherwise navigate back to this conversation after the user has left.
       const entry = request.kind === "confirmed" ? workspaceDestination(request.turn)
-        : request.kind === "preview" ? { view: "plan" as const, id: bound.messages.at(-1)?.id ?? "" } : undefined;
+        : request.kind === "preview" ? {
+          view: "plan" as const, id: currentPreviewPlan(workspaceFlow(bound)) ? "" : bound.messages.at(-1)?.id ?? "",
+        } : undefined;
       const opened = await handoffLandingWorkspace(bound, current, entry ?? { view: "restore" });
       if (!opened && current() && !landingConversation) setLandingConversation(bound);
     } catch (caught) {
@@ -762,7 +765,10 @@ export function CaseManagementApp({
           setHistoryOpen(false);
           setPendingLandingMessage(null);
           setSaving(false);
-          setLandingConversation(conversation);
+          const openPlan = conversation.collection_id && new URLSearchParams(window.location.search).get("tab") === "plan";
+          setLandingConversation(openPlan ? {
+            ...conversation, workspaceEntry: { view: "plan", id: "", tab: "plan" },
+          } : conversation);
           setSelectedSpaceId(conversation.space_id);
           setDeepLinkedCollectionId(conversation.collection_id ?? "");
           setSelectedCollectionId(conversation.collection_id ?? "");
@@ -1533,6 +1539,7 @@ export function CaseManagementApp({
           />
         ) : page === "workbench" ? (
           <CaseWorkbench
+            accountName={account.display_name}
             toolPreferences={toolPreferences}
             renderActions={renderWorkbenchActions}
             key={`${selectedCollectionId}:${landingConversation?.collection_id === selectedCollectionId ? landingConversation.id : "workspace"}`}

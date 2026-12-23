@@ -91,6 +91,62 @@ async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = f
   return { changes, writes, requests };
 }
 
+test("distinct same-label points open the matching draft or exact adopted revision", async ({ page }) => {
+  await openBatch(page, "en");
+  const term = "Reservation status in the reader's account";
+  await page.getByRole("tab", { name: "Test plan", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Test plan" });
+  await expect(panel.locator(".plan-point-name")).toHaveText(Array(6).fill(term));
+  await panel.locator('[data-kind="point"] > [data-card] > button[data-action]').filter({ hasText: term }).first().click();
+  await panel.getByRole("button", { name: /LIB-01 · Reserve an available book/ }).click();
+  await expect(page.locator(".principle-inspector h2")).toHaveText("Reserve an available book");
+  await expect(page.locator(".principle-inspector .draft-point")).toContainText(term);
+  await page.locator(".workbench-case-filter").getByRole("searchbox").fill(term);
+  await expect(page.locator('[data-case-id="saved"] .draft-point')).toContainText(term);
+  await expect(page.locator('[data-case-id="same-title"]')).toHaveCount(0);
+});
+
+test("plan tree levels, search and keyboard navigation stay local to the selected batch", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { changes, writes } = await openBatch(page, "en");
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  await tab("Test plan").click();
+  const panel = page.getByRole("tabpanel", { name: "Test plan" });
+  const tree = panel.getByRole("tree", { name: "Test plan tree" });
+  const search = panel.getByRole("searchbox", { name: "Search test plan" });
+  const points = tree.locator('[data-kind="point"]');
+  const cases = tree.locator('[data-kind="case"]');
+  await expect(points).toHaveCount(6);
+  await expect(cases).toHaveCount(0);
+  await panel.getByRole("button", { name: "Features", exact: true }).click();
+  await expect(points).toHaveCount(0);
+  const branch = tree.getByRole("treeitem", { name: /^Reservations ·/ });
+  await branch.press("ArrowRight");
+  await expect(points).toHaveCount(6);
+  await page.keyboard.press("ArrowRight");
+  await expect(points.first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(cases).toHaveCount(1);
+  await tab("Quality").click();
+  await tab("Test plan").click();
+  await expect(cases).toHaveCount(1);
+  await panel.getByRole("button", { name: "Cases", exact: true }).click();
+  await expect(cases).toHaveCount(6);
+  await search.fill("not-in-library");
+  await expect(panel.getByText("No matching test points.")).toBeVisible();
+  await search.fill("expired");
+  await expect(points).toHaveCount(1);
+  await expect(cases).toContainText("Release an expired reservation");
+  await tab("Query cases").click();
+  await tab("Test plan").click();
+  await expect(search).toHaveValue("expired");
+  await search.clear();
+  await expect(points).toHaveCount(6);
+  await expect(cases).toHaveCount(0);
+  expect(changes).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
 test("a laptop fits eight full rows in case review and the list, even while editing in the inspector", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const { changes, writes } = await openBatch(page, "en", false, [
@@ -133,6 +189,8 @@ test("a laptop fits eight full rows in case review and the list, even while edit
   await expectEightRows(rows);
   const draft = rows.filter({ hasText: "Join the waitlist" });
   await expect(draft.locator(".draft-point")).toBeVisible();
+  await expect(draft).not.toContainText(/Draft \d+ · v\d+/);
+  await expect(page.locator(".principle-case-area > .task-generation-notes")).toHaveCount(0);
   expect(await draft.evaluate(row => {
     const title = row.querySelector("strong")!.getBoundingClientRect();
     const point = row.querySelector(".draft-point")!.getBoundingClientRect();
@@ -142,6 +200,7 @@ test("a laptop fits eight full rows in case review and the list, even while edit
   await expect(selection).toBeChecked();
   await draft.getByRole("button", { name: /^Edit / }).click();
   await expect(page.locator(".principle-inspector").getByLabel("Title", { exact: true })).toBeEditable();
+  for (const icon of await page.locator(".principle-viewbar button svg").all()) await expect(icon).toBeVisible();
   await expectEightRows(rows);
   await selection.uncheck();
   await expect.poll(() => changes.at(-1)).toEqual([]);
@@ -372,7 +431,7 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   const { changes, writes } = await openBatch(page, "en");
   const tabs = page.getByRole("tablist", { name: "Case workspace" });
   const tab = (name: string) => tabs.getByRole("tab", { name, exact: true });
-  await expect(tabs.getByRole("tab")).toHaveText(["Query cases", "Case review", "Test plan", "Quality", "Playlists"], { useInnerText: true });
+  await expect(tabs.getByRole("tab")).toHaveText(["Case review", "Test plan", "Quality", "Query cases", "Playlists"], { useInnerText: true });
   await expect(tab("Case review")).toHaveAttribute("aria-selected", "true");
   const results = page.getByRole("region", { name: "Candidate results" });
   await expect(results.getByTestId("candidate-review-notice")).toHaveCount(0);
@@ -384,7 +443,7 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   await expect(results).not.toBeVisible();
   await tab("Quality").click();
   await expect(page.getByTestId("candidate-review-notice")).toBeVisible();
-  await tab("Quality").press("Home");
+  await tab("Quality").press("ArrowRight");
   await expect(tab("Query cases")).toBeFocused();
   const query = page.getByRole("region", { name: "Query results" });
   await query.getByRole("searchbox").fill("waitlist");
@@ -398,7 +457,8 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   await expect(playlists).not.toContainText("Other collection");
   await expect(playlists.getByRole("button", { name: /Preview playlist/ })).toHaveCount(0);
   expect(changes).toHaveLength(0);
-  await tab("Case review").click();
+  await tab("Playlists").press("Home");
+  await expect(tab("Case review")).toBeFocused();
   await expect(results.getByRole("searchbox")).toHaveValue("LIB-01");
   await expect(results.getByRole("button", { name: /Adopted.*1/ })).toHaveAttribute("aria-pressed", "true");
   await results.getByRole("button", { name: "Select codex-batch-1" }).click();
@@ -407,6 +467,23 @@ test("workspace tabs separate the review, plan, quality notes, search and collec
   await playlists.getByRole("button", { name: "Preview playlist (1)" }).click();
   await expect(page.getByRole("textbox", { name: "Playlist name" })).toBeVisible();
   expect(writes).toEqual([]);
+});
+
+test("the mobile map has separate view tabs and unobstructed search and fullscreen actions", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openBatch(page, "en");
+  await page.getByRole("button", { name: "Results & review", exact: true }).click();
+  const nav = page.locator(".principle-viewbar");
+  await nav.getByRole("button", { name: "Test cases", exact: true }).click();
+  const tab = page.getByRole("tab", { name: "Mind map", exact: true });
+  await tab.click();
+  const search = page.locator(".case-map-search");
+  const fullscreen = page.getByRole("button", { name: "Enter mind map fullscreen" });
+  await expect(search).toBeVisible();
+  await expect(fullscreen).toBeInViewport();
+  expect(await nav.locator("div").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect((await search.boundingBox())!.x + (await search.boundingBox())!.width).toBeLessThan((await fullscreen.boundingBox())!.x);
+  await expect(page.locator(".principle-case-area > .task-generation-notes")).toHaveCount(0);
 });
 
 test("narrow source filters support reuse and editing the requested draft", async ({ page }, info) => {
@@ -423,6 +500,12 @@ test("narrow source filters support reuse and editing the requested draft", asyn
   expect(await batch.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.getByRole("tablist", { name: "用例工作区" }).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("mobile.png"), animations: "disabled" });
+  await page.getByRole("tab", { name: "测试计划" }).click();
+  const plan = page.getByRole("tabpanel", { name: "测试计划" });
+  await plan.getByRole("button", { name: "用例", exact: true }).click();
+  await expect(plan.locator('[data-kind="case"]')).toHaveCount(6);
+  expect(await plan.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("mobile-plan.png"), animations: "disabled" });
   await page.getByRole("tab", { name: "Playlists" }).click();
   await expect(page.getByText("Book smoke")).toBeVisible();
   await page.getByRole("tab", { name: "用例审阅" }).click();

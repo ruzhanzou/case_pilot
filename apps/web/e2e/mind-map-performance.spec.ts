@@ -88,12 +88,14 @@ for (const count of [160, 1000]) {
       await search.fill(`CASE-${count - 1}`);
       const last = map.locator(`[data-id="case-case${count - 1}"]`);
       await expect(last.locator(".is-selected")).toBeVisible();
+      await expect(map.locator(".case-map-controls span")).toHaveText("100%");
+      // Four 20% increments from reading scale reach the 180% zoom cap.
       for (let index = 0; index < 4; index++) await map.getByRole("button", { name: /Zoom in|放大脑图/ }).click();
-      await expect(map.locator(".case-map-controls")).toContainText("162%");
+      await expect(map.locator(".case-map-controls")).toContainText("180%");
       await search.fill("");
       await map.focus();
       await page.keyboard.press("ArrowUp");
-      await expect(map.locator(".case-map-controls")).toContainText("162%");
+      await expect(map.locator(".case-map-controls")).toContainText("180%");
       await map.getByRole("button", { name: /Collapse all test cases|折叠所有用例/ }).click();
       await expect(map.locator(".case-map-node--detail")).toHaveCount(0);
       await search.fill(`CASE-${count - 1}`);

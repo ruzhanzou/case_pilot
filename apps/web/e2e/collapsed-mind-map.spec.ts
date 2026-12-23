@@ -95,6 +95,31 @@ test(`collapse reflows titles and restores details: ${longTitles ? "142 long tit
   await expect(map.locator(".case-map-node--detail")).toHaveCount(3);
   await map.getByRole("button", { name: /Expand all case details|展开全部用例详情/ }).click();
   await expect(map.locator(".case-map-node--detail")).toHaveCount(30);
+  const detailSpacing = () => map.locator(".case-map-node--detail").evaluateAll((nodes) => {
+    const cards = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+    return {
+      height: cards.at(-1)!.bottom - cards[0].top,
+      gap: Math.min(...cards.slice(1).map((card, index) => card.top - cards[index].bottom)),
+    };
+  });
+  // Previously 3 × (80 + 3 × 18) + 2 × 14 + 28 = 458px per case,
+  // even with one short line of setup, procedure and validation.
+  await expect(map.locator(".case-map-controls")).toContainText("100%");
+  await expect.poll(async () => (await detailSpacing()).height).toBeLessThan(caseCount * 340);
+  console.log("Expanded detail layout", await detailSpacing());
+  // Live edits can exceed even generous estimates. Keep following cards clear.
+  const text = map.locator(".case-map-node--setup textarea").first();
+  await text.fill("多行用例详情".repeat(80));
+  await expect.poll(async () => (await detailSpacing()).gap).toBeGreaterThanOrEqual(8);
+  await text.press("Escape");
+  await collapse.click();
+  // A narrow split pane changes wrapping without changing the title.
+  await page.addStyleTag({ content: ".case-mind-map { width: 360px !important } .case-map-node--case.is-collapsed textarea { font-size: 16px; line-height: 24px; }" });
+  await expect.poll(() => map.locator(".case-map-node--case.is-collapsed").evaluateAll((nodes) => {
+    const cards = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+    return cards.length === 10 && cards[0].width < 300 && cards[0].height > 60 &&
+      cards.every((card, index) => index === 0 || card.top >= cards[index - 1].bottom + 8);
+  })).toBe(true);
   expect(errors).toEqual([]);
 });
 }

@@ -67,9 +67,9 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
     const procedureNode = map.locator(`.react-flow__node[data-id="case-${caseId}-procedure"]`);
     const validationNode = map.locator(`.react-flow__node[data-id="case-${caseId}-validation"]`);
     await expect(caseNode.locator(".case-map-node")).toHaveClass(/case-map-node--priority-p0/);
-    await expect(setupNode.getByText("test_setup")).toBeVisible();
-    await expect(procedureNode.getByText("test_procedure")).toBeVisible();
-    await expect(validationNode.getByText("test_validation")).toBeVisible();
+    await expect(setupNode.getByText("前置条件")).toBeVisible();
+    await expect(procedureNode.getByText("操作步骤")).toBeVisible();
+    await expect(validationNode.getByText("预期结果")).toBeVisible();
     await expect(map.locator(`.react-flow__node[data-id="case-${caseId}-setup-procedure"]`)).toHaveCount(0);
     await expect(map.getByText(longExpected)).toBeVisible();
 
@@ -85,17 +85,17 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
     expect(nodeRects[1].y + nodeRects[1].height).toBeLessThan(nodeRects[2].y);
     expect(nodeRects[2].y + nodeRects[2].height).toBeLessThan(nodeRects[3].y);
 
-    await setupNode.getByLabel("直接编辑test_setup").fill("用户已登录且持有有效会话");
-    await setupNode.getByLabel("直接编辑test_setup").press("Enter");
-    await expect(setupNode.getByLabel("直接编辑test_setup")).toHaveValue("1. 用户已登录且持有有效会话");
-    await procedureNode.getByLabel("直接编辑test_procedure").fill("提交订单支付");
-    await procedureNode.getByLabel("直接编辑test_procedure").press("Enter");
-    await expect(procedureNode.getByLabel("直接编辑test_procedure")).toHaveValue("1. 提交订单支付");
+    await setupNode.getByLabel("直接编辑前置条件").fill("用户已登录且持有有效会话");
+    await setupNode.getByLabel("直接编辑前置条件").press("Enter");
+    await expect(setupNode.getByLabel("直接编辑前置条件")).toHaveValue("1. 用户已登录且持有有效会话");
+    await procedureNode.getByLabel("直接编辑操作步骤").fill("提交订单支付");
+    await procedureNode.getByLabel("直接编辑操作步骤").press("Enter");
+    await expect(procedureNode.getByLabel("直接编辑操作步骤")).toHaveValue("1. 提交订单支付");
 
     const revisedExpected = `${longExpected}，并写入审计记录`;
-    await map.getByLabel("直接编辑test_validation").fill(revisedExpected);
-    await map.getByLabel("直接编辑test_validation").press("Enter");
-    await expect(map.getByLabel("直接编辑test_validation")).toHaveValue(`1. ${revisedExpected}`);
+    await map.getByLabel("直接编辑预期结果").fill(revisedExpected);
+    await map.getByLabel("直接编辑预期结果").press("Enter");
+    await expect(map.getByLabel("直接编辑预期结果")).toHaveValue(`1. ${revisedExpected}`);
     const revised = await page.request.get(`${apiUrl}/api/v1/collections/${collectionId}/test-cases`);
     expect(revised.ok()).toBeTruthy();
     const savedCase = ((await revised.json()) as {
@@ -112,9 +112,9 @@ test("四段式脑图展示完整文字，并在画布内新增用例", async ({
     await expect(map.getByLabel("所属模块")).toHaveValue("支付");
     await expect(page.getByRole("heading", { name: "创建结构化测试用例" })).toHaveCount(0);
     await map.getByLabel("新用例标题").fill(`支付失败场景 ${token}`);
-    await map.getByLabel("test_setup", { exact: true }).fill("用户已登录");
-    await map.getByLabel("test_procedure", { exact: true }).fill("提交失败支付");
-    await map.getByLabel("test_validation", { exact: true }).fill("显示失败原因");
+    await map.getByLabel("前置条件", { exact: true }).fill("用户已登录");
+    await map.getByLabel("操作步骤", { exact: true }).fill("提交失败支付");
+    await map.getByLabel("预期结果", { exact: true }).fill("显示失败原因");
     await map.getByRole("button", { name: "保存用例" }).click();
     await expect(map.getByLabel("新用例标题")).toHaveCount(0);
     const afterAdd = await page.request.get(`${apiUrl}/api/v1/collections/${collectionId}/test-cases`);
@@ -171,8 +171,8 @@ test("大量导入用例默认收起，展开后展示完整结构，并可按�
     await expect(map.locator(".case-map-node--detail")).toHaveCount(0);
     await map.getByRole("button", { name: "展开全部用例详情" }).click();
     await expect(map.locator(".case-map-node--detail")).toHaveCount(93);
-    await expect(map.getByText("test_procedure").first()).toBeVisible();
-    await expect(map.getByText("test_validation").first()).toBeVisible();
+    await expect(map.getByText("操作步骤").first()).toBeVisible();
+    await expect(map.getByText("预期结果").first()).toBeVisible();
     await map.getByRole("button", { name: /收起批量用例 0的结构节点/ }).dispatchEvent("click");
     await expect(map.locator(".case-map-node--detail")).toHaveCount(90);
   } finally {

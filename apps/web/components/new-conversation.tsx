@@ -377,7 +377,7 @@ export function NewConversation({
         title={pick("Enter to send, Shift+Enter for a new line", "回车发送，Shift+回车换行")}
         placeholder={t("conversation.placeholder")}
         aria-label={t("conversation.write")}
-        rows={3}
+        rows={2}
         autoFocus={!hasConversation}
       />
       <footer>
@@ -868,7 +868,7 @@ function CollectionPicker(props:
       </> : <>
       <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
       <p>{preview
-        ? pick("Review the drafts in your workspace. Only accepted cases are added to this collection.", "先在工作区审阅草稿，采纳后才会写入正式用例集。")
+        ? pick("Review the test points before generating drafts. Only accepted cases are added to this collection.", "先在工作区审阅测试点，确认后生成候选用例。采纳后才会入库。")
         : preparingCollection
         ? pick("Confirm a collection to prepare the context. You can review it before generating cases.", "确认集合后将先整理需求，待你核对后再生成用例。")
         : allowCreateCollection
@@ -935,7 +935,7 @@ function CollectionPicker(props:
           : manual
           ? pick("Confirm and open workspace", "确认并进入工作区")
           : preview
-          ? pick(`Review in workspace (${preview.count})`, `进入工作区审阅（${preview.count} 条）`)
+          ? pick(`Review test points (${preview.count})`, `审阅测试点（${preview.count} 个）`)
           : t("conversation.enterWorkbench")}
       </button>
       {"operation" in props && preparingCollection && <button type="button" className="cancel-context"

@@ -8,6 +8,7 @@ import { caseAutomationStatus } from "@/lib/case-automation";
 import type { AgentTestCaseDraft, TestCaseDto } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import { caseArrowDirection, type useTaskCaseNavigation } from "@/lib/use-case-navigation";
+import styles from "./case-review-drawer.module.css";
 
 type Review = ReturnType<typeof useTaskCaseNavigation>;
 type Controls = Pick<Review, "index" | "count" | "move" | "close">;
@@ -196,6 +197,26 @@ export function ReviewDisclosure({ review, id, summary, children }: {
   </details>;
 }
 
+function CaseStepList({ field, steps }: {
+  field: "action" | "expected";
+  steps: AgentTestCaseDraft["steps"];
+}) {
+  const { pick } = useI18n();
+  const validation = field === "expected";
+  const title = validation ? pick("Validation", "预期结果") : pick("Procedure", "操作步骤");
+  // Storage pads the shorter list. A checkpoint can cover several actions.
+  const entries = steps?.map(step => step[field]).filter(value => value?.trim()) ?? [];
+  return <section className={styles.steps} data-field={field} aria-label={title}>
+    <h3>{title}</h3>
+    {entries.length ? <ol>{entries.map((value, i) => <li key={i}>
+      <span aria-hidden="true">{i + 1}</span>
+      <Streamdown>{value}</Streamdown>
+    </li>)}</ol> : <p className={styles.empty}>{validation
+      ? pick("No validation recorded.", "暂无预期结果。")
+      : pick("No steps recorded.", "暂无操作步骤。")}</p>}
+  </section>;
+}
+
 export function ReviewCaseContent({ item, badge }: { item: TestCaseDto | AgentTestCaseDraft; badge?: ReactNode }) {
   const { pick } = useI18n();
   const savedCase = "case_key" in item ? item : null;
@@ -221,19 +242,8 @@ export function ReviewCaseContent({ item, badge }: { item: TestCaseDto | AgentTe
       {item.preconditions.length === 1 ? item.preconditions[0] :
         <ul>{item.preconditions.map((value, i) => <li key={i}>{value}</li>)}</ul>}
     </section>}
-    <section className="case-drawer-steps">
-      <h3>{pick("Steps and expected results", "操作步骤与预期结果")}</h3>
-      {item.steps?.length ? <ol>{item.steps.map((step, i) => <li key={i}>
-        <span aria-hidden="true">{i + 1}</span>
-        <div>
-          <Streamdown>{step.action || "—"}</Streamdown>
-          <div className="case-step-expected">
-            <strong>{pick("Expected", "预期")}</strong>
-            <Streamdown>{step.expected || "—"}</Streamdown>
-          </div>
-        </div>
-      </li>)}</ol> : <p>{pick("No steps recorded.", "暂无操作步骤。")}</p>}
-    </section>
+    <CaseStepList field="action" steps={item.steps} />
+    <CaseStepList field="expected" steps={item.steps} />
     {!!item.tags?.length && <div className="case-drawer-tags">{pick("Tags", "标签")}　{item.tags.join(" · ")}</div>}
     {savedCase && <CaseAutomationDetails item={savedCase} />}
   </div>;

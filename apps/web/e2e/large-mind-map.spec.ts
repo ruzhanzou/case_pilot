@@ -12,7 +12,9 @@ test(`large module mind map stays responsive and preserves editing: ${entry}`, a
   const notes: MindMapNote[] = [];
   const collection = { id: "alpha", space_id: "space", name: "Module tree", description: "", case_count: caseCount,
     lifecycle_status: "maintenance", created_at: "2026-09-22T00:00:00Z" };
-  const modules = Array.from({ length: caseCount }, (_, index) => `A/B/C${Math.floor(index / 10)}/D${index % 10}`);
+  // A tall shared ancestor must reserve its own height once, not once per leaf.
+  const parent = "登录与账号安全策略".repeat(6);
+  const modules = Array.from({ length: caseCount }, (_, index) => `A/${parent}/C${Math.floor(index / 10)}/D${index % 10}`);
   const cases = modules.map((module, index) => ({
     id: `case${index}`, case_key: `CASE-${index}`, collection_ids: ["alpha"], title: `Scenario ${index}`,
     current_revision_id: `revision-${index}`, revision_number: 1, module, priority: "P1", case_type: "功能", tags: [],
@@ -153,12 +155,18 @@ test(`large module mind map stays responsive and preserves editing: ${entry}`, a
           a.box.top < b.box.bottom && b.box.top < a.box.bottom) overlaps.push(`${a.id} / ${b.id}`);
       }
     }
-    return { totalNodes: cards.length, overlappingPairs: overlaps.length, examples: overlaps.slice(0, 5) };
+    // Compare card coordinates in canvas units, independent of global zoom.
+    const leaves = cards.filter((card) => /D\d+$/.test(card.id ?? ""));
+    const zoom = new DOMMatrixReadOnly(getComputedStyle(element.querySelector(".react-flow__viewport")!).transform).a;
+    const height = (Math.max(...leaves.map(c => c.box.bottom)) - Math.min(...leaves.map(c => c.box.top))) / zoom;
+    const whitespacePerLeaf = (height - leaves.reduce((sum, c) => sum + c.box.height, 0) / zoom) / leaves.length;
+    return { totalNodes: cards.length, height, whitespacePerLeaf, overlappingPairs: overlaps.length, examples: overlaps.slice(0, 5) };
   });
   console.log("Collapsed map layout", JSON.stringify(collapsedMetrics));
   await testInfo.attach("collapsed-layout", { body: JSON.stringify(collapsedMetrics), contentType: "application/json" });
   await page.screenshot({ path: testInfo.outputPath("large-map-collapsed-100.png") });
   expect(collapsedMetrics.overlappingPairs).toBe(0);
+  expect(collapsedMetrics.whitespacePerLeaf).toBeLessThan(24);
   await map.getByRole("button", { name: /Expand all case details|展开全部用例详情/ }).click();
   await map.getByRole("button", { name: /Reset to 100 percent|重置.*100/ }).click();
   await search.fill("CASE-0");

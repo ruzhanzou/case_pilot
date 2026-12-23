@@ -10,6 +10,11 @@ export function DraftPoint({ candidate, point, compact = false }: {
 }) {
   const { pick } = useI18n();
   if (!point) return null;
+  // Keep the complete point in details, and avoid repeating an identical title in the list.
+  const tag = candidate.snapshot.tags?.[0];
+  if (compact && tag && point === tag + " · " + candidate.snapshot.title) {
+    return <span className="draft-point" title={point}>{tag}</span>;
+  }
   const label = candidate.version > 1 ? pick('Original test point', '生成时测试点') : pick('Test point', '测试点');
   return <span className="draft-point" title={compact ? point : undefined}>
     <span>{label}</span> {point}

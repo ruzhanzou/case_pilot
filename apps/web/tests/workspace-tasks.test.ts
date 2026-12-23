@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { workspaceAdoptions } from "../lib/workspace-case-tags";
 import type { ConversationDto, ConversationMessageDto, ConversationTurnDto } from "../lib/casepilot-api";
-import { candidatesForTask, landingWorkspaceEntry, resultTab, workspaceDestination, workspaceIsRunning, workspaceJobNeedsWatch, workspaceTasks } from "../lib/workspace-tasks";
+import { candidatesForTask, landingWorkspaceEntry, resultTab, workspaceDestination, workspaceGenerationTask, workspaceIsRunning, workspaceJobNeedsWatch, workspaceTasks } from "../lib/workspace-tasks";
 
 const message = (id: string, overrides: Partial<ConversationMessageDto> = {}): ConversationMessageDto => ({
   id, role: "assistant", content: id, intent: "CASE_MODIFY", intent_confidence: 1,
@@ -249,6 +249,57 @@ const codexMessage = (batch: string, mode = "generate") => message(batch + "-" +
 const codexCandidate = (id: string, batch: string, status = "candidate") => ({
   id, generation_job_id: batch, ref: "codex-" + id, status, version: 1, position: 0,
   snapshot: {} as ConversationDto["candidates"][number]["snapshot"], included: true, updated_at: "",
+});
+
+test("Test plan and Case review remember a selected generation across queries and quality reports", () => {
+  const state = conversation([
+    codexMessage("selected"), codexMessage("latest"), codexMessage("foreign"),
+    message("changes", { metadata: { change_set_id: "change" } }),
+    message("report", { intent: "CASE_REVIEW" }), message("query", { intent: "CASE_QUERY" }),
+  ]);
+  state.candidates = [codexCandidate("a", "selected"), codexCandidate("b", "latest")];
+  state.candidate_history = [...state.candidates, codexCandidate("c", "foreign", "incorporated")];
+  const tasks = workspaceTasks(state);
+  for (const tab of ["plan", "review"] as const) {
+    const source = workspaceGenerationTask(tasks, state, "selected-generate", tab);
+    assert.deepEqual(candidatesForTask(source, state).map(row => row.id), ["a"]);
+  }
+  for (const id of [undefined, "query", "report", "changes", "foreign-generate"]) {
+    assert.equal(workspaceGenerationTask(tasks, state, id)?.id, "latest-generate");
+    assert.equal(workspaceGenerationTask(tasks, state, id, "review"), undefined);
+  }
+  state.candidates = [];
+  assert.equal(workspaceGenerationTask(workspaceTasks(state), state, "selected-generate"), undefined);
+});
+
+test("an active native brief can open Test plan without candidates, but cannot stand in for a review", () => {
+  const state = conversation([message("draft", { intent: "CASE_GENERATE",
+    metadata: { artifact_type: "test_brief", brief_version: 1 } })]);
+  state.test_briefs = [{ version: 1 } as ConversationDto["test_briefs"][number]];
+  const tasks = workspaceTasks(state);
+  assert.equal(workspaceGenerationTask(tasks, state)?.id, "draft");
+  assert.equal(workspaceGenerationTask(tasks, state, "draft", "review"), undefined);
+});
+
+test("grouped revisions keep their original batch and exclude stale or other-collection operations", () => {
+  const state = conversation([]);
+  const base = { sequence: 0, confidence: 1, target: {}, result: {}, requires_confirmation: true, status: "completed",
+    related_job_id: null, related_change_set_id: null, error_code: null, created_at: "2026-10-08" };
+  state.operation_history = [
+    { ...base, id: "generate", intent: "CASE_GENERATE", related_job_id: "one", payload: { destination_collection_id: "collection" } },
+    { ...base, id: "rewrite", intent: "CASE_MODIFY", payload: { task_id: "generate", source_operation_id: "generate" } },
+    { ...base, id: "stale", intent: "CASE_GENERATE", related_job_id: "two", result: { scope_stale: true }, payload: {} },
+    { ...base, id: "foreign", intent: "CASE_GENERATE", related_job_id: "three", payload: { destination_collection_id: "other" } },
+  ];
+  state.candidate_history = ["one", "two", "three"].map(job => ({ ...codexCandidate(job, job, "incorporated"), ref: job }));
+  const tasks = workspaceTasks(state);
+  for (const id of ["foreign", "stale", "generate"]) {
+    const source = workspaceGenerationTask(tasks, state, id);
+    assert.equal(source?.operation?.id, "rewrite");
+    assert.deepEqual(candidatesForTask(source, state).map(row => row.id), ["one"]);
+  }
+  state.collection_id = "unrelated";
+  assert.equal(workspaceGenerationTask(tasks, state, "generate"), undefined);
 });
 
 test("Codex generation results use their own batches, without rewriting chat or duplicating revisions", () => {

@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize, RotateCcw, Search } from "lucide-react";
-import { Background, Controls, Position, ReactFlow, type Node, type Edge, type ReactFlowInstance } from "@xyflow/react";
+import { Controls, Position, ReactFlow, useReactFlow, useStore, type Node, type Edge, type NodeChange } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { consumptionSummary, planningActionLabels, pointAction, type PlanningAction } from "@/lib/planning-consumption";
 import type { TestPlanningDto, TestCaseDto, PlanningCaseLinkDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
+import { planningFeature, planningFeaturePath } from "@/lib/case-module-tree";
+import { layoutPlanningTree, planningNodeWidth } from "@/lib/planning-tree";
 import { PlanningCoverageReview } from "./planning-coverage-review";
 import { PlanningPointSamples } from "./planning-point-samples";
 
@@ -29,22 +31,17 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
   onSavePoint: (id: string, title: string, scenario: string) => Promise<void>;
 }) {
   const surface = useRef<HTMLElement>(null);
-  const flow = useRef<ReactFlowInstance | null>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let frame = 0;
-    const fit = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
-          void flow.current?.fitView({ minZoom: 0.15, maxZoom: 1, padding: 0.12 });
-        });
-      });
-    };
-    const observer = new ResizeObserver(fit);
-    if (canvas.current) observer.observe(canvas.current);
-    document.addEventListener("fullscreenchange", fit);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); document.removeEventListener("fullscreenchange", fit); };
+  const [heights, setHeights] = useState(new Map<string, number>());
+  const measureNodes = useCallback((changes: NodeChange[]) => {
+    setHeights(previous => {
+      let next = previous;
+      for (const change of changes) {
+        if (change.type !== "dimensions" || !change.dimensions?.height || previous.get(change.id) === change.dimensions.height) continue;
+        if (next === previous) next = new Map(previous);
+        next.set(change.id, change.dimensions.height);
+      }
+      return next;
+    });
   }, []);
   const [actionFilter, setActionFilter] = useState<PlanningAction | "all">("all");
   const [selected, setSelected] = useState<string[]>([]);
@@ -53,71 +50,76 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
   const [focused, setFocused] = useState<string | null>(null);
   const [linkCaseId, setLinkCaseId] = useState("");
   const [detailId, setDetailId] = useState<string | null>(initialPointId ?? null);
-  const { nodes, edges } = useMemo(() => {
+  const { nodes, edges, tree } = useMemo(() => {
     const nodes: Node[] = [];
     const edges: Edge[] = [];
-    const entries = new Map<string, { label: string; level: number; ids: string[]; parent: string | null }>();
-    entries.set("root", { label: title, level: 0, ids: [], parent: null });
-    const features = new Map(planning.feature_points.map((item) => [item.id, item]));
+    const entries = new Map<string, { label: string; level: number; depth: number; ids: string[]; parent: string | null }>();
+    entries.set("root", { label: title, level: 0, depth: 0, ids: [], parent: null });
     const formalPoints = new Set(caseLinks.filter(link => !link.stale).map(link => link.test_point_id));
     const decisionActions = new Map(planning.reuse?.decisions.map(item => [item.point_id, item.action]));
     const actionFor = (id: string) => planning.reuse?.user_choices?.[id] ?? decisionActions.get(id) ?? "new";
     for (const point of planning.test_points) {
       if (actionFilter !== "all" && actionFor(point.id) !== actionFilter) continue;
-      const feature = point.feature_point_ids.map((id) => features.get(id)).find(Boolean);
-      if (!feature) continue;
-      const parts = [...feature.module.split("/").filter(Boolean), feature.name, point.scenario || "业务场景"];
+      const feature = planningFeature(planning.feature_points, point);
+      const path = feature ? planningFeaturePath(feature) : [];
+      const featureLabel = path.pop() || "未分组";
+      const parts = [
+        ...path.map(label => ({ key: "module:" + label, label, depth: 2 })),
+        { key: "feature:" + (feature?.id ?? ""), label: featureLabel, depth: 2 },
+        { key: "scenario:" + point.scenario, label: point.scenario || "业务场景", depth: 3 },
+      ];
       let parent = "root";
       entries.get(parent)!.ids.push(point.id);
-      parts.forEach((label, index) => {
-        const id = `${parent}/${encodeURIComponent(label)}`;
-        if (!entries.has(id)) entries.set(id, { label, level: index + 1, ids: [], parent });
+      parts.forEach(({ key, label, depth }, index) => {
+        const id = `${parent}/${encodeURIComponent(key)}`;
+        if (!entries.has(id)) entries.set(id, { label, level: index + 1, depth, ids: [], parent });
         entries.get(id)!.ids.push(point.id);
         parent = id;
       });
-      entries.set(`point:${point.id}`, { label: point.title, level: parts.length + 1, ids: [point.id], parent });
+      entries.set(`point:${point.id}`, { label: point.title, level: parts.length + 1, depth: 5, ids: [point.id], parent });
     }
     const query = search.trim().toLocaleLowerCase();
-    const matched = new Set([...entries.values()].filter((entry) => entry.label.toLocaleLowerCase().includes(query)).flatMap((entry) => entry.ids));
-    const visible = [...entries].filter(([id, entry]) => {
-      const inFocus = !focused || id === "root" || id === focused || entry.ids.some((ref) => entries.get(focused)?.ids.includes(ref));
-      return inFocus && (!query || entry.ids.some((ref) => matched.has(ref))) && (query || entry.level <= depth || id === "root");
-    });
-    const visibleIds = new Set(visible.map(([id]) => id));
-    const childrenByParent = new Map<string, string[]>();
-    for (const [id, entry] of visible) {
-      if (entry.parent) childrenByParent.set(entry.parent, [...(childrenByParent.get(entry.parent) ?? []), id]);
+    const matched = new Set<string>();
+    if (query) {
+      const matches = (value: string) => value.toLocaleLowerCase().includes(query);
+      const byRequirement = new Set(planning.feature_points
+        .filter(feature => feature.requirement_refs?.some(matches)).map(feature => feature.id));
+      for (const point of planning.test_points) {
+        if (point.feature_point_ids.some(id => byRequirement.has(id))) matched.add(point.id);
+      }
+      for (const entry of entries.values()) {
+        if (matches(entry.label)) entry.ids.forEach(id => matched.add(id));
+      }
     }
+    const focusedIds = focused ? new Set(entries.get(focused)?.ids) : null;
+    const inScope = (id: string) => (!query || matched.has(id)) && (!focusedIds || focusedIds.has(id));
+    const visible = [...entries].filter(([id, entry]) =>
+      (query || entry.depth <= depth) && (entry.ids.some(inScope) || (id === "root" && !query)));
+    const tree = layoutPlanningTree(visible, heights);
     const selectedIds = new Set(selected);
-    let row = 0;
-    const positions = new Map<string, number>();
-    // Position parents at the center of their descendants, retaining readable labels.
-    for (const [id] of [...visible].reverse()) {
-      const children = childrenByParent.get(id) ?? [];
-      positions.set(id, children.length
-        ? children.reduce((sum, child) => sum + (positions.get(child) ?? 0), 0) / children.length
-        : row++ * 105);
-    }
     for (const [id, entry] of visible) {
-      const selectableIds = entry.ids.filter(ref => (!query || matched.has(ref)) && (!focused || entries.get(focused)?.ids.includes(ref)));
+      const selectableIds = entry.ids.filter(inScope);
       const checked = selectableIds.length > 0 && selectableIds.every((ref) => selectedIds.has(ref));
-      nodes.push({ id, position: { x: entry.level * 255, y: positions.get(id) ?? 0 },
-        sourcePosition: Position.Right, targetPosition: Position.Left, style: { width: 225 }, data: { label: (
+      nodes.push({ id, position: tree.positions.get(id)!,
+        className: id === "root" ? "planning-root" : id.startsWith("point:") ? "planning-leaf" : "planning-branch",
+        measured: heights.has(id) ? { width: planningNodeWidth, height: heights.get(id) } : undefined,
+        sourcePosition: Position.Right, targetPosition: Position.Left, style: { width: planningNodeWidth, padding: "8px 10px" }, data: { label: (
           <div className="planning-node">
             <button type="button" title={entry.label} aria-pressed={checked} disabled={busy || !selectableIds.length}
               onClick={() => { setSelected(checked ? selected.filter((ref) => !selectableIds.includes(ref)) : [...new Set([...selected, ...selectableIds])]); if (id.startsWith("point:")) setDetailId(entry.ids[0]); }}>
               {entry.label}
             </button>
             <small>{id.startsWith("point:") ? (formalPoints.has(entry.ids[0]) ? "测试点 · 已关联正式用例" : generatedPointIds.includes(entry.ids[0]) ? "测试点 · 已加入候选" : planning.reuse ? `测试点 · ${planningActionLabels[actionFor(entry.ids[0])]}` : "测试点 · 待生成") : `${selectableIds.length} 个测试点`}</small>
-            {id.startsWith("point:") && <button type="button" aria-label={`查看复用依据：${entry.label}`} onClick={() => setDetailId(entry.ids[0])}>{"查看关联与复用依据"}</button>}
+            {id.startsWith("point:") && <button type="button" aria-label={`查看复用依据：${entry.label}`} title="查看关联与复用依据" onClick={() => setDetailId(entry.ids[0])}>关联与依据</button>}
             {!id.startsWith("point:") && id !== "root" && <button type="button" onClick={() => { setFocused(id); setDepth(20); }}>聚焦分支</button>}
           </div>
         ) } });
-      if (entry.parent && visibleIds.has(entry.parent)) edges.push({ id: `${entry.parent}-${id}`, source: entry.parent, target: id });
+      if (entry.parent) edges.push({ id: `${entry.parent}-${id}`, source: entry.parent, target: id, style: { stroke: checked ? "var(--cp-blue)" : "#aebfd4", strokeWidth: checked ? 2 : 1.5 } });
     }
-    return { nodes, edges };
-  }, [planning, title, selected, depth, focused, busy, generatedPointIds, search, actionFilter, caseLinks]);
+    return { nodes, edges, tree };
+  }, [heights, planning, title, selected, depth, focused, busy, generatedPointIds, search, actionFilter, caseLinks]);
   const detail = planning.test_points.find((point) => point.id === detailId);
+  const detailFeature = detail && planningFeature(planning.feature_points, detail);
   const summary = consumptionSummary(planning, selected);
   const detailLinks = caseLinks.filter(link => link.test_point_id === detailId);
   const activeCandidates = candidates.filter(candidate => ["candidate", "generating"].includes(candidate.status));
@@ -133,7 +135,7 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
     <div className="test-planning-toolbar">
       <label className="planning-search">
         <Search size={15} aria-hidden="true" />
-        <input aria-label="搜索测试规划" placeholder="搜索测试规划" title="搜索功能、场景、测试点" value={search} onChange={(event) => setSearch(event.target.value)} />
+        <input aria-label="搜索测试规划" placeholder="搜索需求引用、功能、场景、测试点" title="搜索需求引用、功能、场景、测试点" value={search} onChange={(event) => setSearch(event.target.value)} />
       </label>
       {planning.reuse && <select aria-label="筛选处理方式" title="筛选处理方式" value={actionFilter} onChange={event => { setActionFilter(event.target.value as PlanningAction | "all"); setDepth(20); setFocused(null); }}>
         <option value="all">全部测试点</option>
@@ -183,7 +185,19 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
         <ul>{planning.reuse.import_report.filter(row => !row.valid || row.default_fields.length).slice(0, 50).map(row => <li key={`${row.label}:${row.sheet}:${row.row}`}>{row.label} / {row.sheet} 第{row.row}行：{row.valid ? `默认字段：${row.default_fields.map(field => field === 'priority' ? '优先级P1' : '功能类型').join('、')}` : row.reason}</li>)}</ul></> : null}
       </details>}
     </div>
-    {detail && <aside className="test-planning-detail" aria-label="测试点详情"><button type="button" onClick={() => setDetailId(null)} aria-label="关闭测试点详情">关闭详情</button><strong>{detail.title}</strong>{!planning.reuse && <p>{planning.feature_points.find((feature) => detail.feature_point_ids.includes(feature.id))?.module} / {planning.feature_points.find((feature) => detail.feature_point_ids.includes(feature.id))?.name} / {detail.scenario} / {detail.title}</p>}<p>{detail.objective}</p>
+    {detail && <aside key={detail.id} className="test-planning-detail" aria-label="测试点详情">
+      <button type="button" onClick={() => setDetailId(null)} aria-label="关闭测试点详情">关闭详情</button>
+      <strong>{detail.title}</strong>
+      {detail.scenario && <p>业务场景 · {detail.scenario}</p>}
+      <p>{detail.objective}</p>
+      <section className="planning-point-features" aria-label="功能与需求">
+        {planning.feature_points.filter(feature => detail.feature_point_ids.includes(feature.id))
+          .sort((a, b) => Number(b === detailFeature) - Number(a === detailFeature))
+          .map(feature => <p key={feature.id}>
+            <strong>{feature === detailFeature ? "主功能" : "关联功能"}</strong> · {planningFeaturePath(feature).join(" / ")}
+            {!!feature.requirement_refs?.length && <span>需求依据 · {feature.requirement_refs.join("、")}</span>}
+          </p>)}
+      </section>
       <PlanningPointSamples point={detail} />
       <section className="planning-case-links" aria-label="关联候选用例">
         <strong>候选用例（{detailCandidates.length}）</strong>
@@ -225,14 +239,46 @@ export function TestPlanningMap({ planning, title, busy, editable, onGenerate, o
       </div>}
       {detail.source_refs?.map((ref, index) => <p key={index}>{ref.label} {ref.locator}：{ref.excerpt}</p>)}
     </aside>}
-    <div className="test-planning-canvas" ref={canvas}>
-      <ReactFlow key={`${focused}:${depth}:${search}:${actionFilter}`} nodes={nodes} edges={edges} onInit={(instance) => { flow.current = instance; }} fitView fitViewOptions={{ minZoom: 0.15, maxZoom: 1, padding: 0.12 }} minZoom={0.15} maxZoom={1.5} nodesDraggable={false} nodesConnectable={false}>
-        <Background /><Controls showInteractive={false} />
+    <div className="test-planning-canvas">
+      <ReactFlow nodes={nodes} edges={edges} onNodesChange={measureNodes} minZoom={0.01} maxZoom={1.5}
+        nodesDraggable={false} nodesConnectable={false} panOnScroll zoomOnScroll={false}>
+        <PlanningViewport key={`${focused}:${depth}:${search}:${actionFilter}`} tree={tree} heights={heights} detailId={detailId} />
+        <Controls showInteractive={false} fitViewOptions={{ maxZoom: 1, padding: 0.12 }} />
       </ReactFlow>
     </div>
     {detail && editable && <details className="planning-point-edit"><summary>编辑测试点</summary><PlanningPointEditor key={detail.id} point={detail} busy={busy} onSave={onSavePoint} /></details>}
 
   </section>;
+}
+
+function PlanningViewport({ tree, heights, detailId }: {
+  tree: ReturnType<typeof layoutPlanningTree>;
+  heights: ReadonlyMap<string, number>;
+  detailId: string | null;
+}) {
+  const { viewportInitialized, setViewport } = useReactFlow();
+  const width = useStore(state => state.width);
+  const height = useStore(state => state.height);
+  const pointKey = `point:${detailId}`;
+  const point = detailId ? tree.positions.get(pointKey) : undefined;
+  const targetX = point?.x;
+  const targetY = point && point.y + (heights.get(pointKey) ?? 0) / 2;
+  const lastPoint = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!viewportInitialized || !width || !height || !tree.height) return;
+    // Keep long plans readable. The fit control can still show the full tree on request.
+    const minimum = width < 2 * planningNodeWidth ? 1 : 0.8;
+    const zoom = Math.max(minimum, Math.min(1, (width - 32) / tree.width, (height - 32) / tree.height));
+    const right = width - tree.width * zoom;
+    const bottom = height - tree.height * zoom;
+    if (targetX !== undefined && targetY !== undefined) lastPoint.current = { x: targetX, y: targetY };
+    const target = lastPoint.current;
+    const leafRight = ((target?.x ?? tree.firstLeafX) + planningNodeWidth) * zoom;
+    const x = right >= 32 ? right / 2 : Math.min(16, Math.max(right - 16, width - 16 - leafRight));
+    const y = bottom >= 32 ? bottom / 2 : Math.min(16, Math.max(bottom - 16, target ? height / 2 - target.y * zoom : 16));
+    void setViewport({ x, y, zoom });
+  }, [viewportInitialized, setViewport, width, height, tree.width, tree.height, tree.firstLeafX, targetX, targetY]);
+  return null;
 }
 
 function PlanningPointEditor({ point, busy, onSave }: {

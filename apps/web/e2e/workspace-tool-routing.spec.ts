@@ -81,6 +81,9 @@ test("ordinary chat routes tool results to query and review, with an empty disab
   await expect(filters.getByRole("status")).toHaveCount(0);
   const list = page.getByRole("tab", { name: "用例列表" });
   await expect(list).toHaveAttribute("aria-selected", "true");
+  expect((await list.boundingBox())!.y).toBeGreaterThanOrEqual((await nav.boundingBox())!.y + (await nav.boundingBox())!.height);
+  await list.press("ArrowDown");
+  await expect(page.locator(".principle-inspector")).not.toBeVisible();
   await list.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "用例脑图" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("tab", { name: "用例脑图" }).press("Home");

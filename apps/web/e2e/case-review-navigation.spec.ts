@@ -3,13 +3,15 @@ import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1560, height: 910 } });
 
-async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes" | "findings", { singleModule = false, generated = false } = {}) {
+async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes" | "findings", {
+  singleModule = false, generated = false, locale = "zh-CN", stepsByCase = [],
+}: { singleModule?: boolean; generated?: boolean; locale?: string; stepsByCase?: { action: string; expected: string }[][] } = {}) {
   const collection = { id: "alpha", space_id: "space", name: "账号登录", lifecycle_status: "maintenance", case_count: 4, mind_map_notes: [] };
   const cases = ["手机号登录", "解绑设备", "验证码登录", "扫码登录"].map((title, index) => ({
     id: `case-${index}`, case_key: `TC-0${index}`, title, collection_ids: ["alpha"],
     current_revision_id: `revision-${index}`, revision_number: 1, module: index === 1 && !singleModule ? "设备" : "账号",
     priority: index === 3 ? "P1" : "P0", case_type: "功能", tags: ["Smoke"], source: "manual", source_refs: [],
-    preconditions: ["账号已注册"], steps: [{ id: "step", action: title, expected: "显示确认信息" }],
+    preconditions: ["账号已注册"], steps: stepsByCase[index] ?? [{ id: "step", action: title, expected: "显示确认信息" }],
   }));
   const candidates = mode === "candidates" ? cases.map((snapshot, position) => ({
     id: snapshot.id, ref: generated ? `codex-batch-${position + 1}` : snapshot.case_key, snapshot, position, version: 1, included: true, status: "candidate",
@@ -37,7 +39,7 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
     operation_plan: mode === "list" ? null : { operations: [operation] },
   };
   const writes: string[] = [];
-  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  await page.addInitScript(value => localStorage.setItem("casepilot.locale.v1", value), locale);
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() !== "GET" && !path.endsWith("/state") && !path.endsWith("/workspace")) writes.push(path);
@@ -62,6 +64,48 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
   await page.goto("/workbench/collections/alpha");
   return writes;
 }
+
+test("the list inspector displays procedure and validation as independent ordered sections", async ({ page }, info) => {
+  const writes = await openWorkspace(page, "list", { locale: "en", stepsByCase: [
+    [{ action: "Enter the **account**", expected: "The account name appears" },
+      { action: "Select sign in", expected: "" }],
+    [{ action: "Remove the device", expected: "The device disappears" },
+      { action: "", expected: "The device session ends" }],
+    [{ action: "Request a code", expected: "   " }],
+  ] });
+  await page.locator(".principle-case-row").first().getByRole("button").first().click();
+  const inspector = page.locator(".principle-inspector");
+  const procedure = inspector.getByRole("region", { name: "Procedure" });
+  const validation = inspector.getByRole("region", { name: "Validation" });
+  await expect(procedure.getByRole("listitem")).toHaveText(["1Enter the account", "2Select sign in"]);
+  await expect(validation.getByRole("listitem")).toHaveText(["1The account name appears"]);
+  await inspector.screenshot({ path: info.outputPath("case-sections.png") });
+  await inspector.getByLabel("Next case").click();
+  await expect(procedure.getByRole("listitem")).toHaveText(["1Remove the device"]);
+  await expect(validation.getByRole("listitem")).toHaveText(["1The device disappears", "2The device session ends"]);
+  await inspector.getByLabel("Next case").click();
+  await expect(validation).toContainText("No validation recorded.");
+  await expect(validation.getByRole("listitem")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("mobile candidate details wrap long procedure and validation text and keep editable fields separate", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const action = "输入账号" + "A".repeat(120);
+  const expected = "显示账号" + "B".repeat(130);
+  await openWorkspace(page, "candidates", { stepsByCase: [[{ action, expected }]] });
+  await page.getByRole("button", { name: "结果与审阅" }).click();
+  await page.locator(".task-result-cases [data-review-item]").first().click();
+  const drawer = page.getByRole("dialog", { name: "用例详情" });
+  await expect(drawer.getByRole("region", { name: "操作步骤" })).toContainText(action);
+  await expect(drawer.getByRole("region", { name: "预期结果" })).toContainText(expected);
+  expect(await drawer.locator(".case-drawer-body").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await drawer.screenshot({ path: info.outputPath("mobile-sections.png") });
+  await drawer.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect(drawer.getByLabel(/操作步骤/)).toHaveValue(action);
+  await expect(drawer.getByLabel(/用例校验点/)).toHaveValue(expected);
+  await expect(drawer.getByRole("region", { name: "预期结果" })).toHaveCount(0);
+});
 
 test("workspace arrows follow combined filters without writing a selection or stealing input keys", async ({ page }, info) => {
   const writes = await openWorkspace(page, "list");

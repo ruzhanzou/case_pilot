@@ -49,7 +49,8 @@ export function workspaceDestination(turn: Pick<ConversationTurnDto,
   }
 }
 
-export type WorkspaceEntry = NonNullable<ReturnType<typeof workspaceDestination>> | { view: "restore" };
+export type WorkspaceEntry = NonNullable<ReturnType<typeof workspaceDestination>>
+  | { view: "restore" } | { view: "plan"; id: ""; tab: "plan" };
 
 export function landingWorkspaceEntry(conversation: ConversationDto, turn: ConversationTurnDto): WorkspaceEntry | undefined {
   if (!conversation.collection_id || turn.requires_intent_confirmation) return;
@@ -271,10 +272,13 @@ export function draftRevisionIds(work: unknown): string[] {
     ? candidate_ids.filter((id): id is string => typeof id === "string") : [];
 }
 
+function generationRound(task?: WorkspaceTask) {
+  return task?.message.intent === "CASE_GENERATE" ? task : task?.versions?.findLast(round => round.operation?.intent === "CASE_GENERATE");
+}
+
 export function candidatesForTask(task: WorkspaceTask | undefined, conversation: ConversationDto | null): WorkspaceCandidateDto[] {
-  if (!task || !conversation) return [];
-  const generation = task.message.intent === "CASE_GENERATE" ? task : task.versions?.findLast(round => round.operation?.intent === "CASE_GENERATE");
-  if (!generation) return [];
+  const generation = generationRound(task);
+  if (!generation || !conversation) return [];
   const candidates = generation.message.metadata.codex_work
     ? [...conversation.candidates, ...(conversation.candidate_history ?? []).filter(item => item.status === "incorporated")]
     : conversation.candidate_history ?? conversation.candidates;
@@ -287,6 +291,32 @@ export function candidatesForTask(task: WorkspaceTask | undefined, conversation:
   ].filter(Boolean));
   return candidates.filter(candidate => ids.has(candidate.id) || (candidate.generation_job_id && jobIds.has(candidate.generation_job_id)))
     .sort((left, right) => left.position - right.position || left.version - right.version);
+}
+
+// A query or a report can be selected without replacing the batch behind Test plan.
+// Resolve the saved ID against the current collection, including grouped rewrites.
+export function workspaceGenerationTask(tasks: WorkspaceTask[], conversation: ConversationDto | null,
+  preferredId?: string, tab: "plan" | "review" = "plan") {
+  if (!conversation?.collection_id) return;
+  const current = new Set(conversation.candidates.map(row => row.id));
+  const usable = (task: WorkspaceTask) => {
+    const generation = generationRound(task);
+    if (!generation || task.status === "superseded" || generation.operation?.result.scope_stale) return false;
+    if (tab === "review" && resultTab(task) !== "review") return false;
+    const destination = generation.operation?.payload.destination_collection_id;
+    if (destination && destination !== conversation.collection_id) return false;
+    if (tab === "plan" && conversation.test_briefs.some(brief =>
+      brief.version === generation.message.metadata.brief_version ||
+      (generation.operation && brief.source_operation_id === generation.operation.id))) return true;
+    // workspaceTasks already verifies Codex adoptions. Unscoped candidate_history
+    // alone does not prove a native batch belongs to this collection.
+    return candidatesForTask(task, conversation).some(row =>
+      current.has(row.id) || generation.message.metadata.codex_work || destination === conversation.collection_id);
+  };
+  const preferred = preferredId && tasks.find(task => task.id === preferredId);
+  if (preferred && usable(preferred)) return preferred;
+  // Only Test plan needs to discover a batch. Review has its own change-set history.
+  return tab === "plan" ? tasks.find(usable) : undefined;
 }
 
 export function nextWorkspaceOperation(conversation: ConversationDto | null) {

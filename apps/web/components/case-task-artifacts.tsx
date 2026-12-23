@@ -12,12 +12,16 @@ import { useTaskCaseNavigation } from "@/lib/use-case-navigation";
 
 import { CandidateSource, CaseSource } from "@/components/workspace-case-sources";
 import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-links";
+import { splitCaseTitle } from "@/lib/case-display";
+import { usePointScope, WorkspacePlanTree } from "@/components/workspace-plan-tree";
+import { previewSections, type PlanCase, type TreePoint } from "@/lib/workspace-plan-tree";
+import { pointAction } from "@/lib/planning-consumption";
 import { useRef, useState } from "react";
-import { codexTestPoints } from "@/lib/candidate-planning";
+import { briefPointKey, casePointText, codexTestPoints, pointCaseGroups } from "@/lib/candidate-planning";
 import { CaseReviewDrawer, ReviewCaseContent, ReviewDisclosure } from "@/components/case-review-drawer";
 import { CaseIdentifier } from "@/components/case-automation";
 import type { GenerationStage, ConversationDto, ConversationTarget, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
-import { candidatesForTask, draftRevisionIds, type WorkspaceTask } from "@/lib/workspace-tasks";
+import { candidatesForTask, draftRevisionIds, resultTab, type WorkspaceTask } from "@/lib/workspace-tasks";
 import { useI18n } from "@/lib/i18n";
 
 type Props = {
@@ -44,7 +48,7 @@ type Props = {
   onCommit: (candidateIds: string[]) => void;
   onBrief: (version: number) => void;
   onPoint: (version: number, pointId: string) => void;
-  onGenerate: () => void;
+  onGenerate: (ids: string[], version: number) => void;
   pendingCandidateRefs?: string[];
   onReviewChanges?: () => void;
 };
@@ -61,25 +65,102 @@ function taskBrief(task: WorkspaceTask, conversation: ConversationDto) {
     ?? (generation?.operation && conversation.test_briefs.findLast(item => item.source_operation_id === generation.operation?.id));
 }
 
-export function WorkspaceTestPlan({ task, conversation, onBrief }: Pick<Props, "conversation" | "onBrief"> & { task?: WorkspaceTask }) {
+function adoptedCase(candidate: WorkspaceCandidateDto, adoptions: Props["adoptions"]) {
+  const receipt = adoptions.get(candidate.id);
+  return candidate.status === "incorporated" && receipt?.version === candidate.version ? receipt.current : undefined;
+}
+
+export function WorkspaceTestPlan({ task, conversation, onBrief, adoptions, onLocate, cases, onGenerate, onPoint, busy }:
+  Pick<Props, "conversation" | "onBrief" | "adoptions" | "onLocate" | "cases"> &
+  { task?: WorkspaceTask; onGenerate?: Props["onGenerate"]; onPoint?: Props["onPoint"]; busy?: boolean }) {
   const { pick } = useI18n();
   const rows = candidatesForTask(task, conversation);
-  const brief = (task && taskBrief(task, conversation)) ?? (!rows.length ? conversation.test_briefs.at(-1) : undefined);
-  const points = brief?.content.planning?.test_points?.map(point => point.title)
-    ?? [...new Set(rows.map(row => codexTestPoints(conversation.messages, row)).filter(Boolean))];
+  const latest = conversation.test_briefs.at(-1);
+  const brief = task ? taskBrief(task, conversation) : !latest?.source_operation_id ? latest : undefined;
+  const points = pointCaseGroups(conversation, rows, brief);
+  const planId = [conversation.id, conversation.collection_id, task?.id, brief?.id, brief?.version].join(":");
+  const planning = brief?.content.planning;
+  const pointIds = new Map((planning?.test_points ?? []).map(p => [briefPointKey(brief!.version, p.id), p.id]));
+  const eligible = [...pointIds.keys()].filter(key => pointAction(planning!, pointIds.get(key)!) !== "exclude");
+  const scope = usePointScope(planId, eligible, !!busy);
+  const hasScope = !!onGenerate && pointIds.size > 0;
+  const live = new Map(conversation.candidates.map(row => [row.id, row.version]));
+  const previewId = task?.message.metadata.preview_message_id;
+  const source = conversation.messages.find(message => message.id === previewId && message.role === "assistant" && message.status === "completed");
+  const preview = source?.metadata.chat_preview;
+  const restored = preview && typeof preview === "object" && "points" in preview && Array.isArray(preview.points);
+  const topic = preview && typeof preview === "object" && "topic" in preview && typeof preview.topic === "string"
+    ? preview.topic : undefined;
   if (!brief && !points.length) return <p className="principle-empty">{pick("No test plan for this result.", "当前结果暂无测试计划。")}</p>;
-  return <section className="workspace-test-plan">
+
+  const assets = new Map(cases.map(item => [item.id, item]));
+  const links = new Map<string, PlanCase[]>();
+  for (const link of conversation.planning_case_links ?? []) {
+    if (!brief || link.brief_version !== brief.version) continue;
+    const asset = assets.get(link.test_case_id);
+    const current = !link.stale && asset?.current_revision_id === link.revision_id;
+    const key = briefPointKey(brief.version, link.test_point_id);
+    const group = links.get(key) ?? [];
+    group.push({ key: link.test_case_id, label: `${link.case_key} · ${link.title}`,
+      state: current ? "formal" : "stale", target: current ? link.test_case_id : undefined });
+    links.set(key, group);
+  }
+
+  // Old chat previews had one module and a platform per scenario. Only group
+  // by the platform when the original scenario confirms that exact prefix.
+  const byPlatform = !!restored && points.length > 0 && points.every(point => {
+    const platform = point.candidates[0]?.snapshot.tags?.[0];
+    return !point.candidates[0]?.snapshot.test_feature && platform && point.label.startsWith(platform + " · ");
+  });
+  const treePoints: TreePoint[] = points.map(point => {
+    const linked = new Map<string, PlanCase>();
+    for (const row of point.candidates) {
+      const formal = adoptedCase(row, adoptions);
+      const current = row.status === "candidate" && live.get(row.id) === row.version;
+      const target = formal?.id ?? (current ? row.id : undefined);
+      const key = target ?? row.id;
+      linked.set(key, {
+        key, label: [formal?.case_key, row.snapshot.title].filter(Boolean).join(" · "),
+        state: formal ? "formal" : current ? "draft" : "historical", target,
+        preview: formal ? assets.get(formal.id) : current ? row.snapshot : undefined,
+      });
+    }
+    for (const link of links.get(point.key) ?? []) linked.set(link.key, link);
+    const platform = point.candidates[0]?.snapshot.tags?.[0];
+    const feature = byPlatform ? { key: platform, name: platform } : point.feature;
+    const label = byPlatform ? point.label.slice((platform + " · ").length) : point.label;
+    return { key: point.key, label, feature, platform: byPlatform ? platform : undefined, cases: [...linked.values()] };
+  });
+  if (byPlatform && source) {
+    const scenes = previewSections(source.content, treePoints.map(point => point.label));
+    if (scenes) for (const point of treePoints) point.scene = scenes.get(point.label);
+  }
+  const title = brief?.content.test_object || topic || conversation.title || pick("Test plan", "测试计划");
+  return <section className="workspace-test-plan" aria-label={pick("Test points", "测试点")}>
+    {(brief || !points.length || onGenerate) && <header>
+      <h3>{brief ? pick("Test scope", "测试范围") + " · V" + brief.version
+        : pick("Test points", "测试点") + " · " + points.length}</h3>
+      {brief && <button type="button" onClick={() => onBrief(brief.version)}>{pick("View full brief", "查看完整说明")}</button>}
+      {onGenerate && brief && <button className="plan-confirm" type="button" disabled={busy || (hasScope && !scope.selected.size)}
+        onClick={() => onGenerate(scope.selected.size === pointIds.size ? [] :
+          [...scope.selected].map(key => pointIds.get(key)!), brief.version)}>
+        {pick("Confirm scope and generate", "确认范围并生成用例")}{hasScope && scope.selected.size !== pointIds.size && ` · ${scope.selected.size}`}</button>}
+    </header>}
+    {!brief && !previewId && task?.request?.content && <details>
+      <summary>{pick("Generation request", "生成需求")}</summary><p>{task.request.content}</p>
+    </details>}
     {brief && <>
-      <header><h3>{pick("Test scope", "测试范围")} · V{brief.version}</h3>
-        <button type="button" onClick={() => onBrief(brief.version)}>{pick("View full brief", "查看完整说明")}</button>
-      </header>
-      <strong>{brief.content.test_object}</strong>
-      {brief.content.scope.length > 0 && <p>{brief.content.scope.join(" · ")}</p>}
-      {brief.content.open_questions.map((item, index) => <p key={item.id ?? index}>{item.question}</p>)}
+      {!points.length && <strong>{title}</strong>}
+      {!!brief.content.scope?.length && <p>{brief.content.scope.join(" · ")}</p>}
+      {brief.content.open_questions?.map((item, index) => <p key={item.id ?? index}>{item.question}</p>)}
     </>}
-    {points.length > 0 && <><h3>{pick("Test points", "测试点")} · {points.length}</h3>
-      <ol>{points.map((point, index) => <li key={index}>{point}</li>)}</ol>
-    </>}
+    {points.length > 0 && <WorkspacePlanTree key={planId} planId={planId} title={title} points={treePoints}
+      scope={hasScope ? scope : undefined}
+      onInspect={brief && onPoint ? key => onPoint(brief.version, pointIds.get(key)!) : undefined}
+      showCount={!brief && !onGenerate}
+      help={restored ? pick("Original chat scenarios. Expand a point to find its existing cases.",
+        "测试点来自原对话草案，展开可查看关联用例，无需重新生成。") : undefined}
+      grouping={byPlatform ? "platform" : "feature"} onLocate={onLocate} />}
   </section>;
 }
 
@@ -99,12 +180,8 @@ export function CaseTaskArtifacts({
   const editor = useRef<HTMLFieldSetElement>(null);
   const drawerInclude = useRef<HTMLInputElement>(null);
   const candidates = candidatesForTask(task, conversation);
-  const adoptedCase = (candidate: WorkspaceCandidateDto) => {
-    const receipt = adoptions.get(candidate.id);
-    return candidate.status === "incorporated" && receipt?.version === candidate.version ? receipt.current : undefined;
-  };
-  const targetId = (item: WorkspaceCandidateDto) => adoptedCase(item)?.id ?? item.id;
-  const displayId = (item: WorkspaceCandidateDto) => adoptedCase(item)?.case_key ??
+  const targetId = (item: WorkspaceCandidateDto) => adoptedCase(item, adoptions)?.id ?? item.id;
+  const displayId = (item: WorkspaceCandidateDto) => adoptedCase(item, adoptions)?.case_key ??
     (item.ref.startsWith("codex-") ? pick("Draft ", "候选 ") + (draftNumbers?.get(item.id) ?? item.position + 1) : item.ref);
   const query = candidateSearch.trim().toLocaleLowerCase();
   const requestedNumber = draftNumberInQuery(query);
@@ -113,9 +190,9 @@ export function CaseTaskArtifacts({
     // title can otherwise remove the drawer before we advance to the next row.
     const snapshot = item.id === savingRow?.id ? savingRow.snapshot : item.snapshot;
     const key = displayId(item);
-    const matches = requestedNumber !== null && item.ref.startsWith("codex-") && !adoptedCase(item)
+    const matches = requestedNumber !== null && item.ref.startsWith("codex-") && !adoptedCase(item, adoptions)
       ? draftNumberInQuery(key) === requestedNumber
-      : !query || [key, item.ref, snapshot.title, snapshot.module].join(" ").toLocaleLowerCase().includes(query);
+      : !query || [key, item.ref, snapshot.title, snapshot.module, casePointText(conversation, item)].join(" ").toLocaleLowerCase().includes(query);
     return matches && matchesCaseFilters({ ...snapshot, case_key: key }, filters);
   });
   const stages = new Map(candidates.map(item => [item.id, candidateStage(item, conversation)]));
@@ -146,7 +223,12 @@ export function CaseTaskArtifacts({
   if (!generation) return null;
   const brief = taskBrief(task, conversation);
   const currentBrief = conversation.test_briefs.at(-1);
-  const canConfirmBrief = !readOnly && brief && brief.id === currentBrief?.id && conversation.context.phase === "brief_review" && !brief.content.open_questions.some((item) => item.blocking);
+  const canConfirmBrief = !readOnly && brief && brief.id === currentBrief?.id && brief.status === "draft" &&
+    conversation.context.phase === "brief_review" && !brief.content.open_questions.some(item => item.blocking) &&
+    brief.content.asset_selection?.status !== "awaiting_confirmation" && brief.content.generation_strategy !== "select";
+  if (resultTab(task) === "plan" && brief) return <WorkspaceTestPlan task={task} conversation={conversation}
+    onBrief={onBrief} onPoint={onPoint} adoptions={adoptions} onLocate={onLocate} cases={cases} busy={busy}
+    onGenerate={canConfirmBrief ? onGenerate : undefined} />;
   const drafts = editableDrafts(task, conversation, candidates, readOnly);
   const draftIds = new Set(drafts.map(item => item.id));
   const interactive = !readOnly && !["cancelled", "not_applied", "superseded"].includes(task.status);
@@ -218,7 +300,7 @@ export function CaseTaskArtifacts({
       <div className="task-brief-body"><p>{brief.content.test_object}</p><p>{brief.content.scope.join(" · ")}</p>
         {brief.content.open_questions.length > 0 && <ul>{brief.content.open_questions.map((item, index) => <li key={item.id ?? index}>{item.question}</li>)}</ul>}
         <div className="task-brief-actions"><button type="button" onClick={() => onBrief(brief.version)}>{pick("View full brief", "查看完整说明")}</button>
-          {canConfirmBrief && <button type="button" disabled={busy} onClick={onGenerate}>{pick("Confirm scope and generate", "确认范围并生成用例")}</button>}</div>
+          {canConfirmBrief && <button type="button" disabled={busy} onClick={() => onGenerate([], brief.version)}>{pick("Confirm scope and generate", "确认范围并生成用例")}</button>}</div>
       </div>
     </details>}
     {generationProgress?.total_count && <section className="generation-progress-card" aria-label={pick("Generation progress", "生成进度")}>
@@ -263,10 +345,13 @@ export function CaseTaskArtifacts({
           onClearExtra={candidateSearch || tag !== "all" ? () => { setCandidateSearch(""); setTag("all"); } : undefined}
           summary={visibleCandidates.length < candidates.length ? `${visibleCandidates.length} / ${candidates.length}` : undefined}>
           <input type="search" aria-label={pick("Search candidate results", "搜索候选结果")}
-            placeholder={pick("Search title, ID or module", "搜索标题、编号或模块")}
+            placeholder={pick("Search title, ID, module or test point", "搜索标题、编号、模块或测试点")}
             value={candidateSearch} onChange={event => setCandidateSearch(event.target.value)} />
         </CaseFilterBar>
         {canEdit && <div className="task-candidate-actions">
+          <span className="task-included-count" aria-live="polite">
+            {pick(`Included ${included.length} / ${drafts.length}`, `已选入库 ${included.length} / ${drafts.length}`)}
+          </span>
           {hiddenIncluded > 0 && <button type="button" className="is-primary"
             disabled={commitBlocked || !visibleIncluded.length || visibleIncluded.some(pendingReview)}
             onClick={() => onCommit(visibleIncluded.map(item => item.id))}>
@@ -304,11 +389,12 @@ export function CaseTaskArtifacts({
       {!visibleCandidates.length && <p role="status">{pick("No matching candidates. Clear the filter to view all.", "没有匹配的候选用例，可清除筛选查看全部。")}</p>}
       {visibleCandidates.map(candidate => {
         const editable = canEdit && draftIds.has(candidate.id);
-        const formal = adoptedCase(candidate);
+        const formal = adoptedCase(candidate, adoptions);
         const isSelected = selectedIds.has(targetId(candidate));
         const stage = stages.get(candidate.id);
         const codex = candidate.ref.startsWith("codex-");
         const identifier = displayId(candidate);
+        const title = splitCaseTitle(candidate.snapshot.title);
         const rowId = codex && !formal ? null : identifier;
         const rowModule = showModule ? candidate.snapshot.module : null;
         const rowStage = showStage ? stage : undefined;
@@ -325,7 +411,7 @@ export function CaseTaskArtifacts({
               </span>}
               <CaseTags stage={rowStage} origin={origin} />
             </span>}
-            <strong className="task-candidate-title" title={candidate.snapshot.title}>{candidate.snapshot.title}</strong>
+            <strong className="task-candidate-title" title={candidate.snapshot.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
             <span className="task-candidate-context">
               {status && <span className="task-candidate-state">{status}</span>}
               <CandidateSource candidate={candidate} conversation={conversation} />
@@ -339,7 +425,7 @@ export function CaseTaskArtifacts({
               aria-label={pick(`Select ${candidate.ref} for AI edits or reference`, `选择 ${candidate.ref} 用于 AI 改写或参考`)}
               onClick={() => formal ? onSelectTarget({ kind: "case", case_ids: [formal.id] }, formal.title)
                 : onSelectTarget({ kind: "case", candidate_refs: [candidate.ref] }, candidate.snapshot.title)}>
-              {isSelected ? <SquareCheck size={16} /> : <Sparkles size={16} />}
+              {isSelected ? <><SquareCheck size={16} /> AI</> : <Sparkles size={16} />}
             </button>
             {editable && <>
               <button type="button" disabled={busy} aria-label={pick(`Edit ${identifier}`, `编辑 ${identifier}`)} title={pick("Edit", "编辑")}
@@ -348,7 +434,7 @@ export function CaseTaskArtifacts({
                 title={pick("Edit in chat", "对话修改")} onClick={() => onModify(candidate)}><MessageSquare size={16} /></button>
               <label title={pick("Include this case", "纳入此用例")}><input type="checkbox" aria-keyshortcuts="Enter" aria-label={pick(`Include ${candidate.ref}`, `纳入 ${candidate.ref}`)}
                 checked={candidate.included} disabled={busy}
-                onChange={() => onToggleCandidate(candidate)} /><span>{pick("Include", "纳入集合")}</span></label>
+                onChange={() => onToggleCandidate(candidate)} /><span className="sr-only">{pick("Include", "纳入集合")}</span></label>
             </>}
           </span>}
           <ChevronRight size={15} aria-hidden="true" />

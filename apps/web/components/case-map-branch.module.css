@@ -1,0 +1,27 @@
+.branch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: var(--map-group);
+  min-height: 38px;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--cp-tint);
+  color: var(--cp-ink);
+  font-size: 14px;
+  line-height: 20px;
+}
+.branch[data-depth="2"] { background: #f1f5f9; color: var(--cp-text); }
+.branch :global(.react-flow__handle) { opacity: 0; }
+
+.branch strong { min-width: 0; flex: 1; overflow-wrap: anywhere; font-weight: 600; text-wrap: balance; }
+.branch > span {
+  min-width: 19px;
+  padding: 0 4px;
+  background: #fff;
+  border-radius: 5px;
+  color: #445f8d;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}

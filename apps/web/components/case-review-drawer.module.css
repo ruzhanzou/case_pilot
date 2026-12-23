@@ -1,0 +1,47 @@
+.steps[data-field] {
+  margin-block: 14px;
+  overflow-wrap: anywhere;
+}
+
+.steps[data-field] > ol {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid #e5eaf2;
+  list-style: none;
+}
+
+.steps > ol > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.steps > ol > li > span {
+  min-width: 21px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 21px;
+  border-radius: 5px;
+  color: #285cc7;
+  background: #eaf1ff;
+}
+
+.steps[data-field="expected"] > ol > li > span {
+  color: #14705d;
+  background: #e5f6ef;
+}
+
+.steps p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #25364e;
+}
+
+.steps .empty { color: #65758a; }

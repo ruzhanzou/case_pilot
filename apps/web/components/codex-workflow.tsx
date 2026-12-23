@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Workflow, ArrowUpRight, ListChecks, ClipboardCheck } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { usePointScope, WorkspacePlanTree } from "@/components/workspace-plan-tree";
 import type { ContextMode, ConversationDto, WorkbenchAction } from "@/lib/casepilot-api";
 
 type Pin = { ref: string; version: string; title: string };
@@ -13,6 +14,8 @@ type Point = { id: string; point: string; reason: string; refs: string[];
 type Flow = {
   events?: { kind: string; at: string; count: number }[];
   matches?: Pin[];
+  preview_pending?: boolean;
+  preview_plan?: { message_id: string; selection_version: number; points: string[]; topic?: string; point_features?: string[] };
   coverage?: { id: string; selection_version: number; points: Point[]; sources: Pin[]; observed_count: number; partial_search: boolean };
   last_edits?: { title: string; version: number; changed_fields: string[] }[];
   adopted?: { title: string; case_id: string; revision_id: string }[];
@@ -23,6 +26,40 @@ type Flow = {
 export function workspaceFlow(workspace: ConversationDto): Flow {
   const flows = workspace.context.codex_flows as Record<string, Flow> | undefined;
   return flows?.[workspace.collection_id ?? ""] ?? {};
+}
+
+export function currentPreviewPlan(flow: Flow | null) {
+  if (!flow?.preview_plan) return undefined;
+  const pending = flow.preview_pending ?? (flow.events?.findLast(event => event.kind !== "search")?.kind === "preview_points");
+  return pending ? flow.preview_plan : undefined;
+}
+
+export function PreviewPointPlan({ plan, warning, disabled, onConfirm }: {
+  plan: NonNullable<Flow["preview_plan"]>; warning: string; disabled: boolean; onConfirm: (numbers?: number[]) => void;
+}) {
+  const { pick } = useI18n();
+  const label = pick("Test points", "测试点");
+  const points = plan.points.map((label, index) => {
+    const name = plan.point_features?.[index];
+    return { key: String(index + 1), label, feature: name ? { key: name, name } : undefined };
+  });
+  const planId = `preview:${plan.message_id}:${plan.selection_version}`;
+  const scope = usePointScope(planId, points.map(point => point.key), disabled || !!warning);
+  const count = scope.selected.size;
+  return <section className="workspace-test-plan coverage-plan" aria-label={label}>
+    <header>
+      <h3>{label} · {plan.points.length}</h3>
+      <span>{pick("Chat suggestions · Verify product rules", "对话建议 · 产品规则待核实")}</span>
+      <button type="button" disabled={scope.disabled || !count}
+        onClick={() => onConfirm(count === points.length ? undefined : [...scope.selected].map(Number))}>
+        {pick("Confirm and generate drafts", "确认并生成草稿")} · {count}
+      </button>
+    </header>
+    {warning && <p role="status">{warning}</p>}
+    {count < points.length && !warning && <p>{pick("Confirm once. Unselected points stay in the original chat only.",
+      "本批只能确认一次，未选的测试点仅保留在原对话中。")}</p>}
+    <WorkspacePlanTree key={planId} planId={planId} scope={scope} title={plan.topic || pick("Chat suggestions", "对话草案")} points={points} />
+  </section>;
 }
 
 type Report = NonNullable<Flow["coverage"]>;
@@ -54,10 +91,14 @@ export function CoveragePlan({ report, selectionVersion, disabled, onGenerate }:
     </header>
     {warning && <p role="status">{warning}</p>}
     {report.partial_search && <p>{pick("Limited results. Only the cases read were compared.", "检索结果不完整，结论仅适用于已读用例。")}</p>}
-    <ol>{report.points.map(point => <li key={point.id}>
-      <strong>{point.point}</strong><span data-status={point.status}>{names[point.status]}</span>
-      <div>{point.reason}</div>
-    </li>)}</ol>
+    <WorkspacePlanTree key={report.id} planId={"report:" + report.id} title={pick("Coverage", "覆盖分析")} grouping="status"
+      points={report.points.map(point => ({
+        key: point.id, label: point.point, detail: point.reason, status: point.status,
+        feature: { key: point.status, name: names[point.status] },
+        cases: (report.sources ?? []).filter(source => point.refs?.includes(source.ref)).map(source => ({
+          key: source.ref, label: source.title, state: "source",
+        })),
+      }))} />
   </section>;
 }
 
@@ -189,7 +230,8 @@ export function CodexWorkflow({ contextControl, readyMode, quickAction, requeste
         {events.slice().reverse().map(event => {
           const kind = event.kind.replace(/^prepare_/, "");
           const action = groups.find(item => item.actions.includes(kind))?.label ?? kind;
-          const label = event.kind === "regenerate" ? pick("Regenerated", "重新生成") :
+          const label = event.kind === "preview_points" ? pick("Test points", "测试点") :
+            event.kind === "regenerate" ? pick("Regenerated", "重新生成") :
             event.kind === "reference" ? pick("From reference", "参考生成") :
             event.kind === "fill_gaps" ? pick("Filled gaps", "补充生成") : action;
           return <div key={event.at}><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>

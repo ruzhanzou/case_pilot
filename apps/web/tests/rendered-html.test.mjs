@@ -40,6 +40,7 @@ test("keeps the persisted case management and execution baseline", async () => {
     managementApp,
     caseLibrary,
     caseMindMap,
+    mapControls,
     caseWorkbench,
     caseChanges,
     caseEditor,
@@ -63,6 +64,7 @@ test("keeps the persisted case management and execution baseline", async () => {
     readFile(new URL("../components/case-management-app.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/case-library.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/case-mind-map.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../components/mind-map-controls.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/case-workbench.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/case-collection-changes.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/case-editor-dialog.tsx", import.meta.url), "utf8"),
@@ -131,15 +133,20 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseMindMap, /在\$\{data.title\}下新增用例/);
   assert.match(caseMindMap, /zoomOnScroll=\{false\}/);
   assert.match(caseMindMap, /panOnScroll/);
-  assert.match(caseMindMap, /折叠所有用例/);
-  assert.match(caseMindMap, /进入脑图全屏/);
+  assert.match(caseMindMap, /<MindMapControls/);
+  assert.match(caseMindMap, /<FullscreenControl/);
+  assert.match(mapControls, /折叠所有用例/);
+  assert.match(mapControls, /隐藏用例叶子节点/);
+  assert.match(mapControls, /进入脑图全屏/);
   assert.match(caseMindMap, /requestFullscreen/);
   assert.match(caseMindMap, /toggleModuleLeaves/);
-  assert.match(caseMindMap, /\(path.length - 1\) \* 250/);
-  assert.match(caseMindMap, /eyebrow: `title/);
-  assert.match(caseMindMap, /test_setup/);
-  assert.match(caseMindMap, /test_procedure/);
-  assert.match(caseMindMap, /test_validation/);
+  assert.match(caseMindMap, /moduleX\(path.length\)/);
+  assert.doesNotMatch(caseMindMap, /eyebrow: `title/);
+  assert.match(caseMindMap, /case-map-priority/);
+  assert.match(caseMindMap, /onPreviewCase/);
+  assert.match(caseMindMap, /label: pick\("Preconditions", "前置条件"\)/);
+  assert.match(caseMindMap, /label: pick\("Steps", "操作步骤"\)/);
+  assert.match(caseMindMap, /label: pick\("Expected results", "预期结果"\)/);
   assert.match(caseMindMap, /已绑定自动化/);
   assert.match(caseMindMap, /onNodeDoubleClick/);
   assert.match(caseMindMap, /直接编辑/);

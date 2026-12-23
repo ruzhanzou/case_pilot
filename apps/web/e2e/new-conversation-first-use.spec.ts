@@ -474,7 +474,7 @@ for (const suggested of [true, false]) {
 }
 
 for (const existing of [true, false]) {
-  test(`chat preview opens case review in the same conversation (${existing ? "existing" : "new"} collection)`, async ({ page }) => {
+  test(`chat preview waits for test point confirmation (${existing ? "existing" : "new"} collection)`, async ({ page }) => {
     await mockWorkspace(page, false);
     const destination = existing ? collection : { ...collection, id: "new", name: "手机登录", case_count: 0 };
     const assistant = { role: "assistant", intent: "KNOWLEDGE_QA", status: "completed", citations: [], target_case_ids: [] };
@@ -487,30 +487,40 @@ for (const existing of [true, false]) {
     ];
     const chat = { id: "first", space_id: "space", title: "手机应用", collection_id: null, status: "active",
       context: { phase: "idle" }, messages, candidates: [], workflow_runs: [], test_briefs: [], operation_plan: null };
+    const points = ["正确密码提交后显示当前账号", "密码为空时提示补充密码"];
+    const plan = { message_id: "preview", points, selection_version: 0, topic: "登录测试", point_features: ["密码验证", "密码验证"] };
+    const previewFlow = { preview_plan: plan, events: [{ kind: "preview_points", count: 2, at: "2026-12-22T10:00:00Z" }] };
+    const planned = { ...chat, collection_id: destination.id,
+      context: { phase: "maintenance", active_view: "plan", codex_flows: { [destination.id]: previewFlow } } };
     const candidates = ["正确密码", "空密码"].map((title, position) => ({
-      id: "draft-" + position, ref: "preview-" + position, generation_job_id: "batch", position, version: 1,
+      id: "draft-" + position, ref: "codex-batch-" + (position + 1), generation_job_id: "batch", position, version: 1,
       status: "candidate", included: true,
-      snapshot: { title, module: "登录测试", priority: "P1", case_type: "功能", preconditions: ["打开登录页"],
+      snapshot: { title, test_point: points[position], test_feature: "密码验证", module: "登录测试/密码验证", priority: "P1", case_type: "功能", preconditions: ["打开登录页"],
         steps: [{ action: "输入密码", expected: "显示登录结果" }], tags: ["待核实"], source_refs: [] },
     }));
     const workspace = { ...chat, collection_id: destination.id, context: { phase: "candidate_review", active_view: "plan" },
       candidates, candidate_history: candidates, messages: [...messages, {
         ...assistant, id: "receipt", content: "2 条候选待审阅",
-        metadata: { codex_work: { type: "generation", mode: "generate", batch_id: "batch" } },
+        metadata: { preview_message_id: "preview", codex_work: { type: "generation", mode: "generate", batch_id: "batch" } },
       }] };
     const submissions: unknown[] = [];
+    const confirmations: unknown[] = [];
     await page.route("**/api/v1/**", async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       if (path.endsWith("/conversations/first/chat-preview/preview/prepare") && request.method() === "POST") {
         submissions.push(request.postDataJSON());
+        return route.fulfill({ json: planned });
+      }
+      if (path.endsWith("/conversations/first/chat-preview/preview/confirm") && request.method() === "POST") {
+        confirmations.push(request.postDataJSON());
         return route.fulfill({ json: workspace });
       }
       if (path.endsWith("/spaces/space/collections") && submissions.length && !existing) {
         return route.fulfill({ json: [collection, destination] });
       }
       if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) {
-        return route.fulfill({ json: submissions.length ? workspace : chat });
+        return route.fulfill({ json: confirmations.length ? workspace : submissions.length ? planned : chat });
       }
       if (path.endsWith("/generation-models")) return route.fulfill({ json: {
         default_model_id: "auto", models: [{ id: "auto", provider: "Codex App Server", label: "Auto" }],
@@ -521,7 +531,7 @@ for (const existing of [true, false]) {
     await page.goto("/workbench/conversations/first");
     const picker = page.locator(".new-conversation__message--assistant .conversation-collection-picker");
     await expect(picker).toHaveCount(1);
-    const submit = picker.getByRole("button", { name: "进入工作区审阅（2 条）" });
+    const submit = picker.getByRole("button", { name: "审阅测试点（2 个）" });
     const name = picker.getByLabel("新集合名称");
     await expect(name).toHaveValue("登录测试");
     await name.clear();
@@ -535,8 +545,29 @@ for (const existing of [true, false]) {
     expect(submissions).toHaveLength(0);
     await submit.click();
     const review = page.getByRole("tab", { name: "用例审阅" });
+    const planTab = page.getByRole("tab", { name: "测试计划" });
+    const panel = page.getByRole("region", { name: "测试点", exact: true });
+    await expect(planTab).toHaveAttribute("aria-selected", "true");
+    await expect(panel.getByRole("tree", { name: "测试计划树" })).toBeVisible();
+    await expect(panel.getByRole("treeitem", { name: "密码验证 · 2 个测试点" })).toBeVisible();
+    await expect(panel.locator(".plan-point-name")).toHaveText(points);
+    await review.click();
+    await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("暂无待审阅用例");
+    await planTab.click();
+    await page.reload();
+    await expect(planTab).toHaveAttribute("aria-selected", "true");
+    await expect(panel.locator(".plan-point-name")).toHaveText(points);
+    expect(confirmations).toEqual([]);
+    const confirm = panel.getByRole("button", { name: "确认并生成草稿 · 2" });
+    await confirm.click();
     await expect(review).toHaveAttribute("aria-selected", "true");
+    expect(confirmations).toEqual([{ collection_id: destination.id, selection_version: 0 }]);
     await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("正确密码");
+    await planTab.click();
+    const reviewed = page.getByRole("tabpanel", { name: "测试计划" });
+    await expect(reviewed.getByRole("treeitem", { name: "密码验证 · 2 个测试点" })).toBeVisible();
+    await expect(reviewed.locator(".plan-point-name")).toHaveText(points);
+    await expect(confirm).toHaveCount(0);
     await expect(page).toHaveURL(/\/workbench\/conversations\/first$/);
     await page.reload();
     await expect(review).toHaveAttribute("aria-selected", "true");
@@ -544,3 +575,277 @@ for (const existing of [true, false]) {
     expect(submissions).toEqual([existing ? { collection_id: "existing" } : { new_collection_name: "手机登录" }]);
   });
 }
+
+for (const width of [1440, 390]) test(`focus and search restrict chat drafts only after explicit selection at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: 780 });
+  await mockWorkspace(page, false);
+  const points = ["按书名检索", "预约借阅", "按作者检索", "取消预约"];
+  const plan = { message_id: "suggestions", selection_version: 0, topic: "图书馆", points,
+    point_features: ["查询", "预约", "查询", "预约"] };
+  const flow = { events: [{ kind: "preview_points", count: 4 }], preview_plan: plan };
+  const chat = { id: "first", collection_id: collection.id, space_id: "space", title: "图书馆", status: "active",
+    context: { phase: "maintenance", active_view: "plan", codex_flows: { [collection.id]: flow } },
+    candidates: [], workflow_runs: [], test_briefs: [], operation_plan: null, messages: [] };
+  const submissions: unknown[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/chat-preview/suggestions/confirm")) {
+      submissions.push(route.request().postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: "chat_preview_plan_changed" } });
+    }
+    if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) return route.fulfill({ json: chat });
+    return route.fallback();
+  });
+  await page.goto("/workbench/conversations/first?tab=plan");
+  const panel = page.getByRole("region", { name: "测试点", exact: true });
+  const button = (name: string) => panel.getByRole("button", { name, exact: true });
+  const submit = panel.getByRole("button", { name: /^确认并生成草稿/ });
+  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  await button("聚焦分支：预约").click();
+  await expect(panel.locator(".plan-point-name")).toHaveText([points[1], points[3]]);
+  await expect(panel).toContainText("其中 2 个在当前视图外");
+  await panel.getByRole("searchbox").fill("取消");
+  await expect(panel.locator(".plan-point-name")).toHaveText([points[3]]);
+  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  await button("仅选当前结果").click();
+  await panel.getByRole("searchbox").clear();
+  await button("全部分支").click();
+  await button("隐藏用例叶子节点").click();
+  await expect(panel.locator(".plan-point-name")).toHaveCount(0);
+  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await button("显示用例叶子节点").click();
+  await expect(panel.getByRole("checkbox", { name: "纳入取消预约" })).toBeChecked();
+  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await page.reload();
+  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await panel.getByRole("checkbox", { name: "纳入预约", exact: true }).check();
+  await expect(submit).toHaveText("确认并生成草稿 · 2");
+  expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath("checked.png") });
+  if (width > 680) {
+    await button("全屏查看测试计划").click();
+    await expect(button("退出全屏")).toBeVisible();
+    await button("退出全屏").click();
+    await expect(button("全屏查看测试计划")).toBeVisible();
+  }
+  expect(submissions).toEqual([]);
+  await submit.click();
+  await expect.poll(() => submissions).toEqual([{ collection_id: collection.id, selection_version: 0, point_numbers: [2, 4] }]);
+  await expect(submit).toBeEnabled();
+  await expect(submit).toHaveText("确认并生成草稿 · 2");
+});
+
+test("a search opens query results and keeps pending chat preview points available", async ({ page }) => {
+  await mockWorkspace(page, false);
+  const points = ["正确密码提交后显示当前账号", "密码为空时提示补充密码"];
+  const matches = [{ ref: "asset:login", version: "r1", title: "已有登录用例" }];
+  const events = [{ kind: "preview_points", count: 2, at: "2026-12-22T10:00:00Z" },
+    { kind: "search", count: 1, at: "2026-12-22T10:01:00Z" }];
+  const flow = { events, matches, preview_plan: { message_id: "preview", selection_version: 0, points } };
+  const chat = { id: "first", collection_id: collection.id, space_id: "space", title: "登录测试", status: "active",
+    context: { phase: "maintenance", active_view: "plan", codex_flows: { [collection.id]: flow } },
+    candidates: [], workflow_runs: [], test_briefs: [], operation_history: [], messages: [
+      { id: "query", role: "assistant", intent: "CASE_QUERY", status: "completed", content: "查到登录用例。",
+        citations: [], target_case_ids: [], metadata: { case_query: { collection_id: collection.id, matches } } },
+    ] };
+  const submitted: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST") submitted.push(path);
+    if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) return route.fulfill({ json: chat });
+    return route.fallback();
+  });
+  await page.goto("/workbench/conversations/first");
+  await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "查询结果" })).toContainText("已有登录用例");
+  const plan = page.getByRole("tab", { name: "测试计划" });
+  await plan.click();
+  const panel = page.getByRole("region", { name: "测试点", exact: true });
+  await expect(panel.locator(".plan-point-name")).toHaveText(points);
+  await expect(panel.getByRole("button", { name: "确认并生成草稿 · 2" })).toBeEnabled();
+
+  // Older workspaces retain the preview payload even after a new generation.
+  events.splice(1, 0, { kind: "generate", count: 1, at: "2026-12-22T10:00:30Z" });
+  await page.reload();
+  await plan.click();
+  await expect(panel).toHaveCount(0);
+  expect(submitted).toEqual([]);
+});
+
+test("a test plan link opens the original chat scenarios without regenerating old candidates", async ({ page }) => {
+  await mockWorkspace(page, false);
+  const assistant = { role: "assistant", intent: "KNOWLEDGE_QA", status: "completed", citations: [], target_case_ids: [] };
+  const points = ["Android · 断网后恢复登录", "iOS · 取消授权后返回登录页"];
+  const candidates = points.map((point, position) => ({
+    id: "draft-" + position, ref: "codex-batch-" + (position + 1), generation_job_id: "batch", position, version: 1,
+    status: "candidate", included: true,
+    snapshot: { title: point.split(" · ")[1], module: "登录测试", priority: "P1", case_type: "功能", preconditions: [],
+      steps: [{ action: "测试操作", expected: "建议结果" }], tags: ["待核实"],
+      source_refs: [{ locator: "conversation_message:original", label: "对话草案", excerpt: "场景" }] },
+  }));
+  const chat = { id: "first", collection_id: collection.id, space_id: "space", title: "登录测试", status: "active",
+    context: { phase: "candidate_review", active_view: "list" }, test_briefs: [], operation_history: [], workflow_runs: [],
+    candidates, candidate_history: candidates, messages: [
+      { ...assistant, id: "original", content: "登录草案", metadata: {
+        chat_preview: { collection_id: collection.id, case_count: points.length, consumed_at: "done", points },
+      } },
+      { ...assistant, id: "result", content: "已有候选", metadata: {
+        preview_message_id: "original", codex_work: { type: "generation", mode: "generate", batch_id: "batch",
+          candidate_ids: candidates.map(item => item.id) },
+      } },
+    ] };
+  const submitted: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST") submitted.push(path);
+    if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) return route.fulfill({ json: chat });
+    return route.fallback();
+  });
+  await page.goto("/workbench/conversations/first?tab=plan");
+  const panel = page.getByRole("tabpanel", { name: "测试计划" });
+  await expect(panel.locator(".plan-point-name")).toHaveText(points);
+  await expect(panel).toContainText("无需重新生成");
+  candidates.forEach((row, index) => { row.snapshot.tags = [points[index].split(" · ")[0]]; });
+  await page.reload();
+  await expect(panel.locator(".plan-point-name")).toHaveText(points.map(point => point.split(" · ")[1]));
+  await expect(panel.getByRole("treeitem", { name: "Android · 1 个测试点" })).toContainText("断网后恢复登录");
+  await expect(panel.getByRole("treeitem", { name: "iOS · 1 个测试点" })).toContainText("取消授权后返回登录页");
+  await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
+  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("断网后恢复登录");
+  expect(submitted).toEqual([]);
+});
+
+for (const width of [1440, 390]) test(`original scenes support zoom, module overview and case links at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 1440 ? 694 : 780 });
+  await mockWorkspace(page, false);
+  const scenes = ["检索与浏览", "预约与借阅", "归还与续期"];
+  const labels = ["按作者查询", "检索无匹配结果", "查看图书详情", "从收藏列表返回检索结果", "取消收藏",
+    "预约可借阅的图书", "借阅最后一本馆藏", "已达借阅上限", "同一图书重复预约", "在另一设备上核对预约状态",
+    "正常归还", "查询归还记录", "续期成功", "到期前收到续借提醒", "续借时图书已被其他读者预约"];
+  const titles = labels.map((label, i) => "BK-" + String(i + 1).padStart(2, "0") + " " + label);
+  const content = titles.map((title, i) =>
+    (i % 5 ? "" : "### " + scenes[i / 5] + "\n") + (i + 1) + ". **" + title + "**").join("\n");
+  const platforms = titles.map((_, i) => ["Android", "iOS", "Android + iOS"][i - 12] ?? "Android / iOS");
+  const points = titles.map((title, i) => platforms[i] + " · " + title);
+  const candidates = titles.map((title, position) => ({
+    id: "borrow-" + position, ref: "codex-books-" + (position + 1), generation_job_id: "books", position, version: 1,
+    status: "candidate", included: position !== 1,
+    snapshot: { title, module: "借阅", priority: position % 3 ? "P1" : "P0", case_type: "功能",
+      preconditions: ["已登录读者账号"], steps: [{ action: "打开图书馆", expected: "显示目录" }], tags: [platforms[position]],
+      source_refs: [{ locator: "conversation_message:preview", label: "对话草案", excerpt: "场景" }] },
+  }));
+  const assistant = { role: "assistant", intent: "KNOWLEDGE_QA", status: "completed", citations: [], target_case_ids: [] };
+  const chat = { id: "first", collection_id: collection.id, space_id: "space", title: "借阅服务", status: "active",
+    context: { phase: "candidate_review", active_view: "list" }, test_briefs: [], operation_history: [], workflow_runs: [],
+    candidates, candidate_history: candidates, messages: [
+      { ...assistant, id: "preview", content, metadata: { chat_preview: {
+        collection_id: collection.id, case_count: 15, topic: "图书借阅", consumed_at: "done", points } } },
+      { ...assistant, id: "result", content: "已有候选", metadata: {
+        preview_message_id: "preview", codex_work: { type: "generation", mode: "generate", batch_id: "books",
+          candidate_ids: candidates.map(item => item.id) } } },
+    ] };
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) return route.fulfill({ json: chat });
+    return route.fallback();
+  });
+  await page.goto("/workbench/conversations/first?tab=plan");
+  const panel = page.getByRole("tabpanel", { name: "测试计划" });
+  const button = (name: string) => panel.getByRole("button", { name, exact: true });
+  await expect(button("按平台")).toHaveCount(0);
+  const branches = panel.locator('[data-kind="feature"]');
+  await expect(branches).toHaveCount(3);
+  await expect(panel.locator(".plan-point-name")).toHaveText(titles);
+  if (width > 680) {
+    await expect(panel.locator('svg[aria-hidden=true] > path[d^="M"]').filter({ visible: true }).first()).toBeVisible();
+    const root = await panel.locator('[data-kind="root"] > [data-card]').boundingBox();
+    const first = await branches.first().locator(":scope > [data-card]").boundingBox();
+    expect(root!.y).toBeGreaterThan(first!.y);
+    expect(root!.x + root!.width).toBeLessThan(first!.x);
+  }
+  expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath("scenes.png") });
+  await expect(panel.getByRole("checkbox")).toHaveCount(0);
+  await branches.nth(1).press("f");
+  await expect(panel.locator(".plan-point-name")).toHaveText(titles.slice(5, 10));
+  await panel.getByRole("searchbox").fill(titles[0]);
+  await expect(panel.getByText("没有匹配的测试点。")).toBeVisible();
+  await panel.getByRole("searchbox").clear();
+  await panel.getByRole("treeitem", { name: /^图书借阅 ·/ }).press("Escape");
+  await expect(panel.locator(".plan-point-name")).toHaveText(titles);
+  const canvas = panel.locator("[data-scale]");
+  const card = panel.locator('[data-kind="root"] > [data-card]');
+  const initial = (await card.boundingBox())!.width;
+  await button("放大脑图").click();
+  await expect(canvas).toHaveAttribute("data-scale", "1.2");
+  expect((await card.boundingBox())!.width / initial).toBeCloseTo(1.2, 2);
+  await button("缩小脑图").click();
+  await expect(canvas).toHaveAttribute("data-scale", "1");
+  await canvas.dispatchEvent("wheel", { ctrlKey: true, deltaY: -32 });
+  await expect.poll(async () => Number(await canvas.getAttribute("data-scale"))).toBeGreaterThan(1);
+  await button("恢复百分之百").click();
+  await expect(canvas).toHaveAttribute("data-scale", "1");
+  const treeRoot = panel.locator('[data-kind="root"]');
+  await treeRoot.press("=");
+  await expect(canvas).toHaveAttribute("data-scale", "1.2");
+  await treeRoot.press("0");
+  await expect(canvas).toHaveAttribute("data-scale", "1");
+  if (width < 680) {
+    await canvas.evaluate(el => {
+      const gesture = (type: string, separation: number) => el.dispatchEvent(new TouchEvent(type, {
+        touches: separation ? [0, 1].map(i => new Touch({ identifier: i, target: el, clientX: 140 + separation * i, clientY: 450 })) : [],
+        cancelable: true,
+      }));
+      gesture("touchstart", 80);
+      gesture("touchmove", 100);
+      gesture("touchend", 0);
+    });
+    await expect(canvas).toHaveAttribute("data-scale", "1.25");
+    await button("恢复百分之百").click();
+  }
+  await panel.locator('[data-kind="point"] > [data-card] > button[data-action]').first().click();
+  const detail = panel.locator('[data-kind="case"]');
+  await expect(detail).toContainText("已登录读者账号");
+  await expect(detail).toContainText("显示目录");
+  await expect(detail).not.toContainText(titles[0]);
+  await page.screenshot({ path: info.outputPath("preview.png") });
+  await button("放大脑图").click();
+  if (width > 680) {
+    await branches.first().focus();
+    await expect.poll(() => canvas.evaluate(el => {
+      const path = el.querySelector<SVGPathElement>('[role="tree"] > svg > path:last-child')!;
+      const start = path.getPointAtLength(0).matrixTransform(path.getScreenCTM()!);
+      const root = el.querySelector('[data-kind="root"] > [data-card]')!.getBoundingClientRect();
+      return Math.hypot(start.x - root.right, start.y - (root.top + root.height / 2));
+    })).toBeLessThan(1);
+  }
+  await canvas.evaluate(el => el.scrollTo(30, 75));
+  await button("隐藏用例叶子节点").click();
+  await expect(branches).toHaveCount(3);
+  await expect(panel.getByRole("treeitem", { name: /· 5 个测试点$/ })).toHaveCount(3);
+  await expect(panel.locator(".plan-point-name")).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect(button("显示用例叶子节点")).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: info.outputPath("modules.png") });
+  await button("显示用例叶子节点").click();
+  await expect(detail).toContainText("已登录读者账号");
+  await expect(canvas).toHaveAttribute("data-scale", "1.2");
+  await expect.poll(() => canvas.evaluate(el => [el.scrollLeft, el.scrollTop])).toEqual([30, 75]);
+  await button("展开全部用例详情").click();
+  await expect(detail).toHaveCount(15);
+  await button("全局显示脑图").click();
+  await expect.poll(() => canvas.evaluate(el => Math.max(el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth))).toBeLessThanOrEqual(1);
+  await button("折叠所有用例").click();
+  await expect(detail).toHaveCount(0);
+  await button("恢复百分之百").click();
+  await button("隐藏用例叶子节点").click();
+  await branches.nth(1).locator(":scope > [data-card] > [data-action]").click();
+  await expect(panel.locator(".plan-point-name")).toHaveText(titles.slice(5, 10));
+  await button("全部分支").click();
+  await panel.getByRole("searchbox").fill("Android + iOS");
+  await expect(panel.locator(".plan-point-name")).toHaveText([titles[14]]);
+  await page.getByRole("tab", { name: "用例审阅" }).click();
+  await expect(page.locator(".task-included-count")).toContainText("14 / 15");
+  await page.screenshot({ path: info.outputPath("review.png") });
+});

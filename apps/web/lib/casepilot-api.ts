@@ -294,8 +294,11 @@ export type SourceRefDto = {
 };
 
 export type AgentTestCaseDraft = {
+  test_feature?: string;
   test_point?: string;
   coverage_point?: string;
+  coverage_gap?: string;
+  coverage_report_id?: string;
   context_pack_version?: number;
   reference_excel?: boolean;
   reference_cases?: {ref: string; version: string; label: string}[];
@@ -994,6 +997,10 @@ const publicErrors: Record<string, string> = {
   requested_collection_mismatch: "目标集合已变化，请刷新后重试。",
   workspace_draft_changed: "另一窗口已更新输入草稿，未覆盖对方的修改。",
   workbench_destination_changed: "当前集合已变化，未保存旧工作区的操作。",
+  chat_preview_plan_changed: "测试点或选择范围已变化，请刷新工作区后重新核对。",
+  chat_preview_scope_changed: "此草案已按其他范围生成，请刷新工作区查看结果。",
+  invalid_preview_points: "所选测试点无效，请重新核对生成范围。",
+  chat_preview_project_changed: "当前项目已变化，请根据项目资料重新规划测试点。",
   space_access_denied: "当前账号无权访问该项目，请从 TestWeb 重新打开最新链接。",
 };
 
@@ -1376,6 +1383,19 @@ export function prepareChatPreview(
   return apiRequest(`/api/v1/conversations/${conversationId}/chat-preview/${messageId}/prepare`, {
     method: "POST",
     body: JSON.stringify(destination),
+  });
+}
+
+export function confirmChatPreview(
+  conversationId: string,
+  messageId: string,
+  collectionId: string,
+  selectionVersion: number,
+  pointNumbers?: number[],
+): Promise<ConversationDto> {
+  return apiRequest(`/api/v1/conversations/${conversationId}/chat-preview/${messageId}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ collection_id: collectionId, selection_version: selectionVersion, point_numbers: pointNumbers }),
   });
 }
 

@@ -27,7 +27,7 @@ async function openConversation(page: Page, scenario: "current" | "with-history"
   const history = [
     { id: "query", role: "assistant", intent: "CASE_QUERY", status: "completed", created_at: "2026-01-01T11:50:00Z",
       content: "找到一条预约用例。", citations: [], target_case_ids: [],
-      metadata: { case_query: { collection_id: collection.id, matches: coverage.sources } } },
+      metadata: { case_query: { collection_id: flowId, matches: coverage.sources } } },
     { id: "review", role: "assistant", intent: "CASE_REVIEW", status: "completed", created_at: "2026-01-01T11:55:00Z",
       content: "审阅完成。", citations: [], target_case_ids: [], metadata: {} },
   ];
@@ -35,7 +35,8 @@ async function openConversation(page: Page, scenario: "current" | "with-history"
     id: "conversation", space_id: collection.space_id, collection_id: collection.id, status: "active",
     context: { active_view: "plan", phase: "maintenance", workbench_selection: selection,
       codex_flows: { [flowId]: { events, coverage } } },
-    messages: scenario === "with-history" ? history : [], candidates: [], workflow_runs: [], test_briefs: [], operation_history: [],
+    messages: scenario === "with-history" ? history : scenario === "other-collection" ? history.slice(0, 1) : [],
+    candidates: [], workflow_runs: [], test_briefs: [], operation_history: [],
   };
   const submissions: unknown[] = [];
   await page.route("**/api/v1/**", async route => {
@@ -68,14 +69,21 @@ test("restore all test points, keep them across tabs and only submit gaps on con
   const report = page.getByRole("region", { name: "测试点", exact: true });
   await expect(plan).toHaveAttribute("aria-selected", "true");
   await expect(report.getByRole("heading")).toHaveText("测试点 · 4");
-  await expect(report.getByRole("listitem")).toHaveText(points.map((point, i) =>
-    point.point + ["已覆盖", "部分覆盖", "缺失", "待确认"][i] + point.reason));
+  const tree = report.getByRole("tree", { name: "测试计划树" });
+  for (const [i, point] of points.entries()) {
+    const branch = tree.locator(`[data-kind="feature"][data-status="${point.status}"]`);
+    await expect(branch).toHaveAccessibleName(["已覆盖", "部分覆盖", "缺失", "待确认"][i] + " · 1 个测试点");
+    await expect(branch.locator(".plan-point-name")).toHaveText(point.point);
+    await expect(branch).toContainText(point.reason);
+  }
+  await tree.getByRole("treeitem", { name: /^预约可借图书/ }).press("ArrowRight");
+  await expect(tree.locator('[data-kind="case"]')).toContainText("预约成功后取消");
   const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2", exact: true });
   await expect(confirm).toBeEnabled();
   await page.getByRole("tab", { name: "查询用例" }).click();
   await expect(report).toBeHidden();
   await plan.click();
-  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
   expect(submissions).toEqual([]);
   await confirm.click();
   await expect.poll(() => submissions).toEqual([expect.objectContaining({
@@ -91,7 +99,7 @@ test("a changed selection keeps the report readable but blocks draft generation"
   selection.version++;
   await page.reload();
   await expect(report.getByRole("status")).toContainText("选择范围已变化");
-  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
   await expect(confirm).toBeDisabled();
   expect(submissions).toEqual([]);
 });
@@ -101,12 +109,12 @@ test("returning from a historical query restores the current coverage plan", asy
   const plan = page.getByRole("tab", { name: "测试计划" });
   const report = page.getByRole("region", { name: "测试点", exact: true });
   await expect(plan).toHaveAttribute("aria-selected", "true");
-  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
   await page.getByRole("tab", { name: "查询用例" }).click();
   await expect(page.getByRole("region", { name: "查询结果" })).toContainText("预约成功后取消");
   await expect(report).toBeHidden();
   await plan.click();
-  await expect(report.getByRole("listitem")).toHaveCount(points.length);
+  await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
   await expect(report.getByRole("button", { name: "确认并生成草稿 · 2" })).toBeEnabled();
   expect(submissions).toEqual([]);
 });
@@ -116,6 +124,10 @@ for (const scenario of ["superseded", "other-collection"] as const) {
     const { submissions } = await openConversation(page, scenario);
     const plan = page.getByRole("tab", { name: "测试计划" });
     await expect(plan).toHaveAttribute("aria-selected", "false");
+    if (scenario === "other-collection") {
+      await expect(page.getByRole("button", { name: "查看查询结果" })).toHaveCount(0);
+      await expect(page.getByRole("tabpanel", { name: "查询用例" })).toContainText("预约成功后取消");
+    }
     await plan.click();
     await expect(plan).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("region", { name: "测试点", exact: true })).toHaveCount(0);

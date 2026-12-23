@@ -11,14 +11,18 @@ import type {
   MindMapNote,
 } from "@/lib/casepilot-api";
 import { getCollection, updateCollection } from "@/lib/casepilot-api";
+import { FullscreenControl, MindMapControls } from "@/components/mind-map-controls";
 import { CaseAutomationIcon } from "@/components/case-automation";
 import { caseAutomationStatus } from "@/lib/case-automation";
 import { isModuleWithin, moduleAncestors, modulePath } from "@/lib/case-module-tree";
+import { caseMapBranches, type caseMapHints } from "@/lib/case-map-branches";
+import styles from "./case-map-branch.module.css";
 import { caseContentRows } from "@/lib/case-content";
+import { splitCaseTitle } from "@/lib/case-display";
 import { matchesCaseSearch } from "@/lib/case-search";
 import { useI18n } from "@/lib/i18n";
 import {
-  Background,
+  ReactFlowProvider,
   Handle,
   Position,
   ReactFlow,
@@ -43,16 +47,12 @@ import {
   Eye,
   EyeOff,
   FolderTree,
-  Fullscreen,
-  Maximize2,
-  Minus,
-  Minimize2,
-  Plus,
+  Pencil,
   PlusCircle,
-  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import {
+  type CSSProperties,
   createContext,
   memo,
   useCallback,
@@ -65,8 +65,9 @@ import {
 } from "react";
 
 type MindMapNodeData = {
-  kind: "collection" | "module" | "case" | "detail" | "draft" | "text";
+  kind: "collection" | "module" | "group" | "case" | "detail" | "draft" | "text";
   detailKind?: "setup" | "procedure" | "validation";
+  groupDepth?: number;
   title: string;
   description?: string;
   eyebrow: string;
@@ -85,6 +86,7 @@ type MindMapNodeData = {
   onSaveDraft?: (input: TestCaseInput) => Promise<void>;
   onEditCase: (caseId: string) => void;
   onSaveText?: (value: string) => Promise<void>;
+  onPreviewCase?: (id: string) => void;
   onToggleLeaves?: () => void;
   onCreateText?: (text: string) => Promise<void>;
   onDeleteText?: () => Promise<void>;
@@ -127,6 +129,15 @@ const MindMapCard = memo(function MindMapCard({
   useLayoutEffect(() => {
     if (needsRetention) return retainEditors?.(id);
   }, [id, needsRetention, retainEditors]);
+  if (data.kind === "group") {
+    return <article className={`case-map-node--group ${styles.branch}`} data-depth={data.groupDepth}
+      title={pick("Display group · Does not change modules", "展示分组 · 不影响实际模块")}>
+      <Handle type="target" position={Position.Left} />
+      <strong>{data.title}</strong>
+      <span>{data.eyebrow}</span>
+      <Handle type="source" position={Position.Right} />
+    </article>;
+  }
   const KindIcon =
     data.kind === "collection"
       ? FolderTree
@@ -169,6 +180,7 @@ const MindMapCard = memo(function MindMapCard({
     }
   };
 
+  const title = data.kind === "case" ? splitCaseTitle(data.title) : { code: "", text: data.title };
   const canQuickAdd = (data.onCreateCase || data.onCreateText) && data.kind !== "detail" && data.kind !== "draft";
   const quickAddLabel = !data.onCreateCase
     ? pick(`Add a text node under ${data.title}`, `在${data.title}下新增文本节点`)
@@ -233,6 +245,9 @@ const MindMapCard = memo(function MindMapCard({
         .join(" ")}
     >
       <Handle type="target" position={Position.Left} />
+      {data.kind === "case" && data.leavesHidden && data.priority && (
+        <span className="case-map-priority" data-priority={data.priority}>{data.priority}</span>
+      )}
       <div className="case-map-node__meta">
         <span>
           {KindIcon && <KindIcon size={13} />}
@@ -246,6 +261,14 @@ const MindMapCard = memo(function MindMapCard({
         {data.kind === "case" && data.caseId ? (
           <div className="case-map-node__actions">
             {data.automation && data.leavesHidden && <CaseAutomationIcon />}
+            {data.onPreviewCase && (
+              <button type="button" className="nodrag"
+                aria-label={pick(`Open the full editor for ${data.title}`, `打开${data.title}的完整编辑器`)}
+                title={pick("Open full editor", "打开完整编辑器")}
+                onClick={(event) => { event.stopPropagation(); data.onEditCase(data.caseId!); }}>
+                <Pencil size={14} />
+              </button>
+            )}
             {data.onToggleLeaves && (
               <button
                 type="button"
@@ -285,9 +308,9 @@ const MindMapCard = memo(function MindMapCard({
           <textarea autoFocus aria-label={pick("New case title", "新用例标题")} placeholder={pick("Case title", "用例标题")} value={draftTitle} onChange={(event) => setDraftTitle(event.target.value)} rows={2} />
           <textarea aria-label={pick("Case description (optional)", "用例描述（选填）")} placeholder={pick("Case description (optional)", "用例描述（选填）")} maxLength={4000} value={draftDescription} onChange={(event) => setDraftDescription(event.target.value)} rows={3} />
           <input aria-label={pick("Case module", "所属模块")} placeholder={pick("Module (optional)", "所属模块（可选）")} value={draftModule} onChange={(event) => setDraftModule(event.target.value)} />
-          <textarea aria-label="test_setup" placeholder={pick("Setup (optional), one item per line", "前置条件（选填），每行一条")} value={draftSetup} onChange={(event) => setDraftSetup(event.target.value)} rows={2} />
-          <textarea aria-label="test_procedure" placeholder={pick("Procedure, one step per line", "操作步骤，每行一条")} value={draftProcedure} onChange={(event) => setDraftProcedure(event.target.value)} rows={2} />
-          <textarea aria-label="test_validation" placeholder={pick("Checkpoints, one per line", "用例校验点，每行一条")} value={draftValidation} onChange={(event) => setDraftValidation(event.target.value)} rows={2} />
+          <textarea aria-label={pick("Preconditions", "前置条件")} placeholder={pick("Setup (optional), one item per line", "前置条件（选填），每行一条")} value={draftSetup} onChange={(event) => setDraftSetup(event.target.value)} rows={2} />
+          <textarea aria-label={pick("Steps", "操作步骤")} placeholder={pick("Procedure, one step per line", "操作步骤，每行一条")} value={draftProcedure} onChange={(event) => setDraftProcedure(event.target.value)} rows={2} />
+          <textarea aria-label={pick("Expected results", "预期结果")} placeholder={pick("Checkpoints, one per line", "用例校验点，每行一条")} value={draftValidation} onChange={(event) => setDraftValidation(event.target.value)} rows={2} />
           {saveError && <span role="alert">{saveError}</span>}
           <div className="case-map-node__draft-actions">
             <button type="button" onClick={data.onCancelDraft} disabled={saving}>{pick("Cancel", "取消")}</button>
@@ -328,14 +351,16 @@ const MindMapCard = memo(function MindMapCard({
         <button
           type="button"
           className="case-map-node__text nodrag"
-          aria-label={pick(`Open the full editor for ${data.title}`, `打开${data.title}的完整编辑器`)}
-          title={pick("Open full editor", "打开完整编辑器")}
+          aria-label={data.onPreviewCase
+            ? pick(`View details for ${data.title}`, `查看${data.title}详情`)
+            : pick(`Open the full editor for ${data.title}`, `打开${data.title}的完整编辑器`)}
+          title={data.onPreviewCase ? pick("View details", "查看详情") : pick("Open full editor", "打开完整编辑器")}
           onClick={(event) => {
             event.stopPropagation();
-            data.onEditCase(data.caseId!);
+            (data.onPreviewCase ?? data.onEditCase)(data.caseId!);
           }}
         >
-          {data.title}
+          {title.code && <span className="case-title-code">{title.code} </span>}{title.text || pick("Not specified", "未填写")}
         </button>
       ) : (
         <strong className="case-map-node__static-text" title={data.title}>
@@ -418,12 +443,87 @@ const MindMapCard = memo(function MindMapCard({
 });
 
 const nodeTypes = { casePilotNode: MindMapCard };
+// Keep geometry and CSS widths together, including virtualized/offscreen nodes.
+const groupWidth = 152;
+const groupSpacing = groupWidth + 36;
+const moduleWidth = 164;
+const moduleSpacing = moduleWidth + 44;
+const moduleX = (depth: number) => 290 + (depth - 1) * 250;
 const moduleNodeId = (name: string) => `module-${encodeURIComponent(name)}`;
-const selectZoomPercent = (state: ReactFlowState) => Math.round(state.transform[2] * 100);
+type CardSize = { width: number; height: number };
+const sizeKey = (node: MindMapNode) =>
+  node.data.kind === "case" && node.data.leavesHidden ? `collapsed:${node.id}` : node.id;
+
+// Virtualized nodes need bounds before the browser can measure them. Estimate
+// only until a card of this width has been rendered, preserving explicit lines.
+function estimateHeight(data: MindMapNodeData, width: number) {
+  const lines = (text: string, units: number) => text.split("\n").reduce((count, line) => {
+    const length = [...line].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 2 : 1), 0);
+    return count + Math.max(1, Math.ceil(length / units));
+  }, 0);
+  if (data.kind === "collection" || data.kind === "module") return 68 + 22 * lines(data.title, 21);
+  if (data.kind === "group") return 20 + 18 * lines(data.title, 17);
+  if (data.kind === "detail") return 56 + 18 * lines(data.title, 46);
+  if (data.kind === "draft") return 420;
+  if (data.kind === "case" && data.leavesHidden) {
+    return 12 + 21 * lines(data.title, (width - (data.automation ? 144 : 120)) / 7.5);
+  }
+  return 98 + 18 * lines(data.title, 32) + (data.description ? 16 + 18 * lines(data.description, 34) : 0);
+}
+
+// Lay out each subtree as a single block. A tall shared parent reserves space
+// once, and a tall case or its details can independently determine the row.
+function layoutCaseTree(nodes: MindMapNode[], edges: Edge[], seedDimensions: (node: MindMapNode) => number) {
+  type Row = {
+    node: MindMapNode;
+    cardHeight: number;
+    height: number;
+    children: Row[];
+    childSpan: number;
+    gap: number;
+  };
+  const rows: Row[] = nodes.map(node => {
+    const cardHeight = seedDimensions(node);
+    return { node, cardHeight, height: cardHeight, children: [], childSpan: 0, gap: node.data.kind === "case" ? 10 : 12 };
+  });
+  const byId = new Map(rows.map(row => [row.node.id, row]));
+  for (const edge of edges) byId.get(edge.source)!.children.push(byId.get(edge.target)!);
+
+  // The graph is built parent first. Compute spans bottom-up, then place the
+  // cards top-down, centering the shorter side of each branch.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row.children.length) continue;
+    // A module's own cases come before its submodules, as in keyboard navigation.
+    if (row.node.data.kind === "module") {
+      row.children.sort((a, b) => Number(a.node.data.kind === "module") - Number(b.node.data.kind === "module"));
+    }
+    row.childSpan = row.children.reduce((sum, child) => sum + child.height, 0)
+      + (row.children.length - 1) * row.gap;
+    row.height = Math.max(row.height, row.childSpan);
+  }
+  const top = 40;
+  rows[0].node.position.y = top;
+  for (const row of rows) {
+    let childY = row.node.position.y + (row.height - row.childSpan) / 2;
+    row.node.position.y += (row.height - row.cardHeight) / 2;
+    for (const child of row.children) {
+      child.node.position.y = childY;
+      childY += child.height + row.gap;
+    }
+  }
+  return top + rows[0].height;
+}
+
+const selectZoomPercent = (state: ReactFlowState) => {
+  const percent = state.transform[2] * 100;
+  return percent < 1 ? "<1" : Math.round(percent);
+};
 
 function sameNodeData(left: MindMapNodeData, right: MindMapNodeData): boolean {
   return left.kind === right.kind &&
     left.detailKind === right.detailKind &&
+    left.groupDepth === right.groupDepth &&
     left.title === right.title &&
     left.description === right.description &&
     left.eyebrow === right.eyebrow &&
@@ -452,95 +552,26 @@ function createEdge(id: string, source: string, target: string): Edge {
   };
 }
 
-function MapControls({
-  onCollapseAll,
-  onExpandAll,
-  onGlobalView,
-  largeMap,
-  ready,
-}: {
+function MapControls({ onReset, largeMap, ...actions }: {
   onCollapseAll: () => void;
   onExpandAll: () => void;
   onGlobalView: () => void;
+  onReset?: () => void;
+  onToggleModules?: () => void;
+  modulesOnly: boolean;
+  lockModules: boolean;
   largeMap: boolean;
-  ready: boolean;
 }) {
-  const { pick } = useI18n();
   const { fitView, zoomIn, zoomOut, zoomTo } = useReactFlow();
-  const zoomPercent = useStore(selectZoomPercent);
-  // Avoid mounting/unmounting hundreds of cards across intermediate zoom frames.
-  const zoomDuration = largeMap ? 0 : 160;
-  if (!ready) return null;
-
-  return (
-    <div className="case-map-controls" aria-label={pick("Mind map zoom controls", "脑图缩放工具")}>
-      <button type="button" aria-label={pick("Zoom out", "缩小脑图")} onClick={() => void zoomOut({ duration: zoomDuration })}>
-        <Minus size={17} />
-      </button>
-      <span>{zoomPercent}%</span>
-      <button type="button" aria-label={pick("Zoom in", "放大脑图")} onClick={() => void zoomIn({ duration: zoomDuration })}>
-        <Plus size={17} />
-      </button>
-      <i />
-      <button type="button" aria-label={pick("Fit to canvas", "适应画布")} title={pick("Fit to canvas", "适应画布")} onClick={() => void fitView({ includeHiddenNodes: true, minZoom: 0.35, padding: 0.18, duration: largeMap ? 0 : 220 })}>
-        <Maximize2 size={16} />
-      </button>
-      <button type="button" aria-label={pick("Reset to 100 percent", "恢复百分之百")} onClick={() => void zoomTo(1, { duration: largeMap ? 0 : 180 })}>
-        <RotateCcw size={16} />
-      </button>
-      <i />
-      <button type="button" className="case-map-controls__details"
-        aria-label={pick("Show entire mind map", "全局显示脑图")}
-        title={pick("Zoom out to show every node", "缩放至全部节点完整显示")}
-        onClick={onGlobalView}>
-        <Maximize2 size={16} /> {pick("Global view", "全局显示")}
-      </button>
-      <button type="button" className="case-map-controls__details" onClick={onExpandAll}
-        title={pick("Show setup, test procedure and validation for every case", "展示全部用例的 setup、test procedure 和 validation")}
-        aria-label={pick("Expand all case details", "展开全部用例详情")}>
-        <Eye size={16} /> {pick("Expand all details", "展开全部详情")}
-      </button>
-      <button
-        type="button"
-        className="case-map-controls__details"
-        aria-label={pick("Collapse all test cases", "折叠所有用例")}
-        title={pick("Collapse all case details and keep case titles visible", "一键收起全部用例详情，保留用例标题")}
-        onClick={onCollapseAll}
-      >
-        <EyeOff size={16} /> {pick("Collapse all cases", "折叠所有用例")}
-      </button>
-    </div>
-  );
-}
-
-function FullscreenControl({
-  isFullscreen,
-  onToggleFullscreen,
-}: {
-  isFullscreen: boolean;
-  onToggleFullscreen: () => Promise<void>;
-}) {
-  const { pick } = useI18n();
-  const { fitView } = useReactFlow();
-
-  return (
-    <button
-      type="button"
-      className="case-map-fullscreen-button"
-      aria-label={isFullscreen ? pick("Exit mind map fullscreen", "退出脑图全屏") : pick("Enter mind map fullscreen", "进入脑图全屏")}
-      title={isFullscreen ? pick("Exit fullscreen", "退出全屏") : pick("View mind map fullscreen", "全屏查看脑图")}
-      onClick={() => {
-        void onToggleFullscreen().then(() => {
-          window.requestAnimationFrame(() => {
-            void fitView({ includeHiddenNodes: true, padding: 0.12, duration: 220 });
-          });
-        });
-      }}
-    >
-      {isFullscreen ? <Minimize2 size={16} /> : <Fullscreen size={16} />}
-      {isFullscreen ? pick("Exit fullscreen", "退出全屏") : pick("Fullscreen", "全屏查看")}
-    </button>
-  );
+  const percent = useStore(selectZoomPercent);
+  // Avoid mounting hundreds of cards across intermediate zoom frames.
+  const duration = largeMap || typeof window === "undefined" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 160;
+  return <MindMapControls {...actions} percent={percent}
+    onZoomOut={() => void zoomOut({ duration })}
+    onZoomIn={() => void zoomIn({ duration })}
+    onFit={() => void fitView({ includeHiddenNodes: true, minZoom: 0.35, padding: 0.18, duration })}
+    onReset={onReset ?? (() => void zoomTo(1, { duration }))} />;
 }
 
 type CaseMindMapProps = {
@@ -548,10 +579,11 @@ type CaseMindMapProps = {
   cases: TestCaseDto[];
   selectedCaseId: string;
   moduleAliases?: Record<string, string>;
+  caseHints?: ReturnType<typeof caseMapHints>;
   focusVersion?: number;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
-  onSelectCase: (caseId: string, source: "navigation" | "node") => void;
+  onSelectCase: (caseId: string, source: "navigation" | "node" | "preview") => void;
   onCreateCase?: (module?: string) => void;
   onCreateCaseInline?: (input: TestCaseInput) => Promise<void>;
   onEditCase: (testCase: TestCaseDto) => void;
@@ -566,6 +598,7 @@ export function CaseMindMap({
   cases,
   selectedCaseId,
   moduleAliases,
+  caseHints,
   focusVersion = 0,
   searchQuery,
   onSearchQueryChange,
@@ -587,17 +620,28 @@ export function CaseMindMap({
   const onEditCase = useMapCallback(editCaseProp);
   const saveCase = useMapCallback(saveCaseProp);
   const onSaveCase = saveCaseProp ? saveCase : undefined;
+  const viewportRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<ReactFlowInstance<MindMapNode, Edge> | null>(null);
   const [flowReady, setFlowReady] = useState(false);
   const [localQuery, setLocalQuery] = useState("");
   const query = searchQuery ?? localQuery;
   const searchRef = useRef<HTMLInputElement>(null);
-  const [focusRequest, setFocusRequest] = useState<{ id: string; keyboard: boolean } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ id: string; keyboard: boolean; reset?: boolean } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [modulesOnly, setModulesOnly] = useState(false);
+  const previousViewport = useRef<Viewport | null>(null);
   const [retainedEditors, setRetainedEditors] = useState<Set<string>>(() => new Set());
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+  // At reading scale, show the full tree if it fits, otherwise reveal the current branch.
+  const centerCollapsedGraph = useRef<"initial" | "collapse" | "global" | null>(
+    caseHints && !focusVersion && !query.trim() && cases.length > 0 && cases.length < 100 ? "initial" : null,
+  );
   useEffect(() => {
+    if (centerCollapsedGraph.current === "initial") {
+      if (!focusVersion) return;
+      centerCollapsedGraph.current = null;
+    }
     if (!selectedCaseId || canvasSize.width <= 0 || canvasSize.height <= 0) return;
     const frame = window.requestAnimationFrame(() => {
       setFocusRequest({ id: selectedCaseId, keyboard: false });
@@ -605,7 +649,7 @@ export function CaseMindMap({
     return () => window.cancelAnimationFrame(frame);
   }, [selectedCaseId, focusVersion, canvasSize.width, canvasSize.height]);
   useEffect(() => {
-    const map = mapRef.current;
+    const map = viewportRef.current;
     if (!map) return;
     const observer = new ResizeObserver(([entry]) => {
       setCanvasSize({ width: entry.contentRect.width, height: entry.contentRect.height });
@@ -685,28 +729,40 @@ export function CaseMindMap({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [draft]);
-  const [hiddenCaseDetails, setHiddenCaseDetails] = useState<Set<string>>(
-    () => new Set(cases.map(item => item.id)),
-  );
+  // Newly loaded or appended cases start in the same compact view as initial cases.
+  const [expandedCaseDetails, setExpandedCaseDetails] = useState<Set<string>>(() => new Set());
   const draggedPositions = useRef(new Map<string, { x: number; y: number }>());
-  const centerCollapsedGraph = useRef<"collapse" | "global" | null>(null);
   const [measuringCollapse, setMeasuringCollapse] = useState(false);
-  const [measuredCards, setMeasuredCards] = useState<Map<string, { title: string; height: number }>>(() => new Map());
+  const [measuredCards, setMeasuredCards] = useState<Map<string, CardSize>>(() => new Map());
   const collapseAllCases = useCallback(() => {
     draggedPositions.current.clear();
     centerCollapsedGraph.current = "collapse";
     setMeasuringCollapse(true);
-    setHiddenCaseDetails(new Set(cases.map((item) => item.id)));
-  }, [cases]);
+    setExpandedCaseDetails(new Set());
+  }, []);
   const showGlobalView = useCallback(() => {
     centerCollapsedGraph.current = "global";
     setMeasuringCollapse(true);
   }, []);
+  const toggleOverview = () => {
+    setFocusRequest(null);
+    if (modulesOnly) {
+      centerCollapsedGraph.current = null;
+      setMeasuringCollapse(false);
+      const viewport = previousViewport.current;
+      if (viewport) void flowRef.current?.setViewport(viewport);
+    } else {
+      previousViewport.current = flowRef.current?.getViewport() ?? null;
+      showGlobalView();
+    }
+    setModulesOnly(!modulesOnly);
+  };
   const groupedCases = useMemo(() => {
     const grouped = new Map<string, TestCaseDto[]>();
     for (const testCase of cases) {
       const original = modulePath(testCase.module);
-      const name = moduleAliases?.[original] ?? (original || "未分类");
+      const alias = moduleAliases?.[original];
+      const name = (typeof alias === "string" ? modulePath(alias) : original) || "未分类";
       const group = grouped.get(name);
       if (group) group.push(testCase);
       else grouped.set(name, [testCase]);
@@ -714,9 +770,9 @@ export function CaseMindMap({
     return grouped;
   }, [cases, moduleAliases]);
   const hiddenLeafModules = useMemo(() => new Set(
-    [...groupedCases].filter(([, items]) => items.every((item) => hiddenCaseDetails.has(item.id)))
+    [...groupedCases].filter(([, items]) => items.every((item) => !expandedCaseDetails.has(item.id)))
       .map(([name]) => name),
-  ), [groupedCases, hiddenCaseDetails]);
+  ), [groupedCases, expandedCaseDetails]);
   const allLeavesHidden =
     groupedCases.size > 0 && hiddenLeafModules.size === groupedCases.size;
   const isModuleRewriteTarget = useCallback(
@@ -740,28 +796,29 @@ export function CaseMindMap({
   );
 
   const toggleModuleLeaves = useCallback((moduleName: string) => {
-    setHiddenCaseDetails((current) => {
+    setExpandedCaseDetails((current) => {
       const next = new Set(current);
-      const descendants = cases.filter((item) => isModuleWithin(item.module || "未分类", moduleName));
-      const allHidden = descendants.every((item) => next.has(item.id));
-      descendants.forEach((item) => { if (allHidden) next.delete(item.id); else next.add(item.id); });
+      const descendants = [...groupedCases].flatMap(([name, items]) => isModuleWithin(name, moduleName) ? items : []);
+      const allHidden = descendants.every((item) => !next.has(item.id));
+      descendants.forEach((item) => { if (allHidden) next.add(item.id); else next.delete(item.id); });
       return next;
     });
-  }, [cases]);
+  }, [groupedCases]);
 
   const toggleCaseDetails = useCallback((caseId: string) => {
-    setHiddenCaseDetails((current) => {
+    onSelectCase(caseId, "navigation");
+    setExpandedCaseDetails((current) => {
       const next = new Set(current);
       if (next.has(caseId)) next.delete(caseId);
       else next.add(caseId);
       return next;
     });
-  }, []);
+  }, [onSelectCase]);
 
   const toggleAllLeaves = useCallback(() => {
-    setHiddenCaseDetails((current) => {
-      const currentlyAllHidden = cases.length > 0 && cases.every((item) => current.has(item.id));
-      return currentlyAllHidden ? new Set() : new Set(cases.map((item) => item.id));
+    setExpandedCaseDetails((current) => {
+      const currentlyAllHidden = cases.every((item) => !current.has(item.id));
+      return currentlyAllHidden ? new Set(cases.map((item) => item.id)) : new Set();
     });
   }, [cases]);
 
@@ -839,51 +896,46 @@ export function CaseMindMap({
     [onSaveCase, pick],
   );
 
+  const displayBranches = useMemo(() => {
+    const entries = [...groupedCases.entries()].sort(([left], [right]) => left.localeCompare(right));
+    return entries.map(([name, rows]) => {
+      const x = moduleX(moduleAncestors(name).length) + moduleSpacing;
+      const { branches, leaves } = caseMapBranches(name, rows, caseHints, pick);
+      return { name, x, branches, leaves };
+    });
+  }, [caseHints, groupedCases, pick]);
+
+  const maxGroups = displayBranches.reduce((max, item) =>
+    item.branches.reduce((depth, branch) => Math.max(depth, branch.depth), max), 0);
+  // Reserve a complete module → groups → title path on laptop screens.
+  const available = canvasSize.width - moduleSpacing - groupSpacing * maxGroups - 58;
+  const compactWidth = canvasSize.width
+    ? Math.round(Math.min(360, available >= 286 ? available : Math.max(240, canvasSize.width - 76))) : 360;
   const graph = useMemo(() => {
     const nodes: MindMapNode[] = [];
     const edges: Edge[] = [];
-    const moduleEntries = [...groupedCases.entries()].sort(([left], [right]) => left.localeCompare(right));
-    const caseX = 290 + Math.max(1, ...moduleEntries.map(([name]) => moduleAncestors(name).length)) * 250;
-    const caseTops = new Map<string, number>();
-    const caseHeights = new Map<string, number>();
-    let nextY = 40;
-    const visualLines = (items: string[]) => items.reduce(
-      (count, item) => count + Math.max(1, Math.ceil(item.length / 32)), 0,
-    );
-    const compactHeight = (title: string, id: string) => measuredCards.get(id)?.title === title
-      ? measuredCards.get(id)!.height : 20 + 18 * title.split("\n").reduce(
-      (lines, line) => lines + Math.max(1, Math.ceil(
-        [...line].reduce((width, char) => width + (char.charCodeAt(0) > 255 ? 2 : 1), 0) / 48,
-      )), 0,
-    );
-    // Reserve for the larger typography and controls in the embedded workspace too.
-    const moduleHeight = (title: string) => 68 + 22 * Math.max(1, Math.ceil(
-      [...title].reduce((width, char) => width + (char.charCodeAt(0) > 255 ? 2 : 1), 0) / 18,
-    ));
-    for (const [moduleName, moduleCases] of moduleEntries) {
-      // Even a one-case branch needs enough space for its full module card.
-      const moduleSpan = Math.max(...moduleName.split("/").map(moduleHeight));
-      for (const testCase of moduleCases) {
-        caseTops.set(testCase.id, nextY);
-        const detailsHidden = hiddenLeafModules.has(moduleName) ||
-          hiddenCaseDetails.has(testCase.id);
-        const setupLines = visualLines(testCase.preconditions);
-        const procedureLines = visualLines(testCase.steps.map((step) => step.action));
-        const validationLines = visualLines(testCase.steps.map((step) => step.expected));
-        const descriptionHeight = testCase.description
-          ? 24 + visualLines(testCase.description.split("\n")) * 18 : 0;
-        const height = detailsHidden ? Math.max(compactHeight(testCase.title, testCase.id), moduleSpan / moduleCases.length) : Math.max(140 + descriptionHeight, [setupLines, procedureLines, validationLines]
-          .reduce((total, lines) => total + 80 + Math.max(3, lines) * 18, 28));
-        caseHeights.set(testCase.id, height);
-        nextY += height + (detailsHidden ? 16 : 28);
-      }
-    }
-    const rootY = Math.max(40, (nextY - 28) / 2 - 50);
+    const searchLabels = new Map<string, string[]>();
+    const caseX = displayBranches.reduce((left, { x, branches }) =>
+      branches.reduce((edge, branch) => Math.max(edge, x + branch.depth * groupSpacing), Math.max(left, x)), moduleX(1) + moduleSpacing);
+    const seedDimensions = (node: MindMapNode) => {
+      const width = node.data.kind === "collection" ? 190 : node.data.kind === "module" ? moduleWidth
+        : node.data.kind === "group" ? groupWidth
+        : node.data.kind === "detail" || node.data.kind === "draft" ? 340
+        : node.data.kind === "case" && node.data.leavesHidden ? compactWidth : 260;
+      const measured = measuredCards.get(sizeKey(node));
+      const height = measured?.width === width ? measured.height : estimateHeight(node.data, width);
+      node.measured = { width, height };
+      node.handles = [
+        { type: "target", position: Position.Left, x: 0, y: height / 2 },
+        { type: "source", position: Position.Right, x: width, y: height / 2 },
+      ];
+      return height;
+    };
 
     nodes.push({
       id: "collection-root",
       type: "casePilotNode",
-      position: { x: 40, y: rootY },
+      position: { x: 40, y: 0 },
       data: {
         kind: "collection",
         title: collection.name,
@@ -898,7 +950,7 @@ export function CaseMindMap({
       },
     });
 
-    if (!moduleEntries.length && !notes.some((note) => note.kind === "module")) {
+    if (!displayBranches.length && !notes.some((note) => note.kind === "module")) {
       nodes.push({
         id: "empty-module",
         type: "casePilotNode",
@@ -914,22 +966,13 @@ export function CaseMindMap({
       edges.push(createEdge("root-empty", "collection-root", "empty-module"));
     }
 
-    const branches = new Map<string, { top: number; bottom: number; count: number; leaves: string[] }>();
-    moduleEntries.forEach(([moduleName, moduleCases]) => {
-      const first = moduleCases[0];
-      const last = moduleCases.at(-1)!;
-      const top = (caseTops.get(first.id) ?? 40) + (caseHeights.get(first.id) ?? 140) / 2;
-      const bottom = (caseTops.get(last.id) ?? 40) + (caseHeights.get(last.id) ?? 140) / 2;
+    const branches = new Map<string, { count: number; leaves: string[] }>();
+    displayBranches.forEach(({ name: moduleName, leaves }) => {
       moduleAncestors(moduleName).forEach((path) => {
-        const branch = branches.get(path);
-        if (branch) {
-          branch.top = Math.min(branch.top, top);
-          branch.bottom = Math.max(branch.bottom, bottom);
-          branch.count += moduleCases.length;
-          branch.leaves.push(moduleName);
-        } else {
-          branches.set(path, { top, bottom, count: moduleCases.length, leaves: [moduleName] });
-        }
+        const branch = branches.get(path) ?? { count: 0, leaves: [] };
+        branch.count += leaves.length;
+        branch.leaves.push(moduleName);
+        branches.set(path, branch);
       });
     });
     branches.forEach((branch, moduleName) => {
@@ -940,7 +983,7 @@ export function CaseMindMap({
       nodes.push({
         id: moduleId,
         type: "casePilotNode",
-        position: { x: 290 + (path.length - 1) * 250, y: (branch.top + branch.bottom) / 2 - moduleHeight(moduleName.split("/").at(-1)!) / 2 },
+        position: { x: moduleX(path.length), y: 0 },
         data: {
           kind: "module",
           title: moduleName === "未分类" && groupedCases.get(moduleName)?.every(row => !row.module.trim())
@@ -960,16 +1003,27 @@ export function CaseMindMap({
       edges.push(createEdge(`${parentId}-${moduleId}`, parentId, moduleId));
     });
 
-    moduleEntries.forEach(([moduleName, moduleCases]) => {
-      const moduleId = moduleNodeId(moduleName);
-      const leavesHidden = hiddenLeafModules.has(moduleName);
+    displayBranches.forEach(({ name, x, branches: groups, leaves }) => {
+      const moduleId = moduleNodeId(name);
+      for (const group of groups) {
+        nodes.push({
+          id: group.id,
+          type: "casePilotNode",
+          selectable: false,
+          position: { x: x + (group.depth - 1) * groupSpacing, y: 0 },
+          data: {
+            kind: "group", groupDepth: group.depth, title: group.title,
+            eyebrow: String(group.count), onEditCase: () => undefined,
+          },
+        });
+        edges.push(createEdge(`branch-${group.id}`, group.parent ?? moduleId, group.id));
+      }
 
-      const addCaseNode = (testCase: TestCaseDto) => {
+      leaves.forEach(({ row: testCase, parent, labels }) => {
+        const hint = caseHints?.get(testCase.id);
+        searchLabels.set(testCase.id, [...labels, hint?.feature ?? "", hint?.point ?? ""]);
         const nodeId = `case-${testCase.id}`;
-        const detailsHidden = leavesHidden || hiddenCaseDetails.has(testCase.id);
-        const rowTop = caseTops.get(testCase.id) ?? 40;
-        const caseCardHeight = detailsHidden ? compactHeight(testCase.title, testCase.id) : 100 + (testCase.description ? 24 + visualLines(testCase.description.split("\n")) * 18 : 0);
-        const caseY = rowTop + Math.max(0, ((caseHeights.get(testCase.id) ?? 140) - caseCardHeight) / 2);
+        const detailsHidden = !expandedCaseDetails.has(testCase.id);
         const caseTargeted = isCaseRewriteTarget(testCase);
         const directCaseTargeted = rewriteTargets.some(
           (target) =>
@@ -978,15 +1032,15 @@ export function CaseMindMap({
         nodes.push({
           id: nodeId,
           type: "casePilotNode",
-          position: {
-            x: caseX,
-            y: caseY,
-          },
+          position: { x: caseX, y: 0 },
           data: {
             kind: "case",
             title: testCase.title,
             description: testCase.description,
-            eyebrow: `title · ${testCase.case_key} · V${testCase.revision_number}`,
+            eyebrow: caseHints?.has(testCase.id) && /^codex-/i.test(testCase.case_key)
+              ? pick(`Draft · V${testCase.revision_number}`, `草案 · V${testCase.revision_number}`)
+              : `${testCase.case_key} · V${testCase.revision_number}`,
+            onPreviewCase: onSaveCase ? undefined : id => onSelectCase(id, "preview"),
             caseId: testCase.id,
             revisionId: testCase.current_revision_id,
             priority: testCase.priority,
@@ -1009,7 +1063,7 @@ export function CaseMindMap({
               : undefined,
           },
         });
-        edges.push(createEdge(`${moduleId}-${nodeId}`, moduleId, nodeId));
+        edges.push(createEdge(`${moduleId}-${nodeId}`, parent ?? moduleId, nodeId));
 
         if (detailsHidden) {
           return;
@@ -1018,36 +1072,32 @@ export function CaseMindMap({
         const detailItems = [
           {
             kind: "setup" as const,
-            label: "test_setup",
+            label: pick("Preconditions", "前置条件"),
             text: testCase.preconditions.length
               ? testCase.preconditions.map((item, index) => `${index + 1}. ${item}`).join("\n")
               : "",
-            values: testCase.preconditions,
           },
           {
             kind: "procedure" as const,
-            label: "test_procedure",
+            label: pick("Steps", "操作步骤"),
             text: testCase.steps.filter(step => step.action.trim()).map((step, index) => `${index + 1}. ${step.action}`).join("\n"),
-            values: testCase.steps.map((step) => step.action),
           },
           {
             kind: "validation" as const,
-            label: "test_validation",
+            label: pick("Expected results", "预期结果"),
             text: testCase.steps.filter(step => step.expected.trim()).map((step, index) => `${index + 1}. ${step.expected}`).join("\n"),
-            values: testCase.steps.map((step) => step.expected),
           },
         ];
         const editCase = (caseId: string) => {
           const current = cases.find((item) => item.id === caseId);
           if (current) onEditCase(current);
         };
-        let detailY = rowTop;
-        detailItems.forEach(({ kind, label, text, values }) => {
+        detailItems.forEach(({ kind, label, text }) => {
           const detailId = `${nodeId}-${kind}`;
           nodes.push({
             id: detailId,
             type: "casePilotNode",
-            position: { x: caseX + 330, y: detailY },
+            position: { x: caseX + 330, y: 0 },
             data: {
               kind: "detail",
               detailKind: kind,
@@ -1064,17 +1114,17 @@ export function CaseMindMap({
             },
           });
           edges.push(createEdge(detailId, nodeId, detailId));
-          detailY += 80 + Math.max(3, visualLines(values)) * 18 + 14;
         });
-      };
-
-      moduleCases.forEach(addCaseNode);
+      });
     });
+
+    let nextY = layoutCaseTree(nodes, edges, seedDimensions);
+    const rootY = nodes[0].position.y;
 
     if (draft) {
       const parent = nodes.find((node) => node.id === draft.parentId);
       const draftId = "new-case-draft";
-      nodes.push({
+      const draftNode: MindMapNode = {
         id: draftId,
         type: "casePilotNode",
         position: { x: draft.parentId === "collection-root" ? 290 : caseX, y: Math.max(nextY + 80, (parent?.position.y ?? 0) + 180) },
@@ -1088,9 +1138,10 @@ export function CaseMindMap({
           onCancelDraft: () => setDraft(null),
           onSaveDraft: saveDraft,
         },
-      });
+      };
+      nodes.push(draftNode);
       edges.push(createEdge(`draft-${draft.parentId}`, draft.parentId, draftId));
-      nextY = Math.max(nextY + 80, (parent?.position.y ?? 0) + 180) + 420;
+      nextY = draftNode.position.y + seedDimensions(draftNode);
     }
 
     // Resolve text parents in multiple passes so persisted order does not matter.
@@ -1104,30 +1155,19 @@ export function CaseMindMap({
       const [note] = pending.splice(Math.max(0, index), 1);
       const parentId = index < 0 ? "collection-root" : note.parent_id;
       const parent = nodes.find((node) => node.id === parentId)!;
-      nodes.push({
+      const noteNode: MindMapNode = {
         id: note.id, type: "casePilotNode",
-        position: { x: parent.position.x + 330, y: nextY + 80 },
+        position: { x: parent.position.x + 330, y: nextY + 24 },
         data: {
           kind: note.kind === "module" ? "module" : "text", title: note.text, eyebrow: note.kind === "module" ? pick("No test cases", "暂无用例") : pick("Text", "文本"), module: note.module,
           onCreateCase: startCreateCase, onEditCase: () => undefined,
         },
-      });
+      };
+      nodes.push(noteNode);
       edges.push(createEdge(`${parentId}-${note.id}`, parentId, note.id));
-      nextY += 100 + Math.max(3, visualLines(note.text.split("\n"))) * 18;
+      nextY = noteNode.position.y + seedDimensions(noteNode);
     }
     nodes.forEach((node) => {
-      // React Flow force-mounts nodes without handle bounds even with viewport
-      // virtualization. Seed layout estimates; ResizeObserver replaces them
-      // with actual content dimensions when a card enters the viewport.
-      const width = node.data.kind === "collection" || node.data.kind === "module" ? 190
-        : node.data.kind === "detail" ? 340
-        : node.data.kind === "case" && node.data.leavesHidden ? 420 : 260;
-      const height = node.data.kind === "case" && node.data.leavesHidden ? 80 : 220;
-      node.measured = { width, height };
-      node.handles = [
-        { type: "target", position: Position.Left, x: 0, y: height / 2 },
-        { type: "source", position: Position.Right, x: width, y: height / 2 },
-      ];
       if (notesReady && node.data.kind === "text") {
         node.data.onSaveText = (text) => saveNotes((current) => current.map((item) => item.id === node.id ? { ...item, text } : item));
         node.data.onDeleteText = () => saveNotes((current) => {
@@ -1142,7 +1182,7 @@ export function CaseMindMap({
             return current.filter((item) => !deleted.has(item.id));
           });
       }
-      if (!notesReady || node.data.kind === "detail" || node.data.kind === "draft") return;
+      if (!notesReady || node.data.kind === "detail" || node.data.kind === "draft" || node.data.kind === "group") return;
       node.data.onCreateText = async (text) => {
         const id = `note-${nanoid()}`;
         focusNote.current = id;
@@ -1155,14 +1195,17 @@ export function CaseMindMap({
     return {
       nodes,
       edges,
+      searchLabels,
       viewport: {
         x: 42,
-        y: Math.min(180, 210 - rootY * 0.78),
-        zoom: 0.78,
+        y: Math.min(180, 210 - rootY),
+        zoom: 1,
       },
     };
   }, [
     cases,
+    caseHints,
+    displayBranches,
     groupedCases,
     notes,
     notesReady,
@@ -1170,12 +1213,14 @@ export function CaseMindMap({
     collection.name,
     allLeavesHidden,
     hiddenLeafModules,
-    hiddenCaseDetails,
+    expandedCaseDetails,
+    compactWidth,
     measuredCards,
     isCaseRewriteTarget,
     isModuleRewriteTarget,
     draft,
     onEditCase,
+    onSelectCase,
     onSaveCase,
     pick,
     rewriteStatus,
@@ -1188,11 +1233,14 @@ export function CaseMindMap({
     toggleModuleLeaves,
   ]);
   const matchingNodes = useMemo(() => {
-    const matchingIds = new Set(cases.filter((item) => matchesCaseSearch(item, query)).map((item) => item.id));
+    const matchingIds = new Set(cases.filter((item) => matchesCaseSearch(item, query, graph.searchLabels.get(item.id))).map((item) => item.id));
     return graph.nodes.filter((node) => node.data.kind === "case" && matchingIds.has(node.data.caseId!));
-  }, [cases, graph.nodes, query]);
+  }, [cases, graph.nodes, graph.searchLabels, query]);
   const matchIndex = matchingNodes.findIndex((node) => node.data.caseId === selectedCaseId);
   const selectAndReveal = useCallback((id: string, keyboard = false) => {
+    setModulesOnly(false);
+    centerCollapsedGraph.current = null;
+    setMeasuringCollapse(false);
     onSelectCase(id, "navigation");
     setFocusRequest({ id, keyboard });
   }, [onSelectCase]);
@@ -1221,18 +1269,19 @@ export function CaseMindMap({
     // Real text wrapping depends on fonts, word boundaries and platform. Reflow
     // from measured cards instead of treating character counts as final heights.
     const measured = changes.flatMap((change) => {
-      if (change.type !== "dimensions" || change.dimensions?.width !== 420) return [];
+      if (change.type !== "dimensions" || !change.dimensions?.height) return [];
       const node = graphNodesById.get(change.id);
-      return node?.data.kind === "case" && node.data.leavesHidden
-        ? [{ id: node.data.caseId!, title: node.data.title, height: change.dimensions.height }] : [];
+      if (!node || (node.measured?.width === change.dimensions.width &&
+        node.measured.height === change.dimensions.height)) return [];
+      return [{ key: sizeKey(node), size: change.dimensions }];
     });
     if (!measured.length) return;
     setMeasuredCards((current) => {
-      const changed = measured.filter((node) => current.get(node.id)?.title !== node.title ||
-        current.get(node.id)?.height !== node.height);
+      const changed = measured.filter(({ key, size }) => current.get(key)?.width !== size.width ||
+        current.get(key)?.height !== size.height);
       if (!changed.length) return current;
       const next = new Map(current);
-      changed.forEach((node) => next.set(node.id, { title: node.title, height: node.height }));
+      changed.forEach(({ key, size }) => next.set(key, size));
       return next;
     });
   }, [graphNodesById, onNodesChange]);
@@ -1294,18 +1343,37 @@ export function CaseMindMap({
     return () => window.cancelAnimationFrame(frame);
   }, [selectedCaseId, selectedX, selectedY, selectedWidth, selectedHeight]);
   useEffect(() => {
-    if (!focusRequest) return;
+    if (!focusRequest || modulesOnly) return;
     const node = flowNodes.find((item) => item.data.kind === "case" && item.data.caseId === focusRequest.id);
     const flow = flowRef.current;
     if (!node || !flow) return;
     // Offscreen nodes are virtualized and have no measured bounds for fitView.
     // Center from layout coordinates so search and report links work at any size.
-    const zoom = flow.getZoom();
-    const centerX = node.position.x + (node.measured?.width ?? 420) / 2;
+    const zoom = focusRequest.reset ? 1 : Math.max(1, flow.getZoom());
+    const width = node.measured?.width ?? 360;
+    const centerX = node.position.x + width / 2;
+    // Keep the parent branch in view, or leave room for the expanded steps.
+    const freeWidth = (canvasSize.width - width * zoom) / 2;
+    const offset = Math.max(0, freeWidth - 42);
+    let left = Infinity;
+    let start = Infinity;
+    let end = -Infinity;
+    for (const item of flowNodes) {
+      left = Math.min(left, item.position.x);
+      start = Math.min(start, item.position.y * zoom);
+      end = Math.max(end, (item.position.y + (item.measured?.height ?? 0)) * zoom);
+    }
+    const branchWidth = (node.position.x - left + width) * zoom;
+    const collapsedX = branchWidth + 72 <= canvasSize.width
+      ? (canvasSize.width - branchWidth) / 2 - left * zoom
+      : canvasSize.width / 2 - centerX * zoom + offset;
     const centerY = node.position.y + (node.measured?.height ?? 190) / 2;
+    const centeredY = canvasSize.height / 2 - centerY * zoom;
     void flow.setViewport({
-      x: canvasSize.width / 2 - centerX * zoom,
-      y: canvasSize.height / 2 - centerY * zoom,
+      x: node.data.leavesHidden ? collapsedX : canvasSize.width / 2 - centerX * zoom - Math.min(offset, 180),
+      y: end - start <= canvasSize.height - 32
+        ? (canvasSize.height - start - end) / 2
+        : Math.min(16 - start, Math.max(canvasSize.height - 16 - end, centeredY)),
       zoom,
     }, { duration: 0 });
     if (focusRequest.keyboard) mapRef.current?.focus({ preventScroll: true });
@@ -1316,27 +1384,46 @@ export function CaseMindMap({
       setFocusRequest(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [canvasSize.height, canvasSize.width, focusRequest, flowNodes, flowReady]);
+  }, [canvasSize.height, canvasSize.width, focusRequest, flowNodes, flowReady, modulesOnly]);
 
   useEffect(() => {
-    if (!centerCollapsedGraph.current || (centerCollapsedGraph.current === "collapse" && flowNodes.some((node) => node.data.kind === "detail"))) return;
+    if (!flowReady || !canvasSize.width || !canvasSize.height || !centerCollapsedGraph.current) return;
+    if (centerCollapsedGraph.current === "collapse" && flowNodes.some((node) => node.data.kind === "detail")) return;
+    if (centerCollapsedGraph.current === "initial" && !allLeavesHidden) {
+      centerCollapsedGraph.current = null;
+      return;
+    }
     let secondFrame = 0;
     const frame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => {
         const flow = flowRef.current;
-        const map = mapRef.current;
-        if (!flow || !map) return;
+        const map = viewportRef.current;
+        if (!flow || !map || !centerCollapsedGraph.current) return;
         const nodes = flow.getNodes();
-        if (centerCollapsedGraph.current === "global") {
-          const controlsHeight = map.querySelector(".case-map-controls")?.getBoundingClientRect().height ?? 44;
-          void flow.fitView({ minZoom: 0.001, maxZoom: 1,
-            padding: { top: "32px", left: "32px", right: "32px", bottom: `${controlsHeight + 36}px` } });
+        const bounds = flow.getNodesBounds(nodes);
+        const firstCase = nodes.find((node) => node.data.kind === "case");
+        const top = 16;
+        const bottom = 28;
+        if (centerCollapsedGraph.current !== "collapse") {
+          const zoom = Math.min(1, (map.clientWidth - 64) / bounds.width, (map.clientHeight - top - bottom) / bounds.height);
+          // Keep large trees readable on entry. Only Global view explicitly
+          // requests fitting a whole tree at a very small scale.
+          if (centerCollapsedGraph.current === "global" || zoom >= 1) {
+            void flow.fitView({ minZoom: 0.001, maxZoom: 1,
+              padding: { top: `${top}px`, left: "32px", right: "32px", bottom: `${bottom}px` } });
+          } else if (nodes.some(node => node.data.kind === "case" && node.data.caseId === selectedCaseId)) {
+            setFocusRequest({ id: selectedCaseId, keyboard: false });
+          } else if (firstCase) {
+            void flow.setViewport({
+              x: map.clientWidth - 42 - firstCase.position.x - (firstCase.measured?.width ?? 360),
+              y: top - firstCase.position.y,
+              zoom: 1,
+            });
+          }
           centerCollapsedGraph.current = null;
           setMeasuringCollapse(false);
           return;
         }
-        const bounds = flow.getNodesBounds(nodes);
-        const firstCase = nodes.find((node) => node.data.kind === "case");
         // An oversized deep tree has no nodes in its top-left corner. Start at
         // the first case branch so collapsing never presents an empty canvas.
         const x = bounds.width + 64 > map.clientWidth && firstCase
@@ -1344,7 +1431,7 @@ export function CaseMindMap({
           : Math.max(32, (map.clientWidth - bounds.width) / 2) - bounds.x;
         void flow.setViewport({
           x,
-          y: Math.max(24, (map.clientHeight - 80 - bounds.height) / 2) - bounds.y,
+          y: Math.max(16, (map.clientHeight - bounds.height) / 2) - bounds.y,
           zoom: 1,
         });
         centerCollapsedGraph.current = null;
@@ -1352,7 +1439,20 @@ export function CaseMindMap({
       });
     });
     return () => { window.cancelAnimationFrame(frame); window.cancelAnimationFrame(secondFrame); };
-  }, [flowNodes, measuringCollapse]);
+  }, [allLeavesHidden, canvasSize, flowNodes, flowReady, measuringCollapse, selectedCaseId]);
+
+  // Lay out a separate, read-only projection. Keep the original nodes, cases,
+  // expanded detail IDs, dragged positions and viewport intact for restoration.
+  const overview = useMemo(() => {
+    if (!modulesOnly) return null;
+    const nodes = graph.nodes.filter(node => ["collection", "module", "group"].includes(node.data.kind))
+      .map(node => ({ ...node, position: { ...node.position }, draggable: false,
+        data: { ...node.data, onToggleLeaves: undefined, onCreateCase: undefined, onCreateText: undefined } }));
+    const ids = new Set(nodes.map(node => node.id));
+    const edges = graph.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target));
+    layoutCaseTree(nodes, edges, node => node.measured?.height ?? 60);
+    return { nodes, edges };
+  }, [modulesOnly, graph]);
 
   // React Flow cannot exempt an individual editor from viewport culling.
   // While editing, keep its node plus the visible nodes, hiding other cards.
@@ -1373,16 +1473,26 @@ export function CaseMindMap({
     });
   }, [canvasSize, cases.length, editorViewport, flowNodes, measuringCollapse, retainedEditors]);
   const renderedEdges = useMemo(() => {
-    if (renderedNodes === flowNodes) return graph.edges;
-    const hiddenIds = new Set(renderedNodes.filter((node) => node.hidden).map((node) => node.id));
-    return graph.edges.map((edge) => hiddenIds.has(edge.source) || hiddenIds.has(edge.target)
-      ? { ...edge, hidden: true } : edge);
-  }, [flowNodes, graph.edges, renderedNodes]);
+    const incoming = new Map(graph.edges.map(edge => [edge.target, edge]));
+    const path = new Set<Edge>();
+    let edge = incoming.get(`case-${selectedCaseId}`);
+    while (edge && !path.has(edge)) {
+      path.add(edge);
+      edge = incoming.get(edge.source);
+    }
+    const hiddenIds = renderedNodes === flowNodes ? null
+      : new Set(renderedNodes.filter(node => node.hidden).map(node => node.id));
+    return graph.edges.map(edge => {
+      if (hiddenIds?.has(edge.source) || hiddenIds?.has(edge.target)) return { ...edge, hidden: true };
+      return path.has(edge) ? { ...edge, style: { stroke: "var(--cp-blue)", strokeWidth: 2 } } : edge;
+    });
+  }, [flowNodes, graph.edges, renderedNodes, selectedCaseId]);
   const trackEditorViewport = useCallback((_: unknown, viewport: Viewport) => {
     if (retainedEditors.size) setEditorViewport(viewport);
   }, [retainedEditors.size]);
 
   const handleNodeClick = useCallback((_: unknown, node: MindMapNode) => {
+    if (modulesOnly) return;
     if (node.data.caseId) {
       onSelectCase(node.data.caseId, "node");
       const selectedCase = cases.find(
@@ -1398,7 +1508,7 @@ export function CaseMindMap({
         pick(`Module: ${node.data.title}`, `模块：${node.data.title}`),
       );
     }
-  }, [cases, onSelectCase, onSelectTarget, pick]);
+  }, [cases, modulesOnly, onSelectCase, onSelectTarget, pick]);
   const handleNodeDoubleClick = useCallback((_: unknown, node: MindMapNode) => {
     if (!node.data.caseId) return;
     const testCase = cases.find((item) => item.id === node.data.caseId);
@@ -1408,6 +1518,11 @@ export function CaseMindMap({
   return (
     <div
       ref={mapRef}
+      style={{
+        "--map-module": moduleWidth + "px",
+        "--map-group": groupWidth + "px",
+        "--map-case": compactWidth + "px",
+      } as CSSProperties}
       tabIndex={0}
       onKeyDownCapture={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey ||
@@ -1432,69 +1547,76 @@ export function CaseMindMap({
         .join(" ")}
       aria-label={pick(`${collection.name} test case mind map`, `${collection.name} 用例脑图`)}
     >
-      <div className="case-map-search">
-        <label>
-          <Search size={16} />
-          <input ref={searchRef} value={query}
-            aria-label={pick("Search test cases", "搜索用例资产")}
-            placeholder={pick("Search cases · ↑ ↓ to navigate", "搜索用例 · ↑ ↓ 切换")}
-            onChange={(event) => {
-              setLocalQuery(event.target.value);
-              onSearchQueryChange?.(event.target.value);
-            }} />
-        </label>
-        <span role="status">{matchingNodes.length ? `${matchIndex + 1} / ${matchingNodes.length}` : pick("No matching cases", "无匹配用例")}</span>
-        <button type="button" aria-label={pick("Previous case", "上一条用例")}
-          disabled={!matchingNodes.length || matchIndex === 0} onClick={() => moveSelection(-1, false)}><ArrowUp size={16} /></button>
-        <button type="button" aria-label={pick("Next case", "下一条用例")}
-          disabled={!matchingNodes.length || matchIndex === matchingNodes.length - 1} onClick={() => moveSelection(1, false)}><ArrowDown size={16} /></button>
-      </div>
-      {notesError && <div className="case-map-notes-error" role="alert">{pick("Text nodes could not be loaded: ", "文本节点加载失败：")}{notesError}</div>}
-      <RetainMapEditors.Provider value={retainEditors}>
-      <ReactFlow
-        onInit={(instance) => {
-          flowRef.current = instance;
-          setFlowReady(true);
-          if (selectedCaseId && graphNodesById.has(`case-${selectedCaseId}`)) {
-            setFocusRequest((current) => current ?? { id: selectedCaseId, keyboard: false });
-          }
-        }}
-        nodes={renderedNodes}
-        onMove={trackEditorViewport}
-        onNodesChange={handleNodesChange}
-        onNodeDragStop={(_, node) => {
-          draggedPositions.current.set(node.id, node.position);
-        }}
-        edges={renderedEdges}
-        nodeTypes={nodeTypes}
-        onlyRenderVisibleElements={cases.length >= 100 && retainedEditors.size === 0 && !measuringCollapse}
-        defaultViewport={graph.viewport}
-        minZoom={0.001}
-        maxZoom={1.8}
-        nodesConnectable={false}
-        nodesDraggable
-        zoomOnScroll={false}
-        zoomOnPinch
-        panOnScroll
-        panOnDrag
-        proOptions={{ hideAttribution: true }}
-        onNodeClick={handleNodeClick}
-        onNodeDoubleClick={handleNodeDoubleClick}
-      >
-        <Background color="#cfdaea" gap={22} size={1} />
-        <MapControls
-          ready={flowReady && !focusRequest}
+      <ReactFlowProvider>
+        <div className="case-map-toolbar">
+          <div className="case-map-search">
+            <label>
+              <Search size={16} />
+              <input ref={searchRef} value={query}
+                aria-label={pick("Search test cases", "搜索用例资产")}
+                placeholder={pick("Search cases · ↑ ↓ to navigate", "搜索用例 · ↑ ↓ 切换")}
+                onChange={(event) => {
+                  setLocalQuery(event.target.value);
+                  onSearchQueryChange?.(event.target.value);
+                }} />
+            </label>
+            <span role="status">{matchingNodes.length ? `${matchIndex + 1} / ${matchingNodes.length}` : pick("No matching cases", "无匹配用例")}</span>
+            <button type="button" aria-label={pick("Previous case", "上一条用例")}
+              disabled={!matchingNodes.length || matchIndex === 0} onClick={() => moveSelection(-1, false)}><ArrowUp size={16} /></button>
+            <button type="button" aria-label={pick("Next case", "下一条用例")}
+              disabled={!matchingNodes.length || matchIndex === matchingNodes.length - 1} onClick={() => moveSelection(1, false)}><ArrowDown size={16} /></button>
+          </div>
+          <FullscreenControl isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+        </div>
+        {notesError && <div className="case-map-notes-error" role="alert">{pick("Text nodes could not be loaded: ", "文本节点加载失败：")}{notesError}</div>}
+        <div className="case-map-viewport" ref={viewportRef}>
+          <RetainMapEditors.Provider value={retainEditors}>
+            <ReactFlow
+              onInit={(instance) => {
+                flowRef.current = instance;
+                setFlowReady(true);
+                if (!centerCollapsedGraph.current && selectedCaseId && graphNodesById.has(`case-${selectedCaseId}`)) {
+                  setFocusRequest((current) => current ?? { id: selectedCaseId, keyboard: false });
+                }
+              }}
+              nodes={overview?.nodes ?? renderedNodes}
+              onMove={trackEditorViewport}
+              onNodesChange={modulesOnly ? undefined : handleNodesChange}
+              onNodeDragStop={(_, node) => {
+                draggedPositions.current.set(node.id, node.position);
+              }}
+              edges={overview?.edges ?? renderedEdges}
+              nodeTypes={nodeTypes}
+              onlyRenderVisibleElements={!modulesOnly && cases.length >= 100 && retainedEditors.size === 0 && !measuringCollapse}
+              defaultViewport={graph.viewport}
+              minZoom={0.001}
+              maxZoom={1.8}
+              nodesConnectable={false}
+              nodesDraggable
+              zoomOnScroll={false}
+              zoomOnPinch
+              panOnScroll
+              panOnDrag
+              proOptions={{ hideAttribution: true }}
+              onNodeClick={handleNodeClick}
+              onNodeDoubleClick={handleNodeDoubleClick}
+            />
+          </RetainMapEditors.Provider>
+        </div>
+        {flowReady && <MapControls
+          modulesOnly={modulesOnly}
+          onToggleModules={cases.length ? toggleOverview : undefined}
+          lockModules={!!draft || retainedEditors.size > 0}
           largeMap={cases.length >= 100}
           onGlobalView={showGlobalView}
-          onCollapseAll={collapseAllCases}
-          onExpandAll={() => setHiddenCaseDetails(new Set())}
-        />
-        <FullscreenControl
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={toggleFullscreen}
-        />
-      </ReactFlow>
-      </RetainMapEditors.Provider>
+          onReset={!modulesOnly && selectedCaseId ? () => setFocusRequest({ id: selectedCaseId, keyboard: false, reset: true }) : undefined}
+          onCollapseAll={() => { setModulesOnly(false); collapseAllCases(); }}
+          onExpandAll={() => {
+            if (modulesOnly) toggleOverview();
+            setExpandedCaseDetails(new Set(cases.map(item => item.id)));
+          }}
+        />}
+      </ReactFlowProvider>
     </div>
   );
 }

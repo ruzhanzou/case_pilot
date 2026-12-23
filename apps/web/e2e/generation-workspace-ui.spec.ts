@@ -46,6 +46,11 @@ for (const width of [1280, 768]) test(`generation workspace keeps scope compact 
   const scope = page.getByRole('tabpanel', { name: '测试计划' });
   await expect(scope.getByRole('heading', { name: '测试范围 · V1' })).toBeVisible();
   await expect(scope.getByRole('button', { name: '查看完整说明' })).toBeVisible();
+  const tree = scope.getByRole('tree', { name: '测试计划树' });
+  await expect(tree.locator('.plan-point-name')).toHaveText(['原始登录测试点', '未覆盖测试点']);
+  await scope.getByRole('button', { name: '用例', exact: true }).click();
+  await expect(tree.locator('[data-kind="case"]')).toHaveCount(1);
+  await expect(tree.locator('[data-kind="case"]')).toContainText('new用例');
   await expect(result).not.toBeVisible();
   await page.getByRole('tab', { name: '用例审阅' }).click();
   await page.screenshot({ path: `../../output/generation-workspace-ui/summary-${width}.png`, fullPage: true });

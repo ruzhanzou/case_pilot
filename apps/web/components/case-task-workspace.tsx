@@ -1,20 +1,22 @@
 "use client";
 
 import { Activity, useId, useState, type ReactNode } from "react";
-import { CheckCircle2, CircleAlert, Clock3, History, LoaderCircle, MessageSquare } from "lucide-react";
+import { CheckCircle2, CircleAlert, Clock3, History, LoaderCircle, MessageSquare, Search, ClipboardCheck, GitFork, ChartColumn, ListChecks } from "lucide-react";
+import { PlanViewProvider } from "@/components/workspace-plan-tree";
 import type { ConversationIntent } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import { workspaceModificationRequirements, workspaceScopeLabel, workspaceTasks } from "@/lib/workspace-tasks";
 
 type Task = ReturnType<typeof workspaceTasks>[number];
 const tabs = {
-  query: ["Query cases", "查询用例", "Query", "查询"],
   review: ["Case review", "用例审阅", "Review", "审阅"],
   plan: ["Test plan", "测试计划", "Plan", "计划"],
   quality: ["Quality", "质量", "Quality", "质量"],
+  query: ["Query cases", "查询用例", "Query", "查询"],
   playlists: ["Playlists", "Playlists", "Lists", "清单"],
 } as const;
 export type WorkspaceTab = keyof typeof tabs;
+const tabIcons = { query: Search, review: ClipboardCheck, plan: GitFork, quality: ChartColumn, playlists: ListChecks };
 const tabOrder = Object.keys(tabs) as WorkspaceTab[];
 
 type Props = {
@@ -56,7 +58,8 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
   const failed = task?.status === "failed";
   const cancelled = task?.status === "cancelled";
   const taskLabel = (item: Task) => item.message.metadata.action === "module_created" ? pick("Create module", "创建模块") : labels[(item.operation?.intent ?? item.message.intent) as ConversationIntent];
-  const resultTitle = displayedTask?.message.metadata.change_set_id
+  const resultTitle = tab === "plan" ? pick("Test plan", "测试计划")
+    : displayedTask?.message.metadata.change_set_id
     ? (displayedTask.operation?.intent === "CASE_DELETE" || displayedTask.message.intent === "CASE_DELETE"
       ? (displayedTask.status === "awaiting_confirmation" ? pick("Confirm deletion", "删除确认") : pick("Deletion result", "删除结果")) : pick("Review changes", "修改审阅"))
     : displayedTask?.message.intent === "CASE_QUERY" ? pick("Query results", "查询结果")
@@ -105,19 +108,23 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
             <header>
               <div className="workspace-tabbar">
                 <div role="tablist" aria-label={pick("Case workspace", "用例工作区")}>
-                  {tabOrder.map((key, index) => <button type="button" role="tab" key={key} id={id + key}
-                    aria-label={pick(tabs[key][0], tabs[key][1])} aria-selected={key === tab} aria-controls={id + "panel"} tabIndex={key === tab ? 0 : -1}
-                    onClick={() => choose(key)}
-                    onKeyDown={event => {
-                      const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabOrder.length - 1 }[event.key];
-                      if (next === undefined) return;
-                      event.preventDefault();
-                      choose(tabOrder[(next + tabOrder.length) % tabOrder.length]);
-                    }}>
-                    <span className="workspace-tab-label">{pick(tabs[key][0], tabs[key][1])}</span>
-                    <span className="workspace-tab-short">{pick(tabs[key][2], tabs[key][3])}</span>
-                    {key === "quality" && qualityNotes > 0 && <span className="workspace-tab-count" title={pick("Review notes", "待核对说明")}>{qualityNotes}</span>}
-                  </button>)}
+                  {tabOrder.map((key, index) => {
+                    const Icon = tabIcons[key];
+                    return <button type="button" role="tab" key={key} id={id + key}
+                      aria-label={pick(tabs[key][0], tabs[key][1])} aria-selected={key === tab} aria-controls={id + "panel"} tabIndex={key === tab ? 0 : -1}
+                      onClick={() => choose(key)}
+                      onKeyDown={event => {
+                        const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabOrder.length - 1 }[event.key];
+                        if (next === undefined) return;
+                        event.preventDefault();
+                        choose(tabOrder[(next + tabOrder.length) % tabOrder.length]);
+                      }}>
+                      <Icon size={14} aria-hidden="true" />
+                      <span className="workspace-tab-label">{pick(tabs[key][0], tabs[key][1])}</span>
+                      <span className="workspace-tab-short">{pick(tabs[key][2], tabs[key][3])}</span>
+                      {key === "quality" && qualityNotes > 0 && <span className="workspace-tab-count" title={pick("Review notes", "待核对说明")}>{qualityNotes}</span>}
+                    </button>;
+                  })}
                 </div>
                 {task && <div className="case-task-detail__actions">
                   {showResult && <button type="button" title={requestLabel} aria-label={requestLabel}
@@ -140,6 +147,7 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
             {showResult && scopeLabel && <p data-testid="task-requested-scope">{pick("Requested scope", "请求范围")}：{scopeLabel}</p>}
             {showResult && (requirements ? <p>{pick("Modification requirements", "修改要求")}：{requirements}</p> : !!plan?.constraints?.length && <p>{pick("Preserve", "保留约束")}：{plan.constraints.join("；")}</p>)}
             <div role="tabpanel" id={id + "panel"} aria-labelledby={id + tab}>
+              <PlanViewProvider>
               {panel}
               {!panel && !task && <div className="case-task-empty">
                 <MessageSquare size={26} /><h3>{pick("No cases to review yet", "暂无待审阅用例")}</h3>
@@ -162,6 +170,7 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
                 </details>}
                 </div>
               </Activity>}
+              </PlanViewProvider>
             </div>
           </div>
         </div>
