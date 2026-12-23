@@ -75,6 +75,7 @@ from casepilot_agent.reuse import (
     shortlist,
     spreadsheet_import_report,
 )
+from casepilot_agent.rewrite_review import REVIEW_STAGE, RewriteChecks
 from casepilot_agent.store import (
     JobStore,
     callback_deliveries,
@@ -83,6 +84,7 @@ from casepilot_agent.store import (
     knowledge_chunks,
     knowledge_documents,
     knowledge_sources,
+    render_test_brief_markdown,
     task_outbox,
 )
 
@@ -2095,7 +2097,7 @@ def draft_test_brief(job_id: str) -> dict[str, Any]:
 
 def _generation_request(payload: dict[str, Any]) -> GenerationRequest:
     """Restore the original source provenance for generation and later review."""
-    return GenerationRequest(
+    request = GenerationRequest(
         test_object=str((payload.get("confirmed_test_brief") or {}).get("test_object") or ""),
         prompt=str(payload["prompt"]),
         prompt_origin=payload.get(
@@ -2118,6 +2120,23 @@ def _generation_request(payload: dict[str, Any]) -> GenerationRequest:
         ),
         output_contract=str(payload.get("output_contract", "legacy")),
     )
+    # The display tree duplicates structured points. Only omit an exact server
+    # rendering, never user markdown, and keep the full brief for budget decisions.
+    brief = payload.get("confirmed_test_brief") or {}
+    version = payload.get("confirmed_test_brief_version")
+    plan = brief.get("planning") or {}
+    if (
+        request.defer_candidate_review and version
+        and len(plan.get("test_points") or []) > 5
+        and plan.get("test_points") == request.confirmed_plan.get("test_points")
+        and plan.get("feature_points") == request.confirmed_plan.get("feature_points")
+        and not (plan.get("reuse") or {}).get("decisions")
+        and request.markdown_content == render_test_brief_markdown(version, brief)
+    ):
+        request.batch_brief = render_test_brief_markdown(
+            version, {**brief, "planning": {**plan, "test_points": []}}
+        )
+    return request
 
 
 def _review_source(store, job, source_id):
@@ -2782,7 +2801,7 @@ def _record_rewrite_usage(store, job, inputs, result, usage):
         store.record_stage(
             connection,
             job_id=job["id"],
-            stage="rewrite.batch",
+            stage=REVIEW_STAGE if isinstance(result, RewriteChecks) else "rewrite.batch",
             input_payload=inputs,
             output_payload=result.model_dump(mode="json"),
             status="completed",
@@ -3011,90 +3030,96 @@ def rewrite_test_cases_batch(job_id: str) -> dict[str, Any]:
             payload = job["input_payload"]
         pipeline = GenerationPipeline(create_provider(settings.provider))
         bind_job_images(pipeline.provider, store, job)
-        items: list[dict[str, Any]] = []
         instruction = str(payload["instruction"])
         previous_proposals = dict(payload.get("previous_proposals", {}))
         requests = {}
         preview_bases = {}
         ensure_not_cancelled(store, parsed_job_id)
-        for target in payload.get("formal_targets", []):
-            ref = str(target["case_id"])
+        formal_targets = payload.get("formal_targets", [])
+        revisions = {UUID(t["case_id"]): UUID(t["base_revision_id"]) for t in formal_targets}
+        if len(revisions) != len(formal_targets):
+            raise ValueError("duplicate_rewrite_target")
+        if revisions:
             with store.connection() as connection:
-                base = store.load_case_snapshot(
-                    connection, UUID(ref), UUID(target["base_revision_id"])
+                bases = store.load_rewrite_bases(connection, job["space_id"], revisions)
+            for case_id, revision_id in revisions.items():
+                ref = str(case_id)
+                preview_bases[ref] = (
+                    bases[case_id],
+                    "formal",
+                    {"test_case_id": ref, "base_revision_id": str(revision_id)},
                 )
+        for target in payload.get("candidate_targets", []):
+            ref = str(target["ref"])
+            if ref in preview_bases:
+                raise ValueError("duplicate_rewrite_target")
+            preview_bases[ref] = (
+                target["snapshot"],
+                "candidate",
+                {"base_version": int(target.get("version", 1))},
+            )
+        for ref, (base, kind, _) in preview_bases.items():
             previous = previous_proposals.get(ref)
             working = (
                 previous["proposed_snapshot"]
                 if previous and previous.get("status") not in {"applied", "rejected"}
                 else base
             )
-            preview_bases[ref] = (
-                base,
-                "formal",
-                {"test_case_id": ref, "base_revision_id": target["base_revision_id"]},
-            )
             requests[ref] = RewriteRequest(
-                test_case=RewriteCaseDraft.model_validate(working),
-                instruction=instruction,
-                conversation_memory=list(payload.get("conversation_memory", [])),
-                model_id=str(payload.get("model_id", "auto")),
-            )
-        for target in payload.get("candidate_targets", []):
-            ref = str(target["ref"])
-            previous = previous_proposals.get(ref)
-            working = (
-                previous["proposed_snapshot"]
-                if previous and previous.get("status") not in {"applied", "rejected"}
-                else target["snapshot"]
-            )
-            preview_bases[ref] = (
-                target["snapshot"],
-                "candidate",
-                {"base_version": int(target.get("version", 1))},
-            )
-            requests[ref] = RewriteRequest(
-                test_case=_candidate_snapshot_to_draft(ref, working),
+                test_case=(
+                    RewriteCaseDraft.model_validate(working)
+                    if kind == "formal"
+                    else _candidate_snapshot_to_draft(ref, working)
+                ),
                 instruction=instruction,
                 conversation_memory=list(payload.get("conversation_memory", [])),
                 model_id=str(payload.get("model_id", "auto")),
             )
         requests = _prepare_rewrite_requests(store, job, pipeline, requests)
 
-        def publish_rewrite_batch(completed, total):
-            preview_items = []
-            for ref, candidate in completed.items():
+        # Callbacks are cumulative. Only newly settled refs need diff and snapshot projection.
+        # Always reconstruct the list in request order, even when later batches finish first.
+        rendered = {}
+
+        def review_item(ref, candidate):
+            if ref not in rendered:
                 base, kind, extra = preview_bases[ref]
                 original = _candidate_snapshot_to_draft(ref, base)
                 previous = previous_proposals.get(ref)
+                if previous and previous.get("status") in {"applied", "rejected"}:
+                    previous = None
                 rebased = _rewrite_review_payload(original, candidate, previous)
-                preview_items.append(
-                    {
-                        "ref": ref,
-                        "target_type": kind,
-                        **extra,
-                        "base_snapshot": base,
-                        "previous_snapshot": requests[ref].test_case.model_dump(mode="json")
-                        if previous
-                        else None,
-                        "candidate_revision_id": None,
-                        "proposed_snapshot": rebased["proposed"],
-                        "field_diff": rebased["diff"],
-                        "reason": rebased["reason"],
-                        "quality": rebased["quality"],
-                        "status": "ready",
-                        "proposal_version": int(payload.get("task_revision") or 1),
-                    }
-                )
+                rendered[ref] = {
+                    "ref": ref,
+                    "target_type": kind,
+                    **extra,
+                    "base_snapshot": base,
+                    "previous_snapshot": requests[ref].test_case.model_dump(mode="json")
+                    if previous
+                    else None,
+                    "candidate_revision_id": None,
+                    "proposed_snapshot": rebased["proposed"],
+                    "field_diff": rebased["diff"],
+                    "reason": rebased["reason"],
+                    "quality": rebased["quality"],
+                    "status": "ready",
+                    "proposal_version": int(payload.get("task_revision") or 1),
+                }
+            return rendered[ref]
+
+        def publish_rewrite_batch(completed, total):
+            preview_items = [
+                review_item(ref, completed[ref]) for ref in requests if ref in completed
+            ]
             with store.connection() as connection:
                 lock_active_job(store, connection, parsed_job_id)
                 store.persist_change_set_preview(connection, job, preview_items)
+                # The change set owns the live preview. The job only needs counts until completion.
                 store.update_job(
                     connection,
                     parsed_job_id,
                     output_payload={
                         "change_set_id": str(payload["change_set_id"]),
-                        "items": preview_items,
                         "generated_count": len(completed),
                         "total_count": total,
                     },
@@ -3119,76 +3144,23 @@ def rewrite_test_cases_batch(job_id: str) -> dict[str, Any]:
                 store, job, inputs, result, usage
             ),
         )
-        for target in payload.get("formal_targets", []):
-            ensure_not_cancelled(store, parsed_job_id)
-            case_id = UUID(target["case_id"])
-            base_revision_id = UUID(target["base_revision_id"])
-            with store.connection() as connection:
-                snapshot = store.load_case_snapshot(
-                    connection,
-                    case_id,
-                    base_revision_id,
-                )
-            previous = previous_proposals.get(str(case_id))
-            if previous and previous.get("status") in {"applied", "rejected"}:
-                previous = None
-            working = previous["proposed_snapshot"] if previous else snapshot
-            candidate = rewritten[str(case_id)]
-            candidate_payload = _rewrite_review_payload(
-                RewriteCaseDraft.model_validate(snapshot), candidate, previous
-            )
-            items.append(
-                {
-                    "ref": str(case_id),
-                    "target_type": "formal",
-                    "test_case_id": str(case_id),
-                    "base_revision_id": str(base_revision_id),
-                    "candidate_revision_id": None,
-                    "base_snapshot": snapshot,
-                    "previous_snapshot": working if previous else None,
-                    "proposal_version": (
-                        int(previous.get("proposal_version", 1)) + 1 if previous else 1
-                    ),
-                    "previous_change_set_id": payload.get("previous_change_set_id"),
-                    "proposed_snapshot": candidate_payload["proposed"],
-                    "field_diff": candidate_payload["diff"],
-                    "reason": candidate_payload["reason"],
-                    "quality": candidate_payload["quality"],
-                    "status": "ready",
-                }
-            )
-        for target in payload.get("candidate_targets", []):
-            ensure_not_cancelled(store, parsed_job_id)
-            ref = str(target["ref"])
-            draft = _candidate_snapshot_to_draft(ref, dict(target["snapshot"]))
+        ensure_not_cancelled(store, parsed_job_id)
+        items = []
+        for ref in requests:
+            # Final persistence adds revision IDs. Do not mutate any published preview.
+            item = dict(review_item(ref, rewritten[ref]))
+            item["previous_change_set_id"] = payload.get("previous_change_set_id")
             previous = previous_proposals.get(ref)
-            if previous and previous.get("status") in {"applied", "rejected"}:
-                previous = None
-            working = (
-                _candidate_snapshot_to_draft(ref, previous["proposed_snapshot"])
-                if previous
-                else draft
-            )
-            candidate = rewritten[ref]
-            candidate_payload = _rewrite_review_payload(draft, candidate, previous)
-            items.append(
-                {
-                    "ref": ref,
-                    "target_type": "candidate",
-                    "base_version": int(target.get("version", 1)),
-                    "base_snapshot": draft.model_dump(mode="json"),
-                    "previous_snapshot": working.model_dump(mode="json") if previous else None,
-                    "proposal_version": (
-                        int(previous.get("proposal_version", 1)) + 1 if previous else 1
-                    ),
-                    "previous_change_set_id": payload.get("previous_change_set_id"),
-                    "proposed_snapshot": candidate_payload["proposed"],
-                    "field_diff": candidate_payload["diff"],
-                    "reason": candidate_payload["reason"],
-                    "quality": candidate_payload["quality"],
-                    "status": "ready",
-                }
-            )
+            if previous and previous.get("status") not in {"applied", "rejected"}:
+                if item["target_type"] == "formal":
+                    item["previous_snapshot"] = previous["proposed_snapshot"]
+                item["proposal_version"] = int(previous.get("proposal_version", 1)) + 1
+            if item["target_type"] == "candidate":
+                item.pop("candidate_revision_id")
+                item["base_snapshot"] = _candidate_snapshot_to_draft(
+                    ref, item["base_snapshot"]
+                ).model_dump(mode="json")
+            items.append(item)
         changed_count = sum(bool(item["field_diff"]) for item in items)
         output = {
             "needs_completion_count": sum(
@@ -3201,22 +3173,8 @@ def rewrite_test_cases_batch(job_id: str) -> dict[str, Any]:
         }
         with store.connection() as connection:
             lock_active_job(store, connection, parsed_job_id)
-            for item in items:
-                if item["target_type"] != "formal" or not item["field_diff"]:
-                    continue
-                candidate_id = store.create_grouped_candidate(
-                    connection,
-                    job=job,
-                    case_id=UUID(item["test_case_id"]),
-                    base_revision_id=UUID(item["base_revision_id"]),
-                    instruction=instruction,
-                    candidate={
-                        "proposed": item["proposed_snapshot"],
-                        "diff": item["field_diff"],
-                        "reason": item["reason"],
-                    },
-                )
-                item["candidate_revision_id"] = str(candidate_id)
+            if revisions:
+                store.create_grouped_candidates(connection, job, revisions, items)
             items = store.persist_change_set(connection, job=job, items=items)
             pending = [item for item in items if item.get("status") not in {"applied", "rejected"}]
             changed_count = sum(bool(item["field_diff"]) for item in pending)
@@ -3264,7 +3222,10 @@ def rewrite_test_cases_batch(job_id: str) -> dict[str, Any]:
             if change_set_id:
                 connection.execute(
                     update(case_change_sets)
-                    .where(case_change_sets.c.id == UUID(str(change_set_id)))
+                    .where(
+                        case_change_sets.c.id == UUID(str(change_set_id)),
+                        case_change_sets.c.status == "generating",
+                    )
                     .values(status="failed")
                 )
         fail_job(store, parsed_job_id, "rewrite.failed", error)

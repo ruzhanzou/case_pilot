@@ -47,28 +47,16 @@ class RewriteProvider:
 
     def complete(self, *, payload, result_type, **kwargs):
         if kwargs.get("stage") == "rewrite.constraints_validated":
-            from casepilot_agent.contracts import (
-                QualityIssue,
-                QualityReport,
-                RewriteCaseDraft,
-                RewriteRequest,
-            )
-            from casepilot_agent.rewrite_guards import preservation_error, reference_rewrite_error
-
-            request = RewriteRequest(
-                test_case=payload["original"],
-                instruction=payload["instruction"],
-                context=payload.get("context", {}),
-            )
-            proposed = RewriteCaseDraft.model_validate(payload["proposed"])
-            error = preservation_error(request, proposed) or reference_rewrite_error(
-                request, proposed
-            )
-            return QualityReport(
-                passed=not error,
-                score=0 if error else 100,
-                issues=[QualityIssue(code="fixture_constraint", message=error)] if error else [],
-            ), UsageMetadata(model="acceptance")
+            # This scenario authorizes appending or editing steps, never deleting them.
+            checks = []
+            for item in payload["items"]:
+                old = item["original"]["steps"]
+                new = item["changes"].get("steps", old)
+                checks.append({
+                    "slot": item["slot"],
+                    "errors": ["未经授权删除步骤"] if len(new) < len(old) else [],
+                })
+            return result_type(checks=checks), UsageMetadata(model="acceptance")
         return result_type.model_validate(
             {
                 "items": [

@@ -153,8 +153,12 @@ def test_semantic_rewrite_is_one_call_per_batch_and_diffs_are_server_computed(co
     result = GenerationPipeline(provider).rewrite_many(
         requests(count), on_batch=lambda items, total: previews.append((len(items), total))
     )
-    assert previews == [(sum(sizes[: index + 1]), count) for index in range(len(sizes))]
-    assert [len(c["payload"]["items"]) for c in provider.calls] == sizes
+    # A short final batch can complete first. Every reviewed item is published once.
+    assert previews[-1] == (count, count)
+    assert all(total == count for _, total in previews)
+    completed = [0, *(n for n, _ in previews)]
+    assert sorted(b - a for a, b in zip(completed, completed[1:], strict=False)) == sorted(sizes)
+    assert sorted(len(c["payload"]["items"]) for c in provider.calls) == sorted(sizes)
     assert set(result) == set(requests(count))
     assert all([diff.field for diff in case.diff] == ["steps"] for case in result.values())
 
@@ -166,30 +170,31 @@ def test_batch_rewrite_rejects_incomplete_or_changed_identity(corrupt):
 
 
 def test_one_failed_review_does_not_regenerate_successful_siblings():
-    from agents.exceptions import ModelBehaviorError
-
     reviewed = []
 
     class BrokenReview(BatchProvider):
         def complete(self, **kwargs):
             if kwargs["stage"] == "rewrite.constraints_validated":
-                case_id = kwargs["payload"]["original"]["id"]
-                reviewed.append(case_id)
-                if case_id == "case-1" and reviewed.count(case_id) == 1:
-                    raise ModelBehaviorError("invalid review response")
+                reviewed.append(len(kwargs["payload"]["items"]))
+                if len(reviewed) == 1:
+                    return kwargs["result_type"](checks=[
+                        {"slot": 3, "errors": []}, {"slot": 1, "errors": []},
+                    ]), None
             return super().complete(**kwargs)
 
     provider = BrokenReview()
     result = GenerationPipeline(provider).rewrite_many(requests(3))
     assert [len(call["payload"]["items"]) for call in provider.calls] == [3, 1]
     assert provider.calls[-1]["payload"]["items"][0]["ref"] == "ref-1"
-    assert sorted(reviewed) == ["case-0", "case-1", "case-1", "case-2"]
+    assert reviewed == [3, 1]
     assert all(item.quality.passed for item in result.values())
     assert result["ref-1"].quality.repair_rounds == 1
 
 
-def test_cancel_before_second_rewrite_batch_does_not_call_model_again():
+@pytest.mark.parametrize("images,started", [(False, 0), (True, 1)])
+def test_cancel_before_second_rewrite_batch_does_not_call_model_again(images, started):
     provider = BatchProvider()
+    provider.image_inputs = ["attachment"] if images else []
     checks = []
 
     def check():
@@ -199,7 +204,8 @@ def test_cancel_before_second_rewrite_batch_does_not_call_model_again():
 
     with pytest.raises(RuntimeError, match="cancelled"):
         GenerationPipeline(provider).rewrite_many(requests(21), before_batch=check)
-    assert len(provider.calls) == 1
+    # The parallel path preflights both batches before dispatching either.
+    assert len(provider.calls) == started
 
 
 def test_real_generation_audits_original_sources_before_publishing():

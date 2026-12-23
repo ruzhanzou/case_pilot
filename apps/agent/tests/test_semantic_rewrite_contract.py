@@ -15,6 +15,7 @@ from casepilot_agent.pipeline import (
     RewriteContentError,
     validate_rewrite_candidate,
 )
+from casepilot_agent.rewrite_review import RewriteChecks
 
 
 def candidate():
@@ -29,7 +30,10 @@ def provider(passed=True):
         name="openai_compatible",
         rewrite=Mock(return_value=candidate()),
         complete=Mock(
-            return_value=(QualityReport(passed=passed, score=100), UsageMetadata(model="fixture"))
+            return_value=(
+                RewriteChecks(checks=[{"slot": 1, "errors": [] if passed else ["不符合"]}]),
+                UsageMetadata(model="fixture"),
+            )
         ),
     )
 

@@ -28,6 +28,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    tuple_,
     union_all,
     update,
 )
@@ -1822,6 +1823,10 @@ class JobStore:
         )
         if row is None:
             raise ValueError("base_revision_not_found")
+        return JobStore._case_snapshot(row)
+
+    @staticmethod
+    def _case_snapshot(row):
         return {
             "id": row["case_key"],
             "case_key": row["case_key"],
@@ -1838,6 +1843,28 @@ class JobStore:
             "test_point_ids": [],
             "source_refs": row["source_refs"],
         }
+
+    @staticmethod
+    def _rewrite_scope(space_id, revisions):
+        return (
+            test_cases.c.space_id == space_id,
+            test_cases.c.deleted_at.is_(None),
+            tuple_(test_cases.c.id, test_cases.c.current_revision_id).in_(list(revisions.items())),
+        )
+
+    def load_rewrite_bases(self, connection, space_id, revisions):
+        rows = connection.execute(
+            select(test_case_revisions, test_cases.c.case_key)
+            .join(test_cases, test_cases.c.id == test_case_revisions.c.test_case_id)
+            .where(
+                *self._rewrite_scope(space_id, revisions),
+                test_case_revisions.c.id == test_cases.c.current_revision_id,
+            )
+        ).mappings()
+        bases = {row["test_case_id"]: self._case_snapshot(row) for row in rows}
+        if bases.keys() != revisions.keys():
+            raise ValueError("base_revision_not_found")
+        return bases
 
     def persist_candidate(
         self,
@@ -1986,9 +2013,13 @@ class JobStore:
                 if ref not in touched
             ]
         change_set_id = UUID(str(job["input_payload"]["change_set_id"]))
-        connection.execute(
+        # A retry can reuse a failed change set. Never revive a discarded review.
+        saved = connection.execute(
             update(case_change_sets)
-            .where(case_change_sets.c.id == change_set_id)
+            .where(
+                case_change_sets.c.id == change_set_id,
+                case_change_sets.c.status.in_(("generating", "failed")),
+            )
             .values(
                 status="ready"
                 if any(
@@ -1999,6 +2030,8 @@ class JobStore:
                 items=items,
             )
         )
+        if saved.rowcount == 0:
+            raise ValueError("change_set_not_writable")
 
         previous_id = job["input_payload"].get("previous_change_set_id")
         if previous_id:
@@ -2031,33 +2064,41 @@ class JobStore:
 
         return items
 
-    def create_grouped_candidate(
-        self,
-        connection: Connection,
-        *,
-        job: dict[str, Any],
-        case_id: UUID,
-        base_revision_id: UUID,
-        instruction: str,
-        candidate: dict[str, Any],
-    ) -> UUID:
-        candidate_id = uuid4()
-        connection.execute(
-            insert(candidates).values(
-                id=candidate_id,
-                test_case_id=case_id,
-                base_revision_id=base_revision_id,
-                generation_job_id=job["id"],
-                instruction=instruction,
-                proposed_snapshot=candidate["proposed"],
-                field_diff=candidate["diff"],
-                reason=candidate["reason"],
-                status="pending",
-                created_by=job["account_id"],
-                created_at=datetime.now(UTC),
-            )
+    def create_grouped_candidates(self, connection, job, revisions, items):
+        # Recheck all pinned pairs together after inference, including unchanged cases.
+        # Hold locks only during final persistence and always in the same order.
+        current = connection.scalars(
+            select(test_cases.c.id)
+            .where(*self._rewrite_scope(job["space_id"], revisions))
+            .order_by(test_cases.c.id)
+            .with_for_update(read=True)
         )
-        return candidate_id
+        if set(current) != revisions.keys():
+            raise ValueError("base_revision_not_found")
+        rows = []
+        for item in items:
+            if item["target_type"] != "formal" or not item["field_diff"]:
+                continue
+            case_id = UUID(item["test_case_id"])
+            candidate_id = uuid4()
+            item["candidate_revision_id"] = str(candidate_id)
+            rows.append(
+                dict(
+                    id=candidate_id,
+                    test_case_id=case_id,
+                    base_revision_id=revisions[case_id],
+                    generation_job_id=job["id"],
+                    instruction=job["input_payload"]["instruction"],
+                    proposed_snapshot=item["proposed_snapshot"],
+                    field_diff=item["field_diff"],
+                    reason=item["reason"],
+                    status="pending",
+                    created_by=job["account_id"],
+                    created_at=datetime.now(UTC),
+                )
+            )
+        if rows:
+            connection.execute(insert(candidates).values(rows))
 
     @staticmethod
     def is_integration_generation(job: dict[str, Any]) -> bool:

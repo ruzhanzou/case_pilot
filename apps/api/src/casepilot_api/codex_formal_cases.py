@@ -5,12 +5,17 @@ from __future__ import annotations
 from dataclasses import replace
 from secrets import token_hex
 
-from pydantic import Field, ValidationError
+from casepilot_agent.rewrite_review import is_regeneration
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from casepilot_api.codex_case_assets import CodexCaseAssets
 from casepilot_api.codex_workbench_runtime import CodexTool, from_workbench_spec
 from casepilot_api.workbench_selection import selection_state
-from casepilot_api.workbench_tools import AgentSourceIdentity, DomainPrepareArguments
+from casepilot_api.workbench_tools import (
+    AgentSourceIdentity,
+    AssetQueryArguments,
+    DomainPrepareArguments,
+)
 
 FORMAL_CASE_GUIDANCE = """
 For a formal test-case edit or deletion, inspect the exact selected cases and revisions,
@@ -37,21 +42,84 @@ For vague requests, ask a clarifying question instead of proposing a broader sco
 """
 
 
-def with_asset_batches(bridge, tools):
+def full_regeneration_requested(payload, lifecycle, collection_id):
+    """Narrow the routing prompt only. Never derive targets or permission from counts."""
+    count = lifecycle.get("formal_count", 0)
+    return (
+        0 < count <= 100 and not lifecycle.get("pending_count")
+        and lifecycle.get("ai_selected", 0) in {0, count}
+        and len(payload.target_case_ids) in {0, count}
+        and all(
+            target.kind == "case" and target.collection_id in {None, collection_id}
+            and not (target.module or target.condition or target.source_operation_id
+                     or target.candidate_refs)
+            for target in payload.targets
+        )
+        and len({cid for t in payload.targets for cid in t.case_ids}) in {0, count}
+        and not payload.target_candidate_snapshots and not payload.source_operation_id
+        and payload.scope == "current" and payload.context_pack_version is None
+        and not payload.document_ids and not payload.knowledge_source_ids
+        and not payload.source_collection_ids and not payload.use_space_knowledge
+        and not payload.reuse_destination and not payload.requested_case_count
+        and payload.intent_override in {None, "CASE_MODIFY"}
+        and is_regeneration(payload.content)
+        and any(word in payload.content.lower() for word in ("全部", "所有", "all "))
+    )
+
+
+class RegenerationArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_version: int = Field(ge=0, description="Latest selection.version.")
+    sources: str = Field(pattern="^batch-[0-9a-f]{12}$", description="Exact source_batch token.")
+
+
+def _regeneration_scope(args, result):
+    """Routing needs the exact scope. The worker reads and reviews the pinned content."""
+    if result.get("source_batch"):
+        return {
+            **result,
+            "cases": [
+                {"case_key": row["case_key"], "title": row["snapshot"]["title"]}
+                for row in result["cases"]
+            ],
+        }
+    if not isinstance(args.get("sources"), str):
+        return result
+    if result.get("status") == "completed" and (state := result.get("selection")):
+        return {
+            "status": "completed",
+            "selection": {"version": state["version"], "count": len(state["items"])},
+        }
+    if (result.get("action") or {}).get("change_set_id"):
+        return {k: v for k, v in result.items() if k != "operation_plan"}
+    return result
+
+
+def with_asset_batches(bridge, tools, *, regenerate=False):
     """A short, turn-local name for an exact, fully observed set of formal revisions."""
     batches = {}
     assets = CodexCaseAssets(bridge.db, bridge.account, bridge.conversation)
     requested = {f"asset:{cid}" for cid in bridge.payload.target_case_ids}
 
     def wrap(tool):
+        if regenerate and tool.name in {"query_assets", "select_assets", "prepare_rewrite"}:
+            tool = replace(tool, project_result=_regeneration_scope)
         if tool.name == "query_assets":
             def query(args):
-                result = tool.handler(args)
                 scope = args.get("scope", "current_collection")
+                filtered = any(args.get(k) for k in (
+                    "offset", "search", "priorities", "collection_ids",
+                ))
+                if regenerate and scope == "current_collection" and not filtered:
+                    result = bridge.query(
+                        AssetQueryArguments.model_validate(args), titles_only=True,
+                    )
+                else:
+                    result = tool.handler(args)
                 rows = result.get("cases", [])
                 if (scope not in {"current_collection", "selection"} or not rows
-                        or any(args.get(k) for k in ("offset", "search", "priorities",
-                                                    "collection_ids"))
+                        or (regenerate and scope != "current_collection")
+                        or filtered
                         or result.get("has_more") or result.get("truncated")
                         or any(row.get("snapshot_truncated") for row in rows)):
                     return result
@@ -67,12 +135,22 @@ def with_asset_batches(bridge, tools):
                 batch = batches.setdefault(key, "batch-" + token_hex(6))
                 return {**result, "source_batch": batch, "selection_version": version}
 
-            return replace(tool, handler=query, description=tool.description +
-                           " A complete unfiltered page may return source_batch for rewrites.")
+            description = tool.description + (
+                " Full regeneration returns case keys and titles with a revision-pinned "
+                "source_batch. Pass that token directly. The rewrite worker reads the full cases."
+                if regenerate else
+                " A complete unfiltered page may return source_batch for rewrites."
+            )
+            return replace(tool, handler=query, description=description)
         if tool.name not in {"select_assets", "prepare_rewrite"}:
             return tool
 
         def expand(args):
+            if regenerate and tool.name == "prepare_rewrite":
+                # This single goal is fixed. An invented CASE_GENERATE plan would
+                # persist an incompatible first step even if preparation failed.
+                args = RegenerationArguments.model_validate(args).model_dump()
+                args["plan"] = {"steps": ["准备改写审阅"], "plan_actions": ["CASE_MODIFY"]}
             token = args.get("sources")
             if not isinstance(token, str):
                 return tool.handler(args)
@@ -90,6 +168,10 @@ def with_asset_batches(bridge, tools):
             sources = [{"ref": ref, "version": version} for ref, version in pairs]
             return tool.handler({**args, "sources": sources})
 
+        if regenerate and tool.name == "prepare_rewrite":
+            return replace(
+                tool, handler=expand, input_schema=RegenerationArguments.model_json_schema(),
+            )
         schema = tool.input_schema
         props = schema["properties"]
         sources = {"anyOf": [props["sources"], {

@@ -53,6 +53,7 @@ class CodexTool:
     input_schema: dict
     handler: Callable[[dict], dict]
     effect: str = "read"
+    project_result: Callable[[dict, dict], dict] | None = None
 
 
 def from_workbench_spec(spec) -> CodexTool:
@@ -189,6 +190,8 @@ def run_codex_workbench(
             }
             receipts[receipt["id"]] = receipt
         projected = model_projection(name, data)
+        if not rejected and spec.project_result is not None:
+            projected = spec.project_result(args, projected)
         response = {**projected, "_receipt": receipt}
         sizes["tool_results_utf8_bytes"] += len(
             json.dumps(response, ensure_ascii=False, allow_nan=False).encode()

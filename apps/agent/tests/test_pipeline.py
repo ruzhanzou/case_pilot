@@ -650,10 +650,11 @@ def test_exact_assignment_does_not_swallow_semantic_changes(extra):
     from unittest.mock import Mock
 
     provider = Mock()
-    from casepilot_agent.contracts import QualityReport, UsageMetadata
+    from casepilot_agent.contracts import UsageMetadata
+    from casepilot_agent.rewrite_review import RewriteChecks
 
     provider.complete.return_value = (
-        QualityReport(passed=True, score=100),
+        RewriteChecks(checks=[{"slot": 1, "errors": []}]),
         UsageMetadata(model="fixture"),
     )
     original = MockProvider().generate(GenerationRequest(prompt="登录")).test_cases[0]
@@ -695,12 +696,12 @@ def test_rewrite_preserves_legal_existing_case_shape(count):
 @pytest.mark.parametrize("authorized", [True, False])
 def test_empty_preconditions_are_valid_but_still_require_semantic_authorization(authorized):
     from casepilot_agent.contracts import (
-        QualityIssue,
         QualityReport,
         RewriteCandidate,
         RewriteCaseDraft,
     )
     from casepilot_agent.pipeline import RewriteContentError, validate_rewrite_candidate
+    from casepilot_agent.rewrite_review import RewriteChecks
 
     original = MockProvider().generate(GenerationRequest(prompt="登录")).test_cases[0]
     assert original.preconditions
@@ -717,17 +718,7 @@ def test_empty_preconditions_are_valid_but_still_require_semantic_authorization(
     )
     provider = Mock(name="semantic-provider")
     provider.complete.return_value = (
-        QualityReport(
-            passed=authorized,
-            score=100 if authorized else 0,
-            issues=[]
-            if authorized
-            else [
-                QualityIssue(
-                    code="unauthorized_clear", message="未授权清空前置条件", severity="error"
-                )
-            ],
-        ),
+        RewriteChecks(checks=[{"slot": 1, "errors": [] if authorized else ["未授权清空前置条件"]}]),
         None,
     )
     if authorized:
@@ -737,7 +728,8 @@ def test_empty_preconditions_are_valid_but_still_require_semantic_authorization(
             validate_rewrite_candidate(request, candidate, provider)
     provider.complete.assert_called_once()
     assert provider.complete.call_args.kwargs["stage"] == "rewrite.constraints_validated"
-    assert provider.complete.call_args.kwargs["payload"]["proposed"]["preconditions"] == []
+    item = provider.complete.call_args.kwargs["payload"]["items"][0]
+    assert item["changes"]["preconditions"] == []
     assert original.preconditions
 
 
@@ -749,10 +741,11 @@ def test_single_semantic_rewrite_recomputes_diff_from_actual_candidate():
     candidate = MockProvider().rewrite(request)
     candidate.diff = []
     provider = Mock()
-    from casepilot_agent.contracts import QualityReport, UsageMetadata
+    from casepilot_agent.contracts import UsageMetadata
+    from casepilot_agent.rewrite_review import RewriteChecks
 
     provider.complete.return_value = (
-        QualityReport(passed=True, score=100),
+        RewriteChecks(checks=[{"slot": 1, "errors": []}]),
         UsageMetadata(model="fixture"),
     )
     provider.rewrite.return_value = candidate
@@ -773,10 +766,11 @@ def test_single_semantic_rewrite_rejects_changed_system_fields(field, value):
     candidate = MockProvider().rewrite(request)
     candidate.proposed = candidate.proposed.model_copy(update={field: value})
     provider = Mock()
-    from casepilot_agent.contracts import QualityReport, UsageMetadata
+    from casepilot_agent.contracts import UsageMetadata
+    from casepilot_agent.rewrite_review import RewriteChecks
 
     provider.complete.return_value = (
-        QualityReport(passed=True, score=100),
+        RewriteChecks(checks=[{"slot": 1, "errors": []}]),
         UsageMetadata(model="fixture"),
     )
     provider.rewrite.return_value = candidate

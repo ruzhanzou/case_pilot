@@ -715,18 +715,29 @@ class _BatchContext:
             *(point.title + point.objective for point in group),
         )
 
-    def check_semantics(self, execute_stage, cases, points):
+    def check_semantics(self, execute_stage, cases, points, *, read_only=False):
         rows = []
         instruction = POINT_SEMANTIC_INSTRUCTION + self.voice
+        # Independent review already receives scoped original sources. Do not
+        # repeat planning citations (or present them as independent evidence).
+        def point_input(point):
+            if not read_only:
+                return point.model_dump(mode="json")
+            return point.model_dump(
+                mode="json", exclude_none=True,
+                exclude={"source_refs", "feature_point_ids", "primary_feature_id"},
+            )
+
         for case in cases:
             main, *others = points[case.slot]
-            row = {"slot": case.slot, "point": main.model_dump(mode="json")}
+            row = {"slot": case.slot, "point": point_input(main)}
             if others:
-                row["additional_points"] = [point.model_dump(mode="json") for point in others]
+                row["additional_points"] = [point_input(point) for point in others]
             rows.append(row)
         if any("additional_points" in row for row in rows):
             instruction += "同时核对同一用例的 additional_points，每个 slot 只输出一次。"
         payload = {
+            **({"review_version": "candidate_review_v1"} if read_only else {}),
             "original_requirement_sources": self.sources,
             "planning_authority": "proposal_not_independent_evidence",
             "brief_context_origin": self.request.markdown_origin,
@@ -873,7 +884,7 @@ def review_candidate_batch(
     checks = (
         _mock_semantic_checks(cases, by_slot)
         if mock
-        else context.check_semantics(execute_stage, cases, by_slot).checks
+        else context.check_semantics(execute_stage, cases, by_slot, read_only=True).checks
     )
     risks = {check.slot: check.assertion_risks for check in checks if check.assertion_risks}
     audits = (
@@ -983,6 +994,9 @@ def run_compact(request, provider, execute_stage, on_batch, count):
         InternalServerError,
     )
 
+    explicit = {(s.point_id, s.text) for s in request.explicit_user_sources if s.point_id}
+    confirmed_brief = request.batch_brief or request.markdown_content
+
     def process_batch(slots, retry_attempt, feedback):
         group = [points[slot - 1] for slot in slots]
         context = _BatchContext(request, features, group)
@@ -992,10 +1006,15 @@ def run_compact(request, provider, execute_stage, on_batch, count):
         for feature in feature_payloads:
             description = feature.get("description", "")
             if description and (
-                description in request.prompt or description in request.markdown_content
+                description in request.prompt or description in confirmed_brief
             ):
                 feature.pop("description")
+        user_slots = [
+            slot for slot, point in zip(slots, group, strict=True)
+            if (point.id, point.scenario) in explicit and (point.id, point.objective) in explicit
+        ]
         payload = {
+            **({"user_specified_slots": user_slots} if user_slots else {}),
             **({"explicit_user_sources": additional_sources} if additional_sources else {}),
             "prompt_version": PROMPT_VERSION,
             "batch_size": batch_size,
@@ -1012,7 +1031,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
             "prompt": request.prompt,
             "request_origin": request.prompt_origin,
             "test_object": request.test_object,
-            "confirmed_brief": request.markdown_content,
+            "confirmed_brief": confirmed_brief,
             "confirmed_brief_origin": request.markdown_origin,
             "user_requirements": context.memory,
             "selection_context": plan.get("selection_context"),
@@ -1062,6 +1081,12 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "slot只是结果关联位置，不是业务编号；URL、账号和数值必须使用对应point的实际要求，禁止从slot推导或顺延。"
                 "只输出title、preconditions、steps及slot；不输出来源、编号、模块、优先级等系统字段。"
                 "每条用例一个明确目标，至少包含一项操作和一个有依据的可观察校验点。"
+                "全局明确要求的每例初始化和重置条件必须逐条写明；保留实际起算点、"
+                "输入原文中的空格、设备和触发顺序，不添加未约定的中间结果。"
+                "user_specified_slots的场景与目标由用户逐点提供。以本条scenario区分初态和操作，"
+                "打开、查看、重新进入等用户动作放在action，不能写成自动跳转或额外断言。"
+                "只对objective给出的结果做断言。无独立结果的连续动作合并至同一action，"
+                "按原顺序写全动作，配上完整预期。对重复触发场景区分桩的预设行为和已执行次数。"
                 "操作和校验点分别按顺序填写，数量可不同。准备动作无独立结果时expected留空，不补造预期。"
                 "逐条落实本测试点要求的全部可观察结果，包括错误码、状态、计数、数值边界和持续时间；不得因其他测试点已经覆盖而省略。"
                 "这些要求必须落实到前置、操作及预期，不能只出现在标题或来源引用；例如要求锁定时长时，应明确校验该时长或解锁时间，不能仅写锁定时刻正确。"

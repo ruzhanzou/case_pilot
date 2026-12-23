@@ -6,7 +6,6 @@ import pytest
 from test_rewrite_preservation import original
 
 from casepilot_agent.contracts import (
-    QualityIssue,
     QualityReport,
     RequirementAnalysis,
     RewriteCandidate,
@@ -15,6 +14,7 @@ from casepilot_agent.contracts import (
 )
 from casepilot_agent.pipeline import RewriteContentError, validate_rewrite_candidate
 from casepilot_agent.planning import rewrite_evidence
+from casepilot_agent.rewrite_review import RewriteChecks
 
 
 @pytest.fixture(params=[
@@ -45,7 +45,7 @@ def make_candidate(obligation):
 def test_saved_omission_is_not_independent_quality_pass(obligation):
     base, candidate = make_candidate(obligation)
     model = SimpleNamespace(name="openai_compatible", complete=Mock(return_value=(
-        QualityReport(passed=True, score=100), UsageMetadata(model="fixture"),
+        RewriteChecks(checks=[{"slot": 1, "errors": []}]), UsageMetadata(model="fixture"),
     )))
     result = validate_rewrite_candidate(
         RewriteRequest(test_case=base, instruction="补充操作后的提示，不删除原有校验"),
@@ -54,17 +54,16 @@ def test_saved_omission_is_not_independent_quality_pass(obligation):
     assert missing_assertions(result.proposed.steps[0].expected, obligation[:2]) == [obligation[0]]
     assert result.quality.grounding_status == "unverified"
     assert any(i.code == "manual_review_required" for i in result.quality.issues)
-    payload = model.complete.call_args.kwargs["payload"]
+    payload = model.complete.call_args.kwargs["payload"]["items"][0]
     assert payload["original"]["steps"][0]["expected"] == base.steps[0].expected
-    assert payload["proposed"]["steps"][0]["expected"] == obligation[2]
+    assert payload["changes"]["step_updates"][0]["expected"] == obligation[2]
 
 
 def test_reported_independent_omission_blocks_proposal(obligation):
     base, candidate = make_candidate(obligation)
     model = SimpleNamespace(name="openai_compatible", complete=Mock(return_value=(
-        QualityReport(passed=False, score=0, issues=[QualityIssue(
-            code="assertion_omitted", severity="error", message="Unrequested assertion removal",
-        )]), UsageMetadata(model="fixture"),
+        RewriteChecks(checks=[{"slot": 1, "errors": ["Unrequested assertion removal"]}]),
+        UsageMetadata(model="fixture"),
     )))
     with pytest.raises(RewriteContentError, match="Unrequested assertion removal"):
         validate_rewrite_candidate(
@@ -82,7 +81,7 @@ def test_explicit_replacement_has_its_own_oracle(obligation):
         candidate.proposed.steps[0].expected, obligation[:2],
     ) == [obligation[0]]
     model = SimpleNamespace(name="openai_compatible", complete=Mock(return_value=(
-        QualityReport(passed=True, score=100), UsageMetadata(model="fixture"),
+        RewriteChecks(checks=[{"slot": 1, "errors": []}]), UsageMetadata(model="fixture"),
     )))
     validate_rewrite_candidate(RewriteRequest(
         test_case=base, instruction=f"明确将提示{obligation[0]}替换为新的确认文案，其他校验保留",

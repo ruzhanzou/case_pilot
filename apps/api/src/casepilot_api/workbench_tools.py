@@ -637,7 +637,7 @@ class WorkbenchTools:
                                  if self.durable_run is not None else None),
         }
 
-    def query(self, args):
+    def query(self, args, *, titles_only=False):
         from casepilot_api.workbench_plan import TaskContext
         from casepilot_api.workbench_sources import WorkbenchSources
 
@@ -650,6 +650,7 @@ class WorkbenchTools:
             collection_ids=args.collection_ids,
             priorities=args.priorities,
             scope="selection" if payload.workbench_action == "reference" else args.scope,
+            titles_only=titles_only,
         )
         TaskContext(self.conversation).remember_sources(result["cases"])
         return result

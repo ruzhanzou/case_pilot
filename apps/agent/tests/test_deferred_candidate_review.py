@@ -99,6 +99,11 @@ def test_manual_review_checks_edited_and_reused_cases_without_rewriting_or_cross
         sources = [req.prompt, "设备首次登录"]
         assert "source_refs" not in payload["test_cases"][0]
         if result_type is PointSemanticChecks:
+            assert payload["review_version"] == "candidate_review_v1"
+            for row in payload["points"]:
+                for point in [row["point"], *row.get("additional_points", [])]:
+                    removed = {"source_refs", "feature_point_ids", "primary_feature_id"}
+                    assert removed.isdisjoint(point)
             assert payload["original_requirement_sources"] == sources
             assert payload["points"][0]["additional_points"][0]["id"] == "P-1"
             assert payload["test_cases"][0]["title"] == rows[0]["title"]
@@ -195,3 +200,61 @@ def test_invalid_manual_model_output_is_retryable_without_mutation(failure):
     with pytest.raises(StageContractError, match=failure):
         review_candidate_batch(req, SCRIPTED, stage, rows)
     assert rows == [snapshot("P-0")]
+
+
+def test_large_user_plan_keeps_global_constraints_without_repeating_other_batches():
+    from casepilot_agent.store import render_test_brief_markdown
+    from casepilot_agent.tasks import _generation_request
+
+    plan = request(100).confirmed_plan
+    description = "账号须事先通过短信完成注册"
+    plan["feature_points"][0]["description"] = description
+    plan["test_points"][-1]["scenario"] = description
+    brief = {"planning": plan, "constraints": ["所有场景重置时钟"]}
+    full = render_test_brief_markdown(1, brief)
+    payload = dict(
+        confirmed_test_brief=brief, confirmed_test_brief_version=1,
+        prompt="生成100条用例", markdown_content=full, confirmed_plan=plan,
+        conversation_id="chat", persist_cases=False, output_contract="case_batch_v2",
+    )
+    batches = {}
+
+    def stage(name, instruction, data, result_type, model_id):
+        if name == "test_case.generated":
+            batches[data["batch_start_index"]] = data
+        else:
+            assert data["markdown_content"] == full + extra
+        return execute(name, instruction, data, result_type, model_id)
+
+    for extra in ("", "\n另一条用户说明"):
+        req = _generation_request({**payload, "markdown_content": full + extra})
+        result = GenerationPipeline(SCRIPTED).run(req, context={}, answers={}, execute_stage=stage)
+        assert len(result.test_cases) == 100
+        assert "所有场景重置时钟" in batches[1]["confirmed_brief"]
+        assert description in str(batches[1])
+        assert batches[96]["points"][-1]["point"]["title"] == "登录场景99"
+        if extra:
+            assert batches[1]["confirmed_brief"] == full + extra
+        else:
+            assert "登录场景99" not in batches[1]["confirmed_brief"]
+
+
+def test_same_words_in_another_point_are_not_explicit_facts_for_this_point():
+    req = request(2)
+    req.defer_candidate_review = True
+    for item in req.confirmed_plan["test_points"]:
+        item.update(scenario="在登录页输入账号", objective="账号可见")
+    point = req.confirmed_plan["test_points"][0]
+    req.explicit_user_sources = [
+        ExplicitUserSource(text=point[field], point_id="P-0", source_version=1)
+        for field in ("scenario", "objective")
+    ]
+    batches = []
+
+    def stage(name, instruction, data, result_type, model_id):
+        if name == "test_case.generated":
+            batches.append(data)
+        return execute(name, instruction, data, result_type, model_id)
+
+    GenerationPipeline(SCRIPTED).run(req, context={}, answers={}, execute_stage=stage)
+    assert batches[0]["user_specified_slots"] == [1]

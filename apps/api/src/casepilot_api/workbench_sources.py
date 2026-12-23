@@ -8,6 +8,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import load_only
 
 from casepilot_api.candidate_scope import (
     CANDIDATE_HISTORY_ORDER,
@@ -67,7 +68,8 @@ class WorkbenchSources:
         self.db, self.account, self.conversation, self.payload = db, account, conversation, payload
 
     def query_assets(
-        self, search="", limit=30, offset=0, collection_ids=None, priorities=None, scope="space"
+        self, search="", limit=30, offset=0, collection_ids=None, priorities=None, scope="space",
+        *, titles_only=False,
     ):
         authorize(self.db, self.account, self.conversation)
         limit, offset = min(max(limit, 1), 100), max(offset, 0)
@@ -104,9 +106,22 @@ class WorkbenchSources:
             query = query.where(TestCaseRevision.title.icontains(search, autoescape=True))
         if priorities:
             query = query.where(TestCaseRevision.priority.in_(priorities))
+        if titles_only:
+            # The worker resolves the pinned revisions. Do not load full case bodies
+            # or count them against the model's page budget during scope discovery.
+            query = query.options(
+                load_only(TestCase.id, TestCase.case_key),
+                load_only(TestCaseRevision.id, TestCaseRevision.title),
+            )
         rows = list(self.db.execute(query.order_by(TestCase.id).offset(offset).limit(limit + 1)))
         cases = []
         for case, revision in rows[:limit]:
+            if titles_only:
+                cases.append({
+                    "ref": f"asset:{case.id}", "kind": "asset", "case_key": case.case_key,
+                    "version": str(revision.id), "snapshot": {"title": revision.title},
+                })
+                continue
             snapshot = {
                 key: deepcopy(getattr(revision, key))
                 for key in (

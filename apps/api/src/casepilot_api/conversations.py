@@ -3272,6 +3272,7 @@ def _start_action(
         }
         for item in payload.target_candidate_snapshots
     ]
+    canonical = dict(conversation.context).get("workbench_selection")
     if payload.target_case_ids:
         rows = db.execute(
             select(TestCase, TestCaseRevision)
@@ -3285,6 +3286,22 @@ def _start_action(
         indexed = {item.id: (item, revision) for item, revision in rows}
         if set(indexed) != set(payload.target_case_ids):
             raise HTTPException(status_code=404, detail="test_case_not_found")
+        memberships: dict[UUID, list[UUID]] = {case_id: [] for case_id in indexed}
+        if canonical:
+            for case_id, collection_id in db.execute(
+                select(
+                    CollectionCaseMembership.test_case_id,
+                    CollectionCaseMembership.collection_id,
+                )
+                .join(CaseCollection, CaseCollection.id == CollectionCaseMembership.collection_id)
+                .where(
+                    CollectionCaseMembership.test_case_id.in_(indexed),
+                    CaseCollection.space_id == conversation.space_id,
+                    CaseCollection.deleted_at.is_(None),
+                )
+                .order_by(CollectionCaseMembership.collection_id)
+            ):
+                memberships[case_id].append(collection_id)
         for case_id in payload.target_case_ids:
             test_case, revision = indexed[case_id]
             case_context.append(
@@ -3296,23 +3313,7 @@ def _start_action(
                         test_case,
                         prepared=(
                             revision,
-                            list(
-                                db.scalars(
-                                    select(CollectionCaseMembership.collection_id)
-                                    .join(
-                                        CaseCollection,
-                                        CaseCollection.id == CollectionCaseMembership.collection_id,
-                                    )
-                                    .where(
-                                        CollectionCaseMembership.test_case_id == test_case.id,
-                                        CaseCollection.space_id == conversation.space_id,
-                                        CaseCollection.deleted_at.is_(None),
-                                    )
-                                    .order_by(CollectionCaseMembership.collection_id)
-                                )
-                            )
-                            if dict(conversation.context).get("workbench_selection")
-                            else [conversation.collection_id],
+                            memberships[case_id] if canonical else [conversation.collection_id],
                             [],
                             None,
                         ),
@@ -3320,7 +3321,6 @@ def _start_action(
                 }
             )
 
-    canonical = dict(conversation.context).get("workbench_selection")
     if canonical:
         # Canonical projection and semantic selectors may order identical refs
         # differently; confirmation equality is about exact content, not ordering.

@@ -698,3 +698,137 @@ def test_bounded_review_guard_runs_before_http_and_never_retries(monkeypatch):
             model_id="auto",
         )
     assert turns == [1] and reserved == [1] and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "host,model,stage,fast",
+    [
+        (
+            "ark.cn-beijing.volces.com",
+            "doubao-seed-2.1-turbo",
+            "rewrite.constraints_validated",
+            True,
+        ),
+        ("ark.cn-beijing.volces.com", "other", "rewrite.constraints_validated", False),
+        (
+            "ark.volces.com.example.org",
+            "doubao-seed-2.1-turbo",
+            "rewrite.constraints_validated",
+            False,
+        ),
+        (
+            "ark.cn-beijing.volces.com",
+            "doubao-seed-2.1-turbo",
+            "test_case.semantics_checked",
+            False,
+        ),
+    ],
+)
+def test_review_responses_transport_sends_only_one_schema(monkeypatch, host, model, stage, fast):
+    from agents import Runner
+
+    from casepilot_agent.rewrite_review import RewriteChecks
+
+    async def run(agent, prompt, **kwargs):
+        assert "review_version" not in prompt
+        assert "JSON Schema:" not in agent.instructions
+        assert agent.output_type.output_type is RewriteChecks
+        expected = {"thinking": {"type": "disabled"}} if fast else {}
+        assert agent.model_settings.extra_body == expected
+        return SimpleNamespace(
+            final_output=RewriteChecks(checks=[]),
+            context_wrapper=SimpleNamespace(usage=SimpleNamespace()),
+        )
+
+    monkeypatch.setattr(Runner, "run", run)
+    provider = AgentsSdkProvider(
+        base_url=f"https://{host}/v1",
+        api_key="test-only",
+        model=model,
+        pro_model="quality",
+        local_model="local",
+        timeout=5,
+        api_type="responses",
+    )
+    provider.complete(
+        stage=stage,
+        instruction="只审阅",
+        payload={"review_version": "candidate_review_v1"},
+        result_type=RewriteChecks,
+        model_id="auto",
+    )
+
+
+def test_short_regeneration_first_attempt_keeps_full_repair_timeout(monkeypatch):
+    from agents import Runner
+
+    from casepilot_agent.rewrite_review import RegenerationBatch
+
+    deadlines = []
+
+    async def run(agent, *args, **kwargs):
+        deadlines.append(agent.model._client.timeout)
+        return SimpleNamespace(
+            final_output=RegenerationBatch(items=[]),
+            context_wrapper=SimpleNamespace(usage=SimpleNamespace()),
+        )
+
+    monkeypatch.setattr(Runner, "run", run)
+    provider = AgentsSdkProvider(
+        base_url="https://ark.cn-beijing.volces.com/v1", api_key="test-only",
+        model="doubao-seed-2.1-turbo", pro_model="quality", local_model="local",
+        timeout=240, api_type="responses",
+    )
+    for data in ({}, {"validation_feedback": {"1": "需要修正"}}, {"source": "x" * 12000}):
+        provider.complete(
+            stage="rewrite.batch", instruction="重新生成所有用例", payload=data,
+            result_type=RegenerationBatch, model_id="auto",
+        )
+    assert deadlines == [45, 90, 90]
+
+
+@pytest.mark.parametrize("variant", ["explicit", "derived", "repair", "reference"])
+def test_confirmed_text_batch_preserves_evidence_and_only_accelerates_explicit_inputs(
+    monkeypatch, variant
+):
+    import json
+
+    from agents import Runner
+
+    from casepilot_agent.compact_generation import ReviewContentBatch
+
+    data = {
+        "output_contract": "case_batch_v2",
+        "batch_count": 1,
+        "explicit_user_sources": ["已登录，点击退出", "会话失效"],
+        "user_specified_slots": [1],
+        "points": [{"slot": 1, "point": {"scenario": "已登录，点击退出", "objective": "会话失效"}}],
+    }
+    if variant == "repair":
+        data["validation_feedback"] = {"1": "缺少退出操作"}
+    elif variant == "derived":
+        data.pop("user_specified_slots")
+    elif variant == "reference":
+        data["reuse_modifications"] = [{"slot": 1}]
+
+    async def run(agent, prompt, **kwargs):
+        assert agent.output_type.output_type is ReviewContentBatch
+        assert json.loads(prompt)["input"] == data
+        assert "JSON Schema:" not in agent.instructions
+        fast = {"thinking": {"type": "disabled"}}
+        assert agent.model_settings.extra_body == (fast if variant == "explicit" else {})
+        return SimpleNamespace(
+            final_output=ReviewContentBatch(),
+            context_wrapper=SimpleNamespace(usage=SimpleNamespace()),
+        )
+
+    monkeypatch.setattr(Runner, "run", run)
+    provider = AgentsSdkProvider(
+        base_url="https://ark.cn-beijing.volces.com/v1", api_key="test-only",
+        model="doubao-seed-2.1-turbo", pro_model="quality", local_model="local",
+        timeout=90, api_type="responses",
+    )
+    provider.complete(
+        stage="test_case.generated", instruction="按已确认测试点生成用例", payload=data,
+        result_type=ReviewContentBatch, model_id="auto",
+    )

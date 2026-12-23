@@ -16,6 +16,7 @@ from casepilot_api.codex_execution_tools import CodexExecutionTools
 from casepilot_api.codex_formal_cases import (
     FORMAL_CASE_GUIDANCE,
     formal_case_tools,
+    full_regeneration_requested,
     with_asset_batches,
 )
 from casepilot_api.codex_knowledge_mcp import knowledge_mcp_tool
@@ -246,12 +247,14 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         bridge.db, bridge.conversation.id, limit=MAX_HISTORY_MESSAGES,
         exclude_message_id=bridge.durable_run.root_message_id,
     )
-    messages = [*compact_history(history), bridge.initial_observation(compact=True)]
+    workspace = bridge.initial_observation(compact=True)
+    messages = [*compact_history(history), workspace]
     from casepilot_api.design_lifecycle import observation
 
+    lifecycle = {}
     if bridge.conversation.collection_id:
-        messages.append({"role": "system_observation", "lifecycle": observation(
-            bridge.db, bridge.conversation)})
+        lifecycle = observation(bridge.db, bridge.conversation)
+        messages.append({"role": "system_observation", "lifecycle": lifecycle})
     flow = compact_flow(bridge.conversation, action)
     if action or flow:
         messages.append({"role": "system_observation", "requested_action": action, **flow})
@@ -361,6 +364,32 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         instructions = _BASE + _SHORTCUTS[action]
         if action in {"fill_gaps", "reference", "reference_excel", "generate"}:
             instructions += "\n" + drafts.design_instructions()
+    elif not continuation and not images and full_regeneration_requested(
+        payload, lifecycle, bridge.conversation.collection_id,
+    ):
+        # Scope only. The worker independently resolves the approved revisions and
+        # receives the user's relevant constraints, not this routing envelope.
+        messages = [
+            workspace,
+            {"role": "system_observation", "lifecycle": {
+                key: lifecycle[key] for key in ("formal_count", "pending_count", "ai_selected")
+            }},
+            {"role": "user", "content": payload.content},
+        ]
+        allowed = {"get_workspace_context", "query_assets", "select_assets", "prepare_rewrite"}
+        tools = with_asset_batches(
+            bridge, [tool for tool in tools if tool.name in allowed], regenerate=True,
+        )
+        instructions = _OPERATING_RULES + """
+Prepare a review of the requested existing formal cases in the current collection.
+Call query_assets(scope="current_collection", limit=100). Only a complete source_batch
+can identify this exact group. Clarify if absent, partial, conflicting or ambiguous.
+If needed call select_assets(action="replace", base_version=selection_version,
+sources=source_batch). Never widen a selection.
+Call prepare_rewrite with only the SAME sources token and latest selection.version as base_version.
+The worker reads the pinned cases. Stop after preparation and return kind=action,
+effect=prepare with its receipt. Use the user's language. Never claim changes were applied.
+"""
     else:
         instructions = _INSTRUCTIONS + FORMAL_CASE_GUIDANCE
         tools = with_asset_batches(bridge, tools)

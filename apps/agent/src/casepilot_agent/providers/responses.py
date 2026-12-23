@@ -1,5 +1,12 @@
 """Responses transport contract shared by API stages and worker generation."""
+
 from urllib.parse import urlsplit, urlunsplit
+
+from agents.exceptions import ModelBehaviorError
+
+
+class IncompleteResponseError(ModelBehaviorError, ValueError):
+    """Use the worker's bounded schema retries while preserving the API ValueError contract."""
 
 
 def responses_base_url(value: str) -> str:
@@ -24,6 +31,15 @@ def responses_model(*, model, openai_client):
             # These domain stages are non-streaming. A valid-looking partial
             # JSON document is still not a completed model result.
             status = getattr(response, "status", None)
+            if status == "incomplete":
+                details = getattr(response, "incomplete_details", None)
+                # Some compatible services omit the reason. Never retry a filtered response.
+                reason = (
+                    details.get("reason") if isinstance(details, dict)
+                    else getattr(details, "reason", None)
+                )
+                if reason in (None, "max_output_tokens"):
+                    raise IncompleteResponseError("provider_incomplete_response")
             if status is not None and status != "completed":
                 raise ValueError("provider_incomplete_response")
             return response

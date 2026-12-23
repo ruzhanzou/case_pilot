@@ -36,6 +36,17 @@ async def workspace(sandbox, monkeypatch):  # noqa: F811
 
     async def send(content, script, *, kind="action", effect="read"):
         class Server(ScriptedCodex):
+            def start_thread(self, **kwargs):
+                if content != "重新生成所有用例":
+                    return super().start_thread(**kwargs)
+                assert kwargs["ephemeral"] and kwargs["disable_environment"]
+                assert {t["name"] for t in kwargs["dynamic_tools"]} == {
+                    "get_workspace_context", "query_assets", "select_assets", "prepare_rewrite"
+                }
+                prepare = next(t for t in kwargs["dynamic_tools"] if t["name"] == "prepare_rewrite")
+                assert set(prepare["inputSchema"]["properties"]) == {"base_version", "sources"}
+                return "regeneration-thread"
+
             def run_turn(self, thread_id, text, *, on_tool, **_):
                 assert content in text
 
@@ -111,13 +122,19 @@ async def test_regenerate_fifteen_formal_cases_in_one_batch(workspace, monkeypat
 
     def rewrite(call):
         page = call("query_assets", scope="current_collection", limit=100)
-        assert len(page["cases"]) == 15 and all(r["snapshot"]["steps"] for r in page["cases"])
+        assert len(page["cases"]) == 15
+        assert all(set(row) == {"case_key", "title"} for row in page["cases"])
+        assert {r["case_key"] for r in page["cases"]} == {r["case_key"] for r in before}
         batch = page["source_batch"]
         selection = call("select_assets", base_version=page["selection_version"], sources=batch)
-        assert len(selection["selection"]["items"]) == 15
-        result = call("prepare_rewrite", base_version=selection["selection"]["version"],
-                      sources=batch, plan={"steps": ["重新生成"], "plan_actions": ["CASE_MODIFY"]})
+        assert selection["selection"]["count"] == 15 and "items" not in selection["selection"]
+        version = selection["selection"]["version"]
+        wrong = call("prepare_rewrite", base_version=version, sources=batch,
+                     plan={"steps": ["重新生成"], "plan_actions": ["CASE_GENERATE"]})
+        assert wrong["error_code"] == "invalid_tool_arguments" and not wrong["_receipt"]
+        result = call("prepare_rewrite", base_version=version, sources=batch)
         assert result["_receipt"], result
+        assert "operation_plan" not in result
 
     message = "重新生成所有用例"
     if real:
@@ -148,6 +165,73 @@ async def test_regenerate_fifteen_formal_cases_in_one_batch(workspace, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_full_regeneration_pins_a_hundred_long_cases_without_reading_bodies(
+    workspace, monkeypatch,
+):
+    w = workspace
+    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    added = await w.post(w.official + "/batch", {"cases": [
+        {
+            "case_key": f"AUTH-{i}",
+            "title": f"账号登录场景 {i} " + "验证" * 140,
+            "steps": [
+                {"action": f"输入账号 {i}", "expected": "账号显示正确"},
+                {"action": "输入密码", "expected": "密码以圆点显示"},
+                {"action": "点击登录", "expected": "进入首页"},
+            ],
+        }
+        for i in range(2, 101)
+    ]})
+    before = [w.asset, *added]
+
+    def read(call):
+        page = call("query_assets", scope="current_collection", limit=100)
+        assert page["truncated"] and page["has_more"] and "source_batch" not in page
+        assert all(row["snapshot"]["steps"] for row in page["cases"])
+
+    await w.send("查看正式用例", read)
+
+    def rewrite(call):
+        partial = call("query_assets", scope="current_collection", limit=99)
+        assert partial["has_more"] and "source_batch" not in partial
+        page = call("query_assets", scope="current_collection", limit=100)
+        assert not page["truncated"] and not page["has_more"]
+        assert sorted(page["cases"], key=lambda row: row["case_key"]) == sorted(
+            [{"case_key": row["case_key"], "title": row["title"]} for row in before],
+            key=lambda row: row["case_key"],
+        )
+        batch = page["source_batch"]
+        selected = call("select_assets", base_version=page["selection_version"], sources=batch)
+        assert selected["selection"]["count"] == 100
+        prepared = call("prepare_rewrite", base_version=selected["selection"]["version"],
+                        sources=batch)
+        assert prepared["_receipt"], prepared
+
+    from sqlalchemy import event
+
+    from casepilot_api.database import get_engine
+
+    membership_reads = []
+
+    def record(conn, cursor, statement, *args):
+        if "FROM collection_case_memberships" in statement:
+            membership_reads.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        turn = await w.send("重新生成所有用例", rewrite, effect="prepare")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(membership_reads) < 20, len(membership_reads)
+    assert turn["action"].get("change_set_id")
+    selected = (await w.state())["context"]["workbench_selection"]["items"]
+    assert {(row["case_id"], row["version"]) for row in selected} == {
+        (row["id"], row["current_revision_id"]) for row in before
+    }
+
+
+@pytest.mark.asyncio
 async def test_batch_cannot_expand_partial_results_or_cross_turns(workspace):
     w = workspace
     await w.post(w.official, {
@@ -159,7 +243,9 @@ async def test_batch_cannot_expand_partial_results_or_cross_turns(workspace):
     def read(call):
         for filters in ({"limit": 1}, {"offset": 1}, {"search": "登录成功"}, {"scope": "space"}):
             assert "source_batch" not in call("query_assets", **filters)
-        tokens.append(call("query_assets")["source_batch"])
+        page = call("query_assets")
+        assert all(row["snapshot"]["steps"] and row["version"] for row in page["cases"])
+        tokens.append(page["source_batch"])
 
     await w.send("查看正式用例", read)
 
@@ -428,3 +514,25 @@ async def test_named_reference_creates_a_separate_review_draft(workspace):
     assert reference["ref"] == "asset:" + w.asset["id"]
     assert reference["version"] == w.asset["current_revision_id"]
     assert (await w.client.get(w.official)).json() == [w.asset]
+
+
+def test_compact_regeneration_requires_standalone_full_scope():
+    from casepilot_api.codex_formal_cases import full_regeneration_requested
+    from casepilot_api.schemas import ConversationMessageCreate
+
+    lifecycle = {"formal_count": 3, "pending_count": 0, "ai_selected": 0}
+    cid = uuid4()
+    payload = ConversationMessageCreate(content="重新生成所有用例")
+    assert full_regeneration_requested(payload, lifecycle, cid)
+    for change in [{"pending_count": 1}, {"ai_selected": 2}, {"formal_count": 101}]:
+        assert not full_regeneration_requested(payload, {**lifecycle, **change}, cid)
+    for change in [
+        {"targets": [{"kind": "module", "module": "示例"}]},
+        {"targets": [{"kind": "case", "case_ids": [uuid4()]}]},
+        {"target_case_ids": [uuid4()]},
+        {"document_ids": [uuid4()]},
+        {"content": "不要重新生成所有用例"},
+        {"content": "重新生成用例"},
+    ]:
+        scoped = ConversationMessageCreate.model_validate({**payload.model_dump(), **change})
+        assert not full_regeneration_requested(scoped, lifecycle, cid)

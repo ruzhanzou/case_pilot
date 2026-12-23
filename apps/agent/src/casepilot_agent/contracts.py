@@ -319,6 +319,7 @@ class GenerationRequest(BaseModel):
     output_contract: str = "legacy"
     # Internal execution policy. A resumable workbench draft can be reviewed on demand.
     defer_candidate_review: bool = Field(default=False, exclude=True)
+    batch_brief: str | None = Field(default=None, exclude=True)
     confirmed_plan: dict[str, Any] = Field(default_factory=dict)
     prompt: str = Field(min_length=1, max_length=8000)
     prompt_origin: Literal["provided", "unknown"] = "provided"
