@@ -103,6 +103,12 @@ const tasks = await extensionRequest<Task[]>(spaceId, ["execution-tasks"], {
 
 发送消息时可用 `internal_project_id` 手动指定项目，传 `off` 取消并停用自动绑定，传 `auto` 恢复识别。省略则沿用对话设置。服务端独立保存项目身份，项目名称仅作为模型输入数据，不授予工具权限，也不能作为产品行为的证据。切换项目后需重新准备已失效的上下文。
 
+## 提供 Context 术语释义
+
+`enterprise/api/register.py` 可选导出 `context_terms: dict[str, str]`。键是名称或别名（最长 120 字符），值是简短释义（最长 400 字符），均不可为空白。只放整个部署可共用的词义，不放私有项目资料、阈值或凭据。空间权限仍由项目目录与资料接口管理。
+
+准备上下文时，服务端只匹配本次需求和用户补充，不按绑定的产品名称选择测试能力。匹配忽略大小写与连续空白，支持紧邻中文，排除嵌在其他英数字串中的名称。命中的释义随模型输入 `term_hints` 提供，帮助选择要问的问题。释义不作为验收规则来源，不触发额外模型调用。未安装扩展或没有匹配时省略该字段。更新词表后重启 API 和工作台 worker。
+
 ## 注册 Agent 只读工具
 
 `enterprise/api/register.py` 可单独导出 `router` 或 `agent_tools`，也可同时导出。后者是由 [EnterpriseReadTool](../apps/api/src/casepilot_api/extension_tools.py) 组成的列表或元组。入口按进程加载并缓存，变更后重新构建并重启 API 和工作台 worker。无入口时主线不增加工具。重名、类型错误和不合法的参数声明在加载时失败。

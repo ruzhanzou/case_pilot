@@ -78,6 +78,7 @@ async def test_only_server_binding_supplies_project(
         turn = await post(url, {"content": "讨论登录场景", **options})
         assert turn["user_message"]["content"] == "讨论登录场景"
         check_project(observed[-1])
+        assert "Ask only about blocking gaps" in observed[-1][0]
         assert ("User preference" in observed[-1][0]) == bool(options)
     await post(url, {"content": "继续", "internal_project_id": "off"})
     assert "internal_project" not in observed[-1][1]
@@ -90,6 +91,10 @@ async def test_pack_is_project_scoped_and_rebuildable(sandbox, observed):  # noq
     path = f"/conversations/{wid}"
     await post(path + "/messages", context_req("开启提醒", internal_project_id="fixture"))
     check_project(observed[-1])
+    assert "requested Context depth" in observed[-1][0]
+    assert "Ask only about blocking gaps" not in observed[-1][0]
+    assert "propose scenarios" not in observed[-1][0]
+    assert "New scenarios require design review" not in observed[-1][0]
     await post(path + "/messages", {
         "content": "按已确认需求生成", "workbench_action": "generate", "context_pack_version": 1,
     })
@@ -97,13 +102,19 @@ async def test_pack_is_project_scoped_and_rebuildable(sandbox, observed):  # noq
     other = (await post("/conversations", {"collection_id": collection}))["id"]
     path = f"/conversations/{other}"
     stale = (await client.get(path)).json()["context"]["context_pack"]
-    assert stale["status"] == "stale" and "review" not in stale
+    assert stale is None  # Other projects have neither an active pack nor a stale preview.
     denied = await client.post(path + "/messages", json={
         "content": "沿用", "workbench_action": "generate", "context_pack_version": 1,
     })
     assert denied.status_code == 409 and len(observed) == 2
-    await post(path + "/messages", context_req("另一个目标", version=1, context_restart=True))
+    await post(path + "/messages", context_req("另一个目标", version=0, context_restart=True))
     assert "internal_project" not in observed[-1][1]
+    await post(path + "/messages", context_req(
+        "新项目的目标", version=1, context_restart=True, internal_project_id="fixture",
+    ))
+    check_project(observed[-1])
+    assert observed[-1][1]["prior"] is None and observed[-1][1]["answers"] == []
+    assert observed[-1][1]["call_number"] == 1
 
 
 @pytest.mark.asyncio

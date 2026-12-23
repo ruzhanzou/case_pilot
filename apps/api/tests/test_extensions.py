@@ -11,7 +11,7 @@ from sqlalchemy import delete
 
 from casepilot_api.auth import router as auth_router
 from casepilot_api.database import get_session_factory
-from casepilot_api.extensions import PREFIX, install_extensions
+from casepilot_api.extensions import PREFIX, _registration, install_extensions
 from casepilot_api.models import Account, Space
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/enterprise/api/register.py"
@@ -54,6 +54,22 @@ def host(monkeypatch):
 def test_no_private_entry_is_a_noop(host, tmp_path):
     install_extensions(host, tmp_path / "register.py")
     assert host.openapi()["paths"] == {}
+    assert _registration(tmp_path / "register.py")[3] == {}
+
+
+def test_optional_context_terms_without_an_api_or_tools(host, tmp_path):
+    entry = tmp_path / "register.py"
+    entry.write_text("context_terms = {'Demo': 'A transcription feature'}")
+    assert _registration(entry) == (None, (), None, {"Demo": "A transcription feature"})
+    assert host.openapi()["paths"] == {}
+
+
+@pytest.mark.parametrize("invalid", ["[]", "{' ': 'word'}", "{'Demo': 5}", "{'Demo': 'x' * 401}"])
+def test_bad_term_registration_fails_at_startup(host, tmp_path, invalid):
+    entry = tmp_path / "register.py"
+    entry.write_text(f"context_terms = {invalid}")
+    with pytest.raises(TypeError, match="context_terms"):
+        install_extensions(host, entry)
 
 
 def test_bad_registration_fails_at_startup(host, tmp_path):

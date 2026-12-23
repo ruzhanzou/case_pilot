@@ -109,7 +109,7 @@ def _input(point):
     return {k: point[k] for k in Point.model_fields}
 
 
-def _design(snapshots, report, historical=False):
+def _design(snapshots, report, historical=False, *, from_context=False):
     points, specs = {}, []
     identities = {}
     for snapshot in snapshots:
@@ -120,9 +120,16 @@ def _design(snapshots, report, historical=False):
             report[k]["objective"] for k in snapshot.get("test_point_ids", []) if k in report
         ]
         trigger = next(step["action"] for step in steps if step.get("action", "").strip())
-        expected = next(
-            step["expected"] for step in reversed(steps) if step.get("expected", "").strip()
-        )
+        outcomes = [step["expected"] for step in steps if step.get("expected", "").strip()]
+        expected = outcomes[-1]
+        if from_context:
+            # A multi-stage requirement can have a separate assertion at each step.
+            # Keep the final outcome visible even when the summary hits the field limit.
+            summary = "\n".join(outcomes)
+            if len(summary) <= 2000:
+                expected = summary
+            elif len(expected) < 1997:
+                expected = summary[: 1997 - len(expected)] + "\n…\n" + expected
         ids = []
         for objective in targets or [snapshot.get("test_point")]:
             if not objective or objective.strip() == snapshot.get("title"):
@@ -140,7 +147,9 @@ def _design(snapshots, report, historical=False):
                     platform=(
                         snapshot.get("platform")
                         or " / ".join(
-                            dict.fromkeys(re.findall(r"Android|iOS|Windows|macOS|Web", objective))
+                            dict.fromkeys(
+                                re.findall(r"Android|iOS|Windows|Linux|macOS|Web", objective)
+                            )
                         )
                         or platform
                     )[:100],
@@ -156,7 +165,18 @@ def _design(snapshots, report, historical=False):
 def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, redesign=None):
     """The model supplies verification examples. Only a confirmed subset becomes a job."""
     plan = (job.output_payload.get("codex_phase_review") or {}).get("test_points", {})
-    points, specifications = _design(snapshots, plan)
+    review = (job.input_payload.get("context_pack") or {}).get("review", {})
+    platforms = {
+        item["text"] for item in review.get("details", []) if item["field"] == "platform"
+    }
+    if len(platforms) == 1:
+        platform = platforms.pop()
+        # Point titles need not repeat the platform already pinned in the confirmed Context.
+        snapshots = [
+            {**row, "platform": platform[:100]} if row.get("platform") in (None, "", "通用")
+            else row for row in snapshots
+        ]
+    points, specifications = _design(snapshots, plan, from_context=bool(review))
     provenance = {}
     if redesign:
         parent = db.scalar(

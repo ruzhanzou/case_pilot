@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+QWEN_ASR_MODEL = "Qwen/Qwen3-ASR-1.7B"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -50,6 +52,14 @@ class Settings(BaseSettings):
     )
     codex_image_enabled: bool = Field(
         default=False, validation_alias="CASEPILOT_CODEX_IMAGE_ENABLED",
+    )
+    transcription_url: str = Field(default="", validation_alias="CASEPILOT_TRANSCRIPTION_URL")
+    transcription_model: str = Field(
+        default=QWEN_ASR_MODEL, validation_alias="CASEPILOT_TRANSCRIPTION_MODEL",
+    )
+    qwen_asr_home: str = Field(default="", validation_alias="CASEPILOT_QWEN_ASR_HOME")
+    transcription_token: SecretStr = Field(
+        default=SecretStr(""), validation_alias="CASEPILOT_TRANSCRIPTION_TOKEN",
     )
     codex_voice_skill_root: str = Field(
         default="", validation_alias="CASEPILOT_CODEX_VOICE_SKILL_ROOT",

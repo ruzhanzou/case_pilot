@@ -361,6 +361,7 @@ test("connected tools are scoped, individually selectable and sent with the mess
   await lookup.click();
   await page.keyboard.press("Escape");
   await page.getByRole("switch", { name: "准备上下文" }).click();
+  await page.getByLabel("梳理深度").selectOption("deep");
   await trigger.click();
   await expect(dialog.getByLabel("用例生成策略")).toBeDisabled();
   await expect(lookup).toBeDisabled();
@@ -371,7 +372,7 @@ test("connected tools are scoped, individually selectable and sent with the mess
   await composer.press("Enter");
   expect((await next).postDataJSON()).toMatchObject({
     content: "请查找登录需求", enabled_tool_names: [], use_space_knowledge: false,
-    context_build_enabled: true,
+    context_build_enabled: true, context_depth: "deep",
   });
 });
 

@@ -32,13 +32,16 @@ def list_projects(db: Session, account_id: UUID, space_id: UUID) -> list[dict]:
     return [row.model_dump() for row in directory]
 
 
-def matches(projects: list[dict], text: str) -> list[dict]:
+def mentions(name: str, normalized_text: str) -> bool:
     # A name can touch Chinese text but must not be part of another Latin identifier.
+    token = re.escape(" ".join(name.lower().split()))
+    return bool(re.search(r"(?<![a-z0-9])" + token + r"(?![a-z0-9])", normalized_text))
+
+
+def matches(projects: list[dict], text: str) -> list[dict]:
     normalized = " ".join(text.lower().split())
     return [row for row in projects if any(
-        re.search(r"(?<![a-z0-9])" + re.escape(" ".join(name.lower().split())) + r"(?![a-z0-9])",
-                  normalized)
-        for name in (row["name"], *row["aliases"])
+        mentions(name, normalized) for name in (row["name"], *row["aliases"])
     )]
 
 

@@ -35,7 +35,7 @@ async def test_prepare_after_confirmation_and_replay(sandbox, monkeypatch, creat
     attach_server(monkeypatch, lambda text, _: calls.append(text) or review())
     body = {
         "content": "梳理会议提醒的需求", "client_request_id": str(uuid4()),
-        "context_build_enabled": True, "use_space_knowledge": False,
+        "context_build_enabled": True, "use_space_knowledge": False, "context_depth": "deep",
         "generation_strategy": "generate", "enabled_tool_names": [],
     }
     send = path + "/messages"
@@ -60,6 +60,7 @@ async def test_prepare_after_confirmation_and_replay(sandbox, monkeypatch, creat
     assert current["collection_id"] and (create or current["collection_id"] == collection)
     context = current["context"]
     assert context["context_build_enabled"] and context["active_view"] == "context"
+    assert context["context_pack"]["depth"] == "deep" and context["context_pack"]["rounds"] == 1
     assert context["context_pack"]["origin"] == turn["user_message"]["id"]
     assert len([m for m in current["messages"] if m["role"] == "user"]) == 1
     assert not current["candidates"] and not current["workflow_runs"]
@@ -67,7 +68,7 @@ async def test_prepare_after_confirmation_and_replay(sandbox, monkeypatch, creat
 
 
 @pytest.mark.asyncio
-async def test_prepare_keeps_existing_pack_and_can_be_cancelled(sandbox, monkeypatch):  # noqa: F811
+async def test_prepare_builds_independent_pack_and_can_be_cancelled(sandbox, monkeypatch):  # noqa: F811
     c, post, collection, _, wid = sandbox
     calls = []
     attach_server(monkeypatch, lambda text, _: calls.append(text) or review())
@@ -82,10 +83,12 @@ async def test_prepare_keeps_existing_pack_and_can_be_cancelled(sandbox, monkeyp
     assert not (await c.get(path)).json()["collection_id"]
     confirm = confirm_path(await post(path + "/messages", body))
     turn = await post(confirm, choice)
-    assert turn["action"]["type"] == "context_pack_exists" and len(calls) == 1
+    assert turn["action"]["type"] == "context_pack" and len(calls) == 2
     context = (await c.get(path)).json()["context"]
     assert context["active_view"] == "context" and context["context_build_enabled"]
-    assert context["context_pack"]["goal"] == "已有生成依据"
+    assert context["context_pack"]["goal"] == "另一份需求"
+    original = (await c.get(f"/conversations/{wid}")).json()["context"]["context_pack"]
+    assert original["goal"] == "已有生成依据"
 
 
 @pytest.mark.asyncio

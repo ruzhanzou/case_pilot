@@ -636,7 +636,7 @@ CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使�
 ### 在 Context 中组织生成依据
 
 升级已有环境时，在仓库根目录执行 `alembic -c apps/api/alembic.ini upgrade head`。
-迁移 `20261214_0042` 新增 `collection_context_packs`，按当前账号和用例集合保存最新版本。
+迁移 `20261223_0046` 已提供会话版本和设计关联。三档 Context 沿用现有 JSONB 和额度记录，无需额外迁移。
 集合的长期资料和当前会话的引用文件在右侧「Context」管理。输入框只保留待发附件。
 
 | 方式 | 操作 |
@@ -645,7 +645,7 @@ CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使�
 | 参考 Excel | 上传 XLSX 或 XLS，可同时上传本次需求。点「参考 Excel 生成」创建新候选，或开启需求梳理后点「用 Excel 构建上下文」。要导入原表时用「预览导入」。 |
 | 参考已有资产 | 点击「查询已有资产」，在对话中选择检索结果，也可在用例列表勾选目标，再选择「参考已有资产」。 |
 
-**「先梳理需求」（Context Build）默认关闭。** 在已打开的集合工作区，输入要求并点击「用例工作流 → 需求生成」，Codex 直接生成候选。参考 Excel 或已选用例也可以直接生成。
+**「先梳理需求」（Context Build）默认关闭。** 在已打开的集合工作区，输入要求并点击「用例工作流 → 需求生成」，Codex 直接进入测试设计。参考 Excel 或已选用例也可跳过梳理。
 
 如需指定条数，在「用例工作流 → 生成与找用例 → 本次新增」选 1–20 条，再点生成按钮。这里填的是新候选的数量。已有 2 条要补到 5 条，选择新增 3 条即可。选「自动」时按需求判断。普通聊天回车不带此设置。梳理需求时数量保留到按 Context 生成，成功后自动清空。资料不足时可补充需求或减少条数，不会把不符指定数量的批次写进候选列表。
 
@@ -653,22 +653,60 @@ CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使�
 
 上传 Excel 后可点「参考 Excel 生成」来写新用例。需要把原表存入集合时再点「预览导入」，在预览窗口填写可选信息并确认。
 
-在 Codex 新对话中，默认的「从需求新建」方式支持「准备上下文 / Context Prepare」。开启后发送需求，确认目标集合后先整理生成依据，核对后再生成候选。确认前可取消。目标集合已有生成依据时，保留原内容供核对或重新构建。
+在 `/workbench` 的 Codex 新对话中，选择「从需求新建」，打开「准备上下文」，发送需求后确认目标集合。已进入集合时，打开对话区「先梳理需求」。开关随会话保存。需求生成、参考 Excel、参考已有资产都可以单独选择梳理深度。
 
-已进入集合时，打开输入框上方的「先梳理需求」开关，输入需求并按回车。也可在右侧「Context」选择生成方式。开关随对话保存，Context Pack 随账号和集合保存。
+| 深度 | 什么时候追问 |
+| --- | --- |
+| 快速 | 核心目标、可执行的输入或可观察的结果仍不清楚时。 |
+| 标准（默认） | 还会确认影响关键分支、边界和异常的前置状态、输入时机与环境。 |
+| 深入 | 进一步核实与需求相关的声学条件、状态转换、失败恢复和组合风险。 |
 
-1. Context Builder 提取测试范围、已知规则、限制条件、明确排除项和待核对假设。有关键缺口且已打开「工具 → 搜索知识库」时，可查询当前空间已授权的知识库 MCP。无知识库、查询失败、没有结果或同一问题仍无法解决时，在对话中询问用户。已有信息够用时跳过提问。
-2. 需求梳理完成后工作区自动显示「生成依据」（Context Pack）。此时尚未生成测试点或候选用例。展开「需求与依据」可核对原始需求、补充回答、来源与检索线索。
-3. 点「按 Context 生成」或直接回车，系统使用当前版本生成候选并打开列表。在候选列表按测试点搜索，点击标题可查看步骤、预期与来源，↑ ↓ 连续切换，Esc 关闭。缺少测试点时，列表省略测试点一行。正式入库仍需人工确认。
+1. 每个新会话独立开始。通常一次说明一个平台，例如 Android、Windows 或 Linux。要沿用已确认的需求，打开右侧「Context → 历史版本与差异」，在同账号、项目和集合内选择「沿用」。之后发布的新版不会覆盖当前选择。
+2. Agent 先核对原文、用户补充和引用资料，再参考所选用例、Excel 和已开启且获授权的知识库。知识库结果仅提供线索。查询不可用、无结果或规则冲突时，在对话中提一个关键问题。点选后仍可编辑，也可以直接回答或选「暂不确定」。
+3. 在右侧查看测试目标、测试内容、业务规则与限制、测试范围、待补充项。点击来源可核对原文或补充记录。确认前可直接输入更正。此时尚未生成测试点或用例。
+4. 核对后点「按 Context 生成」进入测试设计，确认测试点后才创建候选。仍有缺口时，只有存在能独立验证的目标，才可以明确选择「仅设计已明确范围」。核心预期不清楚时暂停生成。关闭 Context 后保留版本历史，本轮直接生成不使用旧版需求。
 
-开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 后，每轮最多识别两张截图。截图用于核对可见名称、状态和数量，行为规则需要需求文档或用户说明。若「生成依据」提示截图未能读取，可在对话中补充关键信息。
+三档均为每次构建最多 15 次模型调用。首次分析、每次独立截图识别、工具结果复核和回答后的复核各计一次。普通文件读取、知识库查询、录音转写和查看版本不计。刷新或重复提交不会重置。第 13 次起集中解决阻塞项，第 15 次结束并保留缺口。需要调整深度、变更资料或重新开始时，点击「重新构建」开启新额度。
 
-外部知识库 MCP 结果仅作线索。每轮可检索一次或直接提问，总计最多 15 轮。达到上限仍有缺口时可重新构建。修改引用、附件或选择范围后，按提示重新构建。生成后可继续对话修改候选。关闭 Context 后保留先前记录，直接生成不附加 Pack。
+开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 后最多识别两张截图，补充时复用已读结果。截图用于核对可见名称、状态和数量，行为规则需要需求文档或用户说明。未读截图会在待补充区标明。
+
+**语音输入**　新对话和集合工作台的麦克风均支持点击录音、停止并转写、取消和编辑。最长 2 分钟、8 MB。转写结果追加到输入框，手动确认发送。未配置服务或转写失败时可继续输入文字。
+
+ASR 默认使用 [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)。配置下方任一方式并重启 API。浏览器通过 HTTPS 或 localhost 访问并允许麦克风权限。Qwen 模式会在浏览器内把录音转换为 16 kHz 单声道 PCM16 WAV。CasePilot 不持久化原始录音。
+
+<details>
+<summary>配置本地 Qwen3-ASR 或远程转写服务</summary>
+
+**本地 CPU**　在 API 所在的机器上编译 [qwen-asr](https://github.com/antirez/qwen-asr/tree/924694251d9e0f18e5d86bbd06aa3ab5f870002d)，macOS 使用 Accelerate，Linux 需 OpenBLAS。下例在独立目录构建，1.7B 权重约 4.7 GB。
+
+```sh
+git clone https://github.com/antirez/qwen-asr.git
+cd qwen-asr
+git checkout 924694251d9e0f18e5d86bbd06aa3ab5f870002d
+make blas
+bash download_model.sh --model large --dir model
+pwd
+```
+
+在仓库根目录 `.env.local` 中设置 `CASEPILOT_QWEN_ASR_HOME` 为上一步输出的绝对路径。该目录应包含可执行文件 `qwen_asr`、子目录 `model/` 下的权重分片、`vocab.json` 和 `merges.txt`。如使用容器，需在容器内配置适用的程序和路径。音频经标准输入传递，每个 API 进程同时运行一次本地识别。设置本地目录后优先使用本地模型，失败时不会把录音转发到远程服务。
+
+**远程服务**　清空 `CASEPILOT_QWEN_ASR_HOME`。使用[支持 Qwen3-ASR 的 vLLM](https://github.com/vllm-project/recipes/blob/main/Qwen/Qwen3-ASR.md) 时，可在安装了音频依赖的推理主机运行 `vllm serve Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 8091`。若服务与 API 共享回环网络，配置如下。
+
+```dotenv
+CASEPILOT_TRANSCRIPTION_URL=http://127.0.0.1:8091/v1/audio/transcriptions
+CASEPILOT_TRANSCRIPTION_MODEL=Qwen/Qwen3-ASR-1.7B
+```
+
+跨机器访问使用完整 HTTPS 地址。服务端可配置 `CASEPILOT_TRANSCRIPTION_TOKEN` 作为 Bearer 令牌。上游接收 multipart 字段 `file`、`model`，返回 `{"text":"转写结果"}`。使用其他模型时按实际部署名修改 `CASEPILOT_TRANSCRIPTION_MODEL`。部署前请核对转写服务的音频留存设置。
+
+[浏览器真模型验收](apps/web/e2e/dictation-live.spec.ts)使用隔离的 Web 和 API。设置 `CASEPILOT_E2E_BASE_URL`、`CASEPILOT_E2E_API_URL`，并把 `CASEPILOT_QWEN_ASR_TEST_WAV` 指向一段包含「打开音乐」的合成普通话 WAV 文件绝对路径。运行 `pnpm --dir apps/web exec playwright test e2e/dictation-live.spec.ts`。测试将该音频作为麦克风输入，检查转写和编辑，避免自动发送。
+
+</details>
 
 示例需求为「参考 Excel 的用例格式，已开启主题提醒并配置『火车换乘』，现场说出该主题只提醒一次，也要测试音箱回放」。
-若 Agent 询问回放规则，补充「只有外置音箱回放同一句话时不触发提醒」。核对两条规则后即可生成候选。
-[Context Pack 浏览器测试](apps/web/e2e/context-pack.spec.ts)覆盖 Excel 引用及两种开关状态。
-[真实模型回归](apps/web/e2e/context-live.spec.ts)使用合成单据需求，分别检查追问后生成和直接生成。运行时使用隔离数据库、可调用真实模型的 Codex App Server 和未配置知识库 MCP 的测试空间，另设 `CASEPILOT_CONTEXT_LIVE=1`。该测试会发起真实模型请求。
+若 Agent 询问回放规则，补充「只有外置音箱回放同一句话时不触发提醒」。核对两条规则后即可进入测试设计。
+[Context Pack 浏览器测试](apps/web/e2e/context-pack.spec.ts)覆盖 Excel 引用、深度切换、会话复用、开关状态和模拟录音转写。
+[真实模型回归](apps/web/e2e/context-live.spec.ts)使用合成的 Android 语音插话和单据复签需求，检查追问、平台传递、关闭 Context 的直接生成和测试设计确认。运行时使用隔离数据库、可调用真实模型的 Codex App Server 和未配置知识库 MCP 的测试空间，另设 `CASEPILOT_CONTEXT_LIVE=1`。该测试会发起真实模型请求。
 
 <details>
 <summary>用本地模拟模型复现示例</summary>

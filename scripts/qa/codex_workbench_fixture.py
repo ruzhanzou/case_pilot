@@ -39,6 +39,18 @@ def review(inputs):
         facts.append("只有音箱回放时不触发提醒。")
     return message(
         scope="会议中的主题提醒",
+        details=[
+            {"field": "utterance", "text": "火车换乘", "source": "goal"},
+            {"field": "expected", "text": "现场发言仅提醒一次", "source": "goal"},
+        ],
+        verified_scope="现场主题提醒" if answered else "",
+        gaps=[] if answered else [{
+            "key": "replay", "priority": "blocking", "description": "外置音箱回放规则",
+            "conflict": False,
+        }],
+        options=[] if answered else ["触发提醒", "不触发提醒"],
+        fact_sources=["goal", "answer:1"] if answered else ["goal"],
+        constraint_sources=["goal"],
         facts=facts,
         constraints=["已开启主题提醒，已配置主题「火车换乘」。"],
         exclusions=[],

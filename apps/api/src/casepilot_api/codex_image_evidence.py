@@ -71,7 +71,7 @@ def _prepare_image(data, mime_type, destination):
         raise HTTPException(422, "codex_image_invalid_or_unsupported") from None
 
 
-def _observe(settings, data, mime_type):
+def _observe(settings, data, mime_type, *, before_model=None):
     with TemporaryDirectory(prefix="casepilot-vision-") as directory:
         path = Path(directory) / "screenshot.png"
         _prepare_image(data, mime_type, path)
@@ -94,6 +94,8 @@ def _observe(settings, data, mime_type):
                         "Keep the observation concise. Quote visible labels exactly. Use no tools."
                     ),
                 )
+                if before_model:
+                    before_model()
                 result = server.run_turn(
                     thread, "Inspect this screenshot.", local_images=(path,),
                     output_schema=_Observation.model_json_schema(),
@@ -109,6 +111,7 @@ class CodexImages:
         self.observed = {}
         self.manifests = {}
         self.read_count = 0
+        self.before_model = None
 
     def _available(self):
         bridge = self.bridge
@@ -151,7 +154,10 @@ class CodexImages:
             return {"error_code": "codex_image_invalid_or_unsupported"}
         data = _checked_image(self.settings, document)
         self.read_count += 1
-        observation = _observe(self.settings, data, doc["mime_type"])
+        observation = _observe(
+            self.settings, data, doc["mime_type"],
+            **({"before_model": self.before_model} if self.before_model else {}),
+        )
         if self._available().get(doc_id) != entry:
             raise HTTPException(409, "reference_context_changed")
         locator = "screenshot_model_observation"

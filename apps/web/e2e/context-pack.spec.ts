@@ -64,6 +64,10 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await expect(context).toContainText("Context Build 已关闭");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const depth = page.locator(".principle-chat").getByLabel("梳理深度");
+  await expect(depth).toHaveValue("standard");
+  await context.getByRole("button", {name: "深入", exact: true}).click();
+  await expect(depth).toHaveValue("deep");
   await context.getByRole("button", { name: /参考 Excel/ }).click();
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
@@ -87,13 +91,19 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await textarea.fill("参考表格的用例格式，准备会议主题提醒用例。已开启提醒并配置「火车换乘」，现场说出该主题只提醒一次。也要测试音箱回放。");
   const building = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await composer.getByRole("button", { name: "用 Excel 构建上下文" }).click();
-  expect((await building).postDataJSON()).toMatchObject({ workbench_action: "build_context", context_mode: "excel" });
+  expect((await building).postDataJSON()).toMatchObject({ workbench_action: "build_context", context_mode: "excel", context_depth: "deep" });
   await expect(context).toContainText("等待补充");
   await expect(page.locator(".principle-chat")).toContainText("context-builder");
   await page.screenshot({ path: info.outputPath("question.png") });
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(textarea).toHaveValue("");
+  await expect(depth).toHaveValue("deep");
+  await expect(context).toContainText("1 / 15");
+  await page.getByRole("button", { name: "触发提醒", exact: true }).click();
+  await page.getByRole("button", { name: "不触发提醒", exact: true }).click();
+  await expect(textarea).toHaveValue("不触发提醒");
+  await expect(context).toContainText("1 / 15");
   const flow = page.getByRole("region", { name: "用例操作" });
   const tools = page.getByRole("button", { name: "工具", exact: true });
   await tools.click();
@@ -116,6 +126,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(answerBody.workbench_action).toBe("build_context");
   expect(answerBody).not.toHaveProperty("requested_case_count");
   await expect(context).toContainText("v2 · 待核对");
+  await expect(context).toContainText("2 / 15");
   await expect(context).toContainText("将确认版本并进入测试设计");
   await expect(context).toContainText("外置音箱回放");
   const state = async () => (await page.request.get(api + url)).json();
@@ -123,17 +134,17 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(preview.candidates).toHaveLength(0);
   expect(preview.context.context_pack.review.test_points).toBeUndefined();
   await page.screenshot({ path: info.outputPath("pack.png") });
-  await expect(clearCount).toBeVisible();
+  await expect(page.locator(".principle-messages")).toContainText("新增 2 条候选");
   const generating = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
   await context.getByRole("button", { name: "按 Context 生成", exact: true }).click();
   expect((await generating).postDataJSON()).toMatchObject({
     workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
   });
-  await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "测试设计", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /^确认并生成候选/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(2);
-  await expect(clearCount).toHaveCount(0);
+  await expect(page.locator(".principle-messages")).not.toContainText("下次生成 · 新增 2 条候选");
   await expect(page.locator(".principle-case-area")).toContainText("外置音箱单独回放不触发主题提醒");
   const saved = await state();
   expect(saved.candidates).toHaveLength(2);
@@ -162,8 +173,44 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(body.workbench_action).toBe("generate");
   expect(body).not.toHaveProperty("requested_case_count");
   expect(body.context_pack_version).toBeUndefined();
+  await expect(page.getByRole("button", {name: "测试设计", exact: true})).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", {name: /^确认并生成候选/}).click();
   await expect(page.locator(".principle-case-area")).toContainText("录音回放");
   expect(conflicts).toEqual([]);
+});
+
+test("corrections share the budget and a new chat only reuses a confirmed version by choice", async ({ page }) => {
+  const { api, collection, textarea } = await setupContext(page);
+  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "Context Build" });
+  const context = page.getByLabel("Context Pack", { exact: true });
+  await toggle.click();
+  await textarea.fill("会议中已开启火车换乘提醒，现场说出该主题只提醒一次。还要测试音箱回放。");
+  await textarea.press("Enter");
+  await expect(context).toContainText("v1 · 等待补充");
+  await page.getByRole("button", { name: "不触发提醒", exact: true }).click();
+  await textarea.press("Enter");
+  await expect(context).toContainText("v2 · 待核对");
+  await textarea.fill("补充，回放来自外置音箱。");
+  await expect(context.getByRole("button", { name: "更新当前 Context" })).toBeEnabled();
+  await textarea.press("Enter");
+  await expect(context).toContainText("v3 · 待核对");
+  await expect(context).toContainText("3 / 15");
+  await context.getByRole("button", { name: "确认共享版本 V3" }).click();
+  await expect(context).toContainText("共享需求 · V3");
+  const fresh = await page.request.post(api + "/conversations", { data: { collection_id: collection.id } });
+  const chat = await fresh.json();
+  expect(chat.context.context_pack).toBeNull();
+  await page.goto("/workbench/conversations/" + chat.id);
+  await toggle.click();
+  await expect(context).toContainText("0 / 15");
+  await context.locator("summary").filter({ hasText: "历史版本与差异" }).click();
+  await context.getByRole("button", { name: "沿用 V3" }).click();
+  await expect(context).toContainText("v3 · 待核对");
+  await expect(context).toContainText("3 / 15");
+  await page.reload();
+  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await expect(context).toContainText("v3 · 待核对");
+  expect((await (await page.request.get(api + "/conversations/" + chat.id)).json()).messages).toHaveLength(0);
 });
 
 test("file shortcut waits for autosave, then revises only the checked draft", async ({ page }) => {
@@ -199,7 +246,7 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     await expect(input).toBeDisabled();
     expect(messages).toEqual([]);
   } finally { release(); }
-  await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "测试设计", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /^确认并生成候选/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await openCaseView(page, "list", "drafts");
@@ -222,4 +269,74 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
   expect(messages[1].content).toBe(change);
   expect(messages[1]).not.toHaveProperty("workbench_action");
   expect(conflicts).toEqual([]);
+});
+
+test("both composers record editable drafts, cancel and preserve text on failure", async ({page}) => {
+  let calls = 0;
+  await page.addInitScript(() => {
+    // Exercise the browser's actual recorder without opening the machine's microphone.
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext();
+      const oscillator = audio.createOscillator();
+      const target = audio.createMediaStreamDestination();
+      oscillator.connect(target);
+      oscillator.start();
+      await audio.resume();
+      return target.stream;
+    };
+  });
+  await page.route("**/generation-models**", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), dictation_available: true, dictation_format: "wav16"}});
+  });
+  await page.route("**/dictation", async route => {
+    expect(route.request().headers()["content-type"]).toBe("audio/wav");
+    const wav = new Uint8Array(route.request().postDataBuffer()!);
+    const header = new DataView(wav.buffer);
+    expect(new TextDecoder().decode(wav.subarray(0, 4))).toBe("RIFF");
+    expect(new TextDecoder().decode(wav.subarray(8, 12))).toBe("WAVE");
+    expect(header.getUint16(22, true)).toBe(1);
+    expect(header.getUint32(24, true)).toBe(16000);
+    expect(header.getUint16(34, true)).toBe(16);
+    expect(header.getUint32(40, true)).toBe(wav.length - 44);
+    expect(wav.length).toBeGreaterThan(16000);
+    calls++;
+    await route.fulfill(calls % 2 ? {json: {text: "停止播报"}} : {status: 502, json: {detail: "dictation_failed"}});
+  });
+  const {url, api} = await setupContext(page);
+  for (const landing of [false, true]) {
+    if (landing) {
+      await page.goto("/workbench");
+      await page.getByRole("switch", { name: "准备上下文" }).click();
+      await expect(page.getByLabel("梳理深度")).toHaveValue("standard");
+      await page.getByLabel("梳理深度").selectOption("quick");
+    }
+    const composer = page.locator(landing ? ".new-conversation__composer" : ".principle-composer");
+    const input = composer.locator("textarea");
+    await input.fill("Android");
+    const record = composer.getByRole("button", {name: "语音输入"});
+    const stop = composer.getByRole("button", {name: "停止并转写"});
+    await record.click();
+    await expect(stop).toBeVisible();
+    await expect(composer.locator('[type="submit"]')).toBeDisabled();
+    await composer.getByRole("button", {name: "取消录音或转写"}).click();
+    await expect(input).toHaveValue("Android");
+    await record.click();
+    await expect(stop).toContainText("0:01");
+    await stop.click();
+    await expect(input).toHaveValue("Android\n停止播报");
+    await input.fill("保留文字");
+    await record.click();
+    await expect(stop).toContainText("0:01");
+    await stop.click();
+    await expect(composer.getByRole("alert")).toContainText("转写失败");
+    await expect(input).toHaveValue("保留文字");
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Denied", "NotAllowedError"); };
+    });
+    await record.click();
+    await expect(composer.getByRole("alert")).toContainText("录音权限");
+  }
+  expect(calls).toBe(4);
+  expect((await (await page.request.get(api + url)).json()).messages).toHaveLength(0);
 });

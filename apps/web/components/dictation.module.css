@@ -1,0 +1,7 @@
+.capture { display: inline-flex; align-items: center; color: #465768; gap: 2px; }
+.capture button, .capture button.mic { display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-size: 12px; height: 32px; min-width: 30px; padding: 0 6px; border: 0; background: transparent; color: inherit; border-radius: 7px; cursor: pointer; }
+.capture button:hover:enabled { background: #edf3f7; }
+.capture .mic:has(time) { color: #ae352a; background: #fff2ef; font-variant-numeric: tabular-nums; }
+.capture .error { display: flex; align-items: center; color: #8f3827; font-size: 12px; line-height: 1.5; padding-left: 5px; white-space: normal; }
+.capture:has(.error) { flex-basis: 100%; }
+:global(.new-conversation__composer) footer:has(.capture) { flex-wrap: wrap; }

@@ -13,6 +13,8 @@ export type ToolCapabilities = {
   spaceId?: string;
   agent?: boolean;
   knowledge: boolean;
+  dictation?: boolean;
+  dictationFormat?: GenerationModelsDto["dictation_format"];
   tools: ConversationTool[];
   projects?: GenerationModelsDto["internal_projects"];
   failed?: boolean;
@@ -22,6 +24,8 @@ export function toolCapabilities(spaceId: string | undefined, result?: Generatio
   return {
     spaceId,
     agent: result?.workbench_agent_enabled,
+    dictation: result?.dictation_available,
+    dictationFormat: result?.dictation_format,
     // Ordinary generation uses the local index. Codex reports the authorized MCP explicitly.
     knowledge: !!result && (result.knowledge_search_available ??
       !result.models.some(model => model.provider === "Codex App Server")),

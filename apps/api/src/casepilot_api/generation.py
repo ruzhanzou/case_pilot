@@ -19,6 +19,7 @@ from casepilot_api.auth import CurrentAccount, require_space_membership
 from casepilot_api.candidate_scope import active_candidate_scope
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
+from casepilot_api.dictation import capabilities as dictation_capabilities
 from casepilot_api.extension_tools import available_tools
 from casepilot_api.knowledge_access import source_access_filter
 from casepilot_api.models import (
@@ -82,6 +83,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": True,
+            **dictation_capabilities(),
             "available_tools": tools,
             "internal_projects": projects,
             "knowledge_search_available": available,
@@ -91,6 +93,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": settings.workbench_agent_enabled,
+            **dictation_capabilities(),
             "available_tools": tools,
             "internal_projects": projects,
             "models": [
@@ -133,6 +136,7 @@ def list_generation_models(
     return {
         "default_model_id": default_model_id,
         "workbench_agent_enabled": settings.workbench_agent_enabled,
+        **dictation_capabilities(),
         "available_tools": tools,
         "internal_projects": projects,
         "models": models,

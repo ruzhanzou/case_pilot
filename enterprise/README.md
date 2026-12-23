@@ -18,6 +18,12 @@ PYTHONPATH=apps/api/src:apps/agent/src .venv/bin/python -m enterprise.api.featur
 
 [API 注册](api/register.py) 导出 [internal_projects](api/features/internal_projects/service.py)。开启工作台 Agent 后，`GET /api/v1/generation-models?space_id=<空间 UUID>` 的 `internal_projects` 仅返回当前成员在该空间的项目。安装代码后重启 API 与工作台 worker，并重新构建 Web。可在隔离数据库上运行 `PYTHONPATH=apps/api/src:apps/agent/src .venv/bin/python -m pytest -q enterprise/tests/api/test_internal_projects.py` 验证安装、空间权限和接口。
 
+### VoiceAI 需求梳理
+
+在新对话或集合工作台开启 Context Build，输入需求。[术语表](api/features/internal_projects/context.py) 仅解释用户明确提到的缩写，如 SDZ 对应的说话人分段结果（每段的 speakerId、开始时间与结束时间）。不按产品名绑定流程。声源、声音用途、预期产物和判定口径由通用技能根据本次需求梳理。
+
+词表经 [API 入口](api/register.py) 注册，在部署内共用，不能加入有空间权限限制的资料。变更后重启 API 和工作台 worker。运行 `PYTHONPATH=apps/api/src:apps/agent/src .venv/bin/python -m pytest -q enterprise/tests/api/test_voice_context_terms.py` 检查术语与别名匹配。
+
 ## 用例资产与 FR 关系
 
 点击侧栏第三项叠层图标进入「用例资产」。`/cases` 默认显示「全部」，按最近更新时间倒序排列。FR 和 Other 分类可分别通过 `/cases/views/fr` 和 `/cases/views/other` 访问。旧书签 `/case-relations` 和 `/case-relations/other` 仍可打开相应分类。侧栏保留独立的 Playlist 和执行任务入口。

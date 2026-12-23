@@ -48,6 +48,14 @@ def review(question="", query=""):
         constraints=["已配置主题"],
         exclusions=[],
         assumptions=[],
+        details=[
+            dict(field="trigger", text="说出主题", source="goal"),
+            dict(field="expected", text="提醒", source="goal"),
+        ],
+        fact_sources=["goal"], constraint_sources=["goal"], options=[],
+        gaps=[dict(key=query or question, priority="blocking", description=question,
+                   conflict=False)] if question else [],
+        verified_scope="" if question else "会议提醒",
         question=question,
         query=query,
     )
@@ -138,9 +146,12 @@ async def test_context_distinguishes_dense_screenshot_from_unread_files(
     assert tasks.index_knowledge_source.run(upload.json()["source"]["id"])["status"] == "ready"
 
     observations = iter(["Navigation " * 45 + "任务 A", ""])
-    monkeypatch.setattr(vision, "_observe", lambda *_: vision._Observation(
-        visible=next(observations), uncertainty="",
-    ))
+
+    def observe(*_, before_model):
+        before_model()
+        return vision._Observation(visible=next(observations), uncertainty="")
+
+    monkeypatch.setattr(vision, "_observe", observe)
 
     def respond(text, call):
         data = json.loads(text.split("Input data:\n")[-1])
@@ -151,6 +162,7 @@ async def test_context_distinguishes_dense_screenshot_from_unread_files(
     attach_server(monkeypatch, respond)
     await post(path + "/messages", context_req("核对截图中的任务名"))
     pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["rounds"] == 3
     assert len(pack["sources"]) == 1 and pack["sources"][0]["locator"] == "screenshot"
     assert sorted([pack["sources"][0]["label"], *pack["unread_images"]]) == [
         "screen-0.png", "screen-1.png", "screen-2.png"
@@ -242,7 +254,7 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path, template
     assert "测试点" not in second["assistant_message"]["content"]
     state = (await c.get(path)).json()
     pack = state["context"]["context_pack"]
-    assert pack["version"] == 2 and pack["rounds"] == 1
+    assert pack["version"] == 2 and pack["rounds"] == 2
     assert pack["review"]["constraints"] == ["已配置主题"]
     assert "test_points" not in pack["review"]
     assert {ref["label"] for ref in pack["sources"]} == {"examples.xlsx", "rules.txt"}
@@ -342,7 +354,7 @@ async def test_unresolved_mcp_gap_asks_once(sandbox, monkeypatch, result):  # no
     ))
     attach_server(monkeypatch, lambda *_: review("重放是否提醒？", "重放提醒"))
     path = f"/conversations/{wid}"
-    msg = await post(path + "/messages", context_req("测试会议提醒"))
+    msg = await post(path + "/messages", context_req("测试会议提醒", use_space_knowledge=True))
     assert msg["action"]["status"] == "waiting"
     assert "重放是否提醒" in msg["assistant_message"]["content"]
     assert calls == ["重放提醒"]
@@ -380,13 +392,15 @@ async def test_context_mcp_loop(sandbox, monkeypatch, limit):  # noqa: F811
         )
 
     attach_server(monkeypatch, respond)
-    first = await post(f"/conversations/{wid}/messages", context_req("整理产品需求"))
+    first = await post(
+        f"/conversations/{wid}/messages", context_req("整理产品需求", use_space_knowledge=True),
+    )
     assert first["action"]["status"] == ("limited" if limit else "ready"), first["action"]
-    assert len(calls) == (15 if limit else 2)
+    assert len(calls) == (14 if limit else 2)
     fresh = await post("/conversations", {"collection_id": collection})
     assert fresh["context"]["context_pack"] is None
     pack = (await c.get(f"/conversations/{wid}")).json()["context"]["context_pack"]
-    assert pack["rounds"] == len(calls)
+    assert pack["rounds"] == len(calls) + 1
     assert pack["lookups"][-1]["titles"] == ["指南"]
     assert not fresh["candidates"]
     if limit:
@@ -398,16 +412,20 @@ async def test_context_mcp_loop(sandbox, monkeypatch, limit):  # noqa: F811
 async def test_human_questions_stop_after_fifteen(sandbox, monkeypatch):  # noqa: F811
     c, post, _, _, wid = sandbox
     monkeypatch.setattr(get_settings(), "codex_knowledge_mcp_url", "")
-    attach_server(monkeypatch, lambda *_: review("仍缺少哪些信息？"))
+    questions = iter(f"第 {i} 项的预期行为是什么？" for i in range(15))
+    attach_server(monkeypatch, lambda *_: review(next(questions)))
     path = f"/conversations/{wid}"
-    for index in range(16):
+    for index in range(15):
         msg = await post(path + "/messages", context_req(f"补充 {index}", index))
-        assert msg["action"]["status"] == ("waiting" if index < 15 else "limited")
+        assert msg["action"]["status"] == ("waiting" if index < 14 else "limited")
     state = (await c.get(path)).json()
     pack = state["context"]["context_pack"]
-    assert pack["rounds"] == len(pack["answers"]) == 15
+    assert pack["rounds"] == 15 and len(pack["answers"]) == 14
+    assert pack["review"]["question"] == ""
     assert not state["candidates"]
     assert "15 轮上限" in msg["assistant_message"]["content"]
+    denied = await c.post(path + "/messages", json=context_req("继续", 15))
+    assert denied.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -523,7 +541,14 @@ async def test_context_mcp_http_and_redis(sandbox, monkeypatch):  # noqa: F811
     attach_server(monkeypatch, respond)
     async with local_mcp(receiver) as url:
         monkeypatch.setattr(cfg, "codex_knowledge_mcp_url", url)
-        result = await post(f"/conversations/{wid}/messages", context_req("会议提醒"))
+        result = await post(
+            f"/conversations/{wid}/messages", context_req("会议提醒", use_space_knowledge=True),
+        )
     assert lookups == ["现场规则", "外部录音规则"]
     assert result["action"]["status"] == "ready"
-    assert result["action"]["rounds"] == 2
+    assert result["action"]["rounds"] == 3
+    pack = (await c.get(f"/conversations/{wid}")).json()["context"]["context_pack"]
+    assert pack["lookups"][0]["references"] == [
+        {"title": "主题提醒规则", "locator": "L2", "revision": "v1"},
+    ]
+    assert "仅现场发言触发提醒" not in json.dumps(pack, ensure_ascii=False)

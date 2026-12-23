@@ -279,6 +279,8 @@ export type GenerationModelsDto = {
   default_model_id: AgentModelId;
   models: GenerationModelDto[];
   knowledge_search_available?: boolean;
+  dictation_available?: boolean;
+  dictation_format?: "wav16" | "native";
   workbench_agent_enabled?: boolean;
   available_tools?: ConversationTool[];
   internal_projects?: InternalProject[];
@@ -1416,6 +1418,16 @@ export function changeDesign(id: string, collection: string, version: number, ch
   });
 }
 
+export function transcribeAudio(space: string, audio: Blob, signal: AbortSignal): Promise<{text: string}> {
+  return apiRequest(`/api/v1/spaces/${space}/dictation`, {
+    method: "POST", headers: { "Content-Type": audio.type }, body: audio, signal,
+  });
+}
+
+export function reuseContext(id: string, version: number, current: number): Promise<ConversationDto> {
+  return apiRequest(`/api/v1/workspaces/${id}/context/${version}/reuse?current_version=${current}`, { method: "POST" });
+}
+
 export function publishContext(id: string, version: number): Promise<ConversationDto> {
   return apiRequest("/api/v1/workspaces/" + id + "/context/" + version + "/publish", { method: "POST" });
 }
@@ -1647,10 +1659,20 @@ export function cancelWorkbenchAgentRun(conversationId: string, requestId: strin
 }
 
 export type ContextMode = "requirement" | "excel" | "assets";
+export type ContextDepth = "quick" | "standard" | "deep";
+export type ContextDetailField = "product" | "feature" | "fr" | "platform" | "version" | "initial_state" |
+  "speaker" | "input_role" | "input_method" | "input_sample" | "utterance" | "timing" | "acoustics" | "dialogue" | "trigger" |
+  "output_artifact" | "reference" | "measurement" | "expected" | "included" | "impact";
+
 export type ContextPack = {
+  depth?: ContextDepth;
+  changed?: string[];
+  deferred?: string[];
+  partial?: boolean;
+  next_action?: "ask" | "confirm" | "stop";
   published?: boolean;
   version: number;
-  status: "waiting" | "limited" | "ready" | "stale";
+  status: "waiting" | "blocked" | "limited" | "ready" | "stale";
   mode: ContextMode;
   goal: string;
   rounds: number;
@@ -1658,17 +1680,26 @@ export type ContextPack = {
   review?: {
     scope: string; facts: string[]; assumptions: string[]; question: string;
     constraints?: string[]; exclusions?: string[]; test_points?: string[];
+    details?: { field: ContextDetailField; text: string; source: string }[];
+    fact_sources?: string[]; constraint_sources?: string[]; options?: string[];
+    verified_scope?: string;
+    gaps?: { key: string; priority: "blocking" | "important" | "optional"; description: string; conflict: boolean }[];
   };
   answers: { question: string; answer: string }[];
-  sources: { label: string; locator: string }[];
+  sources: { id?: string; label: string; locator: string }[];
   unread_images?: string[];
   rebuild_input?: string;
   pins: { label: string; version: string; ref: string }[];
-  lookups: { query: string; round: number; titles: string[]; failed: boolean }[];
+  lookups: {
+    query: string; round: number; titles: string[]; failed: boolean; kind?: "document" | "knowledge";
+    references?: {title: string; locator?: string; revision?: string}[];
+  }[];
 };
 export type ContextOptions = {
   redesign?: {version: number; point_id: string};
   contextMode?: ContextMode;
+  contextDepth?: ContextDepth;
+  contextConfirmPartial?: boolean;
   contextPackVersion?: number;
   contextRestart?: boolean;
 };
@@ -1724,6 +1755,8 @@ export function sendConversationMessage(
       redesign: input.contextOptions?.redesign,
       context_pack_version: input.contextOptions?.contextPackVersion,
       context_mode: input.contextOptions?.contextMode,
+      context_depth: input.contextOptions?.contextDepth,
+      context_confirm_partial: input.contextOptions?.contextConfirmPartial,
       context_restart: input.contextOptions?.contextRestart,
       coverage_report_id: input.coverageReportId,
       generation_strategy: input.generationStrategy,

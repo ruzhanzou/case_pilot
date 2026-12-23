@@ -390,6 +390,7 @@ export function CaseManagementApp({
     useSpaceKnowledge: boolean;
     enabledToolNames: string[];
     contextBuildEnabled?: boolean;
+    contextDepth?: import("@/lib/casepilot-api").ContextDepth;
     generationStrategy?: "select" | "generate" | "select_and_generate";
     preferExistingAssets?: boolean;
     internalProjectId?: string;
@@ -424,6 +425,7 @@ export function CaseManagementApp({
         useSpaceKnowledge: input.useSpaceKnowledge,
         enabledToolNames: input.enabledToolNames,
         contextBuildEnabled: input.contextBuildEnabled,
+        contextOptions: input.contextDepth ? { contextDepth: input.contextDepth } : undefined,
       }, input.observer);
       if (!requestIsCurrent()) return;
       messageAccepted = true;

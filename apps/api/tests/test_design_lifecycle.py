@@ -107,10 +107,16 @@ async def test_context_publication_is_explicit_and_scoped(sandbox, monkeypatch):
     result = await post(workspace + "/context/1/publish", {})
     assert result["context"]["context_pack"]["published"]
     second_path = "/conversations/" + second["id"]
-    assert (await client.get(second_path)).json()["context"]["context_pack"]["goal"] == "第一版"
+    assert not (await client.get(second_path)).json()["context"]["context_pack"]
+    url = "/workspaces/" + second["id"]
+    assert (await client.patch(url, json=patch)).is_success
+    reused = await post(url + "/context/1/reuse?current_version=0", {})
+    assert reused["context"]["context_pack"]["goal"] == "第一版"
+    assert (await client.post(url + "/context/1/reuse?current_version=0")).status_code == 409
     await post(path + "/messages", context_req("第二版", 1, context_restart=True))
     assert (await client.get(second_path)).json()["context"]["context_pack"]["version"] == 1
     await post(workspace + "/context/2/publish", {})
+    assert (await client.get(second_path)).json()["context"]["context_pack"]["version"] == 1
     history = (await client.get(second_path)).json()["context"]["context_history"]
     assert [r["goal"] for r in history] == ["第二版", "第一版"]
     assert not (await post("/conversations", {"collection_id": other}))["context"][

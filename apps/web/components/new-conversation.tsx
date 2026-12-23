@@ -1,5 +1,8 @@
 "use client";
 
+import { Dictation } from "./dictation";
+import { DepthPicker } from "./context-summary";
+import type { ContextDepth } from "@/lib/casepilot-api";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
@@ -85,6 +88,7 @@ type NewConversationProps = {
     useSpaceKnowledge: boolean;
     enabledToolNames: string[];
     contextBuildEnabled?: boolean;
+    contextDepth?: ContextDepth;
     generationStrategy?: GenerationStrategy;
     preferExistingAssets?: boolean;
     internalProjectId?: string;
@@ -167,6 +171,9 @@ export function NewConversation({
   const agentRun = useWorkbenchAgentRun(conversation?.id, onAgentRefresh, currentCapabilities?.agent);
   const [prepareScope, setPrepareScope] = useState<string>();
   const draftScope = `${spaceId ?? ""}:${conversation?.messages.length ? conversation.id : ""}`;
+  const [dictating, setDictating] = useState(false);
+  const [depth, setDepth] = useState<{scope: string; value: ContextDepth}>();
+  const contextDepth = depth?.scope === draftScope ? depth.value : "standard";
   const [prompt, setPrompt] = useState("");
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -302,7 +309,7 @@ export function NewConversation({
     conversation?.operation_plan?.operations.some(op => op.status === "running");
   const imageBlocked = hasImages && !models.find(model => model.id === modelId)?.supports_images;
 
-  const sendDisabled = saving || preparingCollection || uploading || sendingFiles || waitingForFiles ||
+  const sendDisabled = dictating || saving || preparingCollection || uploading || sendingFiles || waitingForFiles ||
     (filesOnly ? imageBlocked && !codex : !prompt.trim() || imageBlocked);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -325,6 +332,7 @@ export function NewConversation({
     void onSend({
       observer: agentRun.createObserver(), content, modelId,
       useSpaceKnowledge: tools.useSpaceKnowledge, enabledToolNames: tools.enabledToolNames,
+      contextDepth: prepareContext ? contextDepth : undefined,
       contextBuildEnabled: canPrepare ? prepareContext : undefined,
       generationStrategy: preferExisting ? undefined : generationStrategy,
       preferExistingAssets: preferExisting && !prepareContext,
@@ -407,6 +415,10 @@ export function NewConversation({
         >
           <Plus size={20} />
         </button>
+        {spaceId && <Dictation key={workspaceScope} space={spaceId} available={currentCapabilities?.dictation}
+          format={currentCapabilities?.dictationFormat}
+          disabled={saving || sendingFiles || preparingCollection || hasRunningAssistant} onBusy={setDictating}
+          onText={text => { setPrompt(value => [value, text].filter(Boolean).join("\n")); promptRef.current?.focus(); }} />}
         <ConversationTools tools={tools} projectPicker={project.picker} disabled={saving || sendingFiles || preparingCollection}
           reuse={reuse && { enabled: preferExisting, change: enabled => changeStrategy(enabled ? "select" : "generate") }}>
           <label>
@@ -429,6 +441,8 @@ export function NewConversation({
         {canPrepare && <ContextPrepare checked={prepareContext || preparingCollection}
           disabled={saving || sendingFiles || preparingCollection || !allowPrepare}
           onToggle={() => setPrepareScope(prepareContext ? undefined : draftScope)} />}
+        {prepareContext && <DepthPicker value={contextDepth} change={value => setDepth({scope: draftScope, value})}
+          disabled={saving || sendingFiles || preparingCollection} compact />}
         <label className="new-conversation__model">
           <span className="sr-only">{t("conversation.model")}</span>
           <select

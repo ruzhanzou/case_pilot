@@ -6814,6 +6814,10 @@ def send_message(
     conversation = _ensure_conversation(db, account.id, conversation_id)
     # Preserve submission receipts created before optional composer controls existed.
     excluded = {"client_request_id"}
+    if not payload.context_confirm_partial:
+        excluded.add("context_confirm_partial")
+    if payload.context_depth == "standard":
+        excluded.add("context_depth")
     for field in ("enabled_tool_names", "context_build_enabled", "internal_project_id"):
         if getattr(payload, field) is None:
             excluded.add(field)
@@ -7093,7 +7097,18 @@ def _send_message(
     if not _workbench_dispatch and settings.workbench_agent_enabled:
         from casepilot_api.conversation_projects import bind_project
 
+        previous_project = conversation.context.get("internal_project")
         bind_project(db, account.id, conversation, payload)
+        if (payload.workbench_action == "build_context" and payload.context_restart
+                and previous_project != conversation.context.get("internal_project")):
+            # The visible version belongs to the old project. Pin the target project's
+            # current version under the conversation lock, before queuing the rebuild.
+            from casepilot_api.codex_context_build import _row
+
+            target = _row(db, conversation)
+            version = {"context_pack_version": target.version if target else 0}
+            payload = payload.model_copy(update=version)
+            attachment_request = attachment_request.model_copy(update=version)
     if queries and not payload.document_ids and not payload.knowledge_source_ids:
         return _catalog_turn(db, account, conversation, payload, queries)
     if payload.context_build_enabled:
@@ -7543,9 +7558,8 @@ def confirm_message_intent(
 
 
 def _prepare_confirmed_context(db, account, conversation, operation, user):
-    """Build the first pack under the confirmed scope. Replacing a pack needs a new choice."""
+    """Build an independent first version after confirming the collection."""
     from casepilot_api.conversation_projects import bind_project
-    from casepilot_api.models import CollectionContextPack
     from casepilot_api.workbench_tools import run_workbench_turn
 
     request = ConversationMessageCreate.model_validate(_operation_prepared_request(operation, user))
@@ -7562,29 +7576,18 @@ def _prepare_confirmed_context(db, account, conversation, operation, user):
     }
     conversation.updated_at = datetime.now(UTC)
     db.flush()
-    existing = db.get(CollectionContextPack, (conversation.collection_id, account.id))
-    if existing is not None:
-        assistant = _new_assistant_message(
-            conversation.id, intent=operation.intent, confidence=1.0, status="completed",
-            target_case_ids=[],
-            content="此集合已有生成依据，已为你保留。请在 Context 页核对后选择沿用或重新梳理。",
-        )
-        db.add(assistant)
-        db.flush()
-        action = {"type": "context_pack_exists", "version": existing.version}
-    else:
-        # The gate already resolved the original message's attachments. Later
-        # uploads must not silently widen the material sent to the builder.
-        payload = request.model_copy(update={
-            "workbench_action": "build_context", "context_pack_version": 0,
-            "client_request_id": operation.id, "inherit_attachments": False,
-        })
-        result = run_workbench_turn(
-            db, account, conversation, payload, settings,
-            attachment_request=payload, confirmed_context_message=user,
-        )
-        assistant = db.get(ConversationMessage, result.assistant_message.id)
-        action = result.action
+    # The gate already resolved the original message's attachments. Later
+    # uploads must not silently widen the material sent to the builder.
+    payload = request.model_copy(update={
+        "workbench_action": "build_context", "context_pack_version": 0,
+        "client_request_id": operation.id, "inherit_attachments": False,
+    })
+    result = run_workbench_turn(
+        db, account, conversation, payload, settings,
+        attachment_request=payload, confirmed_context_message=user,
+    )
+    assistant = db.get(ConversationMessage, result.assistant_message.id)
+    action = result.action
     _operation_runtime_status(operation, assistant, action)
     return ConversationTurnView(
         conversation_id=conversation.id, user_message=_message_view(user),
@@ -10136,6 +10139,27 @@ def publish_context(conversation_id: UUID, version: int, account: CurrentAccount
         raise HTTPException(409, "context_pack_changed")
     ensure_collection(db, account, conv.collection_id)
     publish(db, conv, account, version)
+    result = _conversation_view(db, conv)
+    db.commit()
+    return result
+
+
+@router.post(
+    "/workspaces/{conversation_id}/context/{version}/reuse", response_model=ConversationView,
+)
+def reuse_context(
+    conversation_id: UUID, version: int, current_version: int,
+    account: CurrentAccount, db: DbSession,
+):
+    from casepilot_api.codex_context_build import reuse
+
+    conv = _ensure_conversation(db, account.id, conversation_id)
+    db.refresh(conv, with_for_update=True)
+    _require_idle_conversation(db, conv)
+    if not conv.collection_id or not conv.context.get("context_build_enabled"):
+        raise HTTPException(409, "context_pack_changed")
+    ensure_collection(db, account, conv.collection_id)
+    reuse(db, conv, account, version, current_version)
     result = _conversation_view(db, conv)
     db.commit()
     return result

@@ -24,10 +24,10 @@ def require_extension_space(space_id: UUID, account: CurrentAccount, db: DbSessi
 
 
 def _registration(entry: Path) -> tuple[
-    APIRouter | None, tuple[EnterpriseReadTool, ...], ProjectDirectory | None
+    APIRouter | None, tuple[EnterpriseReadTool, ...], ProjectDirectory | None, dict[str, str]
 ]:
     if not entry.exists():
-        return None, (), None
+        return None, (), None, {}
 
     # Resolve only this checkout's entry. Relative imports work without adding
     # the repository or enterprise directory to the process-wide sys.path.
@@ -43,6 +43,14 @@ def _registration(entry: Path) -> tuple[
         router = getattr(module, "router", None)
         tools = getattr(module, "agent_tools", ())
         projects = getattr(module, "internal_projects", None)
+        # Deployment-wide vocabulary only. Never load paths or prompts from a request.
+        terms = getattr(module, "context_terms", {})
+        if not isinstance(terms, dict) or not all(
+            isinstance(term, str) and 0 < len(term.strip()) <= 120
+            and isinstance(hint, str) and 0 < len(hint.strip()) <= 400
+            for term, hint in terms.items()
+        ):
+            raise TypeError("context_terms must map short names to descriptions")
         if projects is not None:
             if not callable(projects) or inspect.iscoroutinefunction(projects):
                 raise TypeError("internal_projects must be a synchronous function")
@@ -53,9 +61,13 @@ def _registration(entry: Path) -> tuple[
             raise TypeError("agent_tools must contain EnterpriseReadTool entries")
         if len({tool.name for tool in tools}) != len(tools):
             raise ValueError("duplicate_enterprise_tool")
-        if not isinstance(router, APIRouter) and (router is not None or not (tools or projects)):
-            raise TypeError(f"{entry} must export an APIRouter, agent_tools or internal_projects")
-        return router, tuple(tools), projects
+        if not isinstance(router, APIRouter) and (
+            router is not None or not (tools or projects or terms)
+        ):
+            raise TypeError(
+                f"{entry} must export an APIRouter, agent_tools, internal_projects or context_terms"
+            )
+        return router, tuple(tools), projects, terms.copy()
     except Exception:
         sys.modules.pop(spec.name, None)
         raise
@@ -77,6 +89,10 @@ def installed_extensions():
 
 def installed_project_directory() -> ProjectDirectory | None:
     return _installed()[2]
+
+
+def installed_context_terms() -> dict[str, str]:
+    return _installed()[3]
 
 
 def install_extensions(app: FastAPI, entry: Path = ENTRY) -> None:

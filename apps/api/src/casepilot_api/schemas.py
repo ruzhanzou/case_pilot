@@ -535,6 +535,8 @@ class ConversationMessageCreate(BaseModel):
     coverage_report_id: UUID | None = None
     context_pack_version: int | None = Field(default=None, ge=0)
     context_mode: Literal["requirement", "excel", "assets"] = "requirement"
+    context_depth: Literal["quick", "standard", "deep"] = "standard"
+    context_confirm_partial: bool = False
     context_restart: bool = False
     workbench_action: Literal[
         "build_context", "generate", "reference_excel",

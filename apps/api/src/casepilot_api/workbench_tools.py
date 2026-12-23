@@ -1361,8 +1361,10 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
     # Time just this segment, excluding any wait between durable continuations.
     segment_started_ns = monotonic_ns()
     if payload.workbench_action == "build_context":
-        # Reserve the initial structured review plus at most 15 lookup follow-ups.
-        settings = settings.model_copy(update={"workbench_agent_max_turns": 16})
+        from casepilot_api.context_review import MAX_ROUNDS
+
+        # Segment envelope. The builder also debits each call against one cross-message cap.
+        settings = settings.model_copy(update={"workbench_agent_max_turns": MAX_ROUNDS})
     initial = durable_run is None
     paused_prior_ids = []
     root_db = db

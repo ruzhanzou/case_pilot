@@ -35,7 +35,9 @@ import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-li
 import { nanoid } from "nanoid/non-secure";
 
 import { DesignReview, type Design } from "@/components/design-review";
-import { changeDesign, publishContext } from "@/lib/casepilot-api";
+import { Dictation } from "./dictation";
+import { ContextQuestion, DepthPicker } from "./context-summary";
+import { changeDesign, publishContext, reuseContext } from "@/lib/casepilot-api";
 import { ContextSwitch, WorkspaceContext } from "@/components/workspace-context";
 import { WorkspaceFiles } from "@/components/workspace-files";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
@@ -122,7 +124,7 @@ import {
   type CaseCollectionDto,
   type ConversationDto,
   type ConversationIntent,
-  type ContextMode, type ContextPack, type ContextOptions,
+  type ContextMode, type ContextDepth, type ContextPack, type ContextOptions,
   type ConversationTarget,
   type GenerationStage,
   type TestCaseDto,
@@ -413,6 +415,7 @@ export function CaseWorkbench({
   const changeAppliedNotice = pick("Changes applied and recorded in the audit log", "变更已应用并记录审计");
   const [workspace, setWorkspace] = useState<ConversationDto | null>(null);
   const { transition: scopeTransition, current: scopeRecovery, clear: clearScopeRecovery, run: recoverScope } = useWorkspaceScopeRecovery();
+  const [dictating, setDictating] = useState(false);
   const [prompt, setPrompt] = useState("");
   const pendingDraftEdit = useRef<{ workspaceId: string; text: string; base: number } | null>(null);
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
@@ -1856,7 +1859,7 @@ export function CaseWorkbench({
   const pack: ContextPack | undefined = project.changed && savedPack
     ? { version: savedPack.version, updated_at: savedPack.updated_at, mode: savedPack.mode, status: "stale",
       goal: "", rounds: 0, answers: [], sources: [], pins: [], lookups: [] }
-    : pendingFiles.length && savedPack && ["ready", "waiting"].includes(savedPack.status)
+    : pendingFiles.length && savedPack && ["ready", "waiting", "blocked"].includes(savedPack.status)
     ? { ...savedPack, status: "stale", review: undefined } : savedPack;
   const contextEnabled = codexEnabled && workspace?.context.context_build_enabled === true;
   const [contextChoice, setContextChoice] = useState<{ scope: string; mode: ContextMode }>();
@@ -1868,17 +1871,23 @@ export function CaseWorkbench({
     file.status === "ready" && /\.xlsx?$/i.test(file.name)).length;
   const contextMode = contextChoice?.scope === contextScope ? contextChoice.mode : pack?.mode ?? "requirement";
   const currentPack = pack?.mode === contextMode ? pack : undefined;
+  const [depthChoice, setDepthChoice] = useState<{scope: string; value: ContextDepth}>();
+  const depthScope = contextScope + ":" + (pack?.version ?? 0);
+  const contextDepth = depthChoice?.scope === depthScope ? depthChoice.value : pack?.depth ?? "standard";
+  const changeDepth = (value: ContextDepth) => setDepthChoice({ scope: depthScope, value });
+  const depthChanged = !!currentPack && currentPack.status !== "stale" && contextDepth !== (currentPack.depth ?? "standard");
   const readyMode = contextEnabled && pack?.status === "ready" ? pack.mode : undefined;
   const contextReady = readyMode === contextMode && currentPack?.status === "ready";
   const contextUsed = currentPack?.status === "ready" && workspace?.messages.some(message =>
     (message.metadata.codex_work as {context_pack_version?: number} | undefined)?.context_pack_version === currentPack.version);
-  const contextWaiting = contextEnabled && currentPack?.status === "waiting";
-  const canStartContext = (contextMode !== "excel" || excelCount > 0) &&
+  const contextWaiting = contextEnabled && (currentPack?.status === "waiting" || currentPack?.status === "blocked");
+  const correcting = contextReady && !currentPack?.published && currentPack.rounds < 15 && !!prompt.trim();
+  const canStartContext = !depthChanged && (contextMode !== "excel" || excelCount > 0) &&
     (contextMode !== "assets" || selectedIds.size > 0) &&
     !(contextEnabled && currentPack?.status === "limited") &&
     (contextReady || !!prompt.trim() || (!contextWaiting && (contextMode !== "requirement" ||
       pendingFiles.length + activeAttachments.length > 0)));
-  const contextBusy = conversationRunning || candidateSaving || uploading;
+  const contextBusy = dictating || conversationRunning || candidateSaving || uploading;
   const [savingContext, setSavingContext] = useState(false);
   const workflowDisabled = contextBusy || savingContext || imageBlocked || waitingForFiles;
 
@@ -2047,21 +2056,28 @@ export function CaseWorkbench({
     });
   };
 
-  const runContext = (restart = false, mode = contextMode) => {
+  const runContext = (restart = false, mode = contextMode, confirmPartial = false) => {
     if (contextBusy || waitingForFiles || savingContext || imageBlocked) return;
     const sameMode = pack?.mode === mode;
-    const waiting = sameMode && pack.status === "waiting";
+    const waiting = sameMode && (pack.status === "waiting" || pack.status === "blocked");
     if (contextEnabled && waiting && !restart && !prompt.trim()) {
       openContext();
       focusComposer();
       return;
     }
     if (!restart && mode === contextMode && !canStartContext) return;
-    const building = contextEnabled && (readyMode !== mode || restart);
+    const update = !restart && sameMode && correcting;
+    const building = contextEnabled && (readyMode !== mode || restart || update);
+    if (!building && pack?.partial && !confirmPartial) {
+      openContext();
+      return;
+    }
     const supplemental = contextEnabled && pendingFiles.length && sameMode && pack.rebuild_input
       ? [pack.rebuild_input, prompt.trim()].filter(Boolean).join("\n")
       : prompt.trim();
-    const instruction = supplemental || (restart && sameMode ? pack.goal : "") || (readyMode === mode
+    const original = restart && sameMode && pack.goal
+      ? [pack.goal, ...pack.answers.map(row => row.answer)].join("\n") : "";
+    const instruction = supplemental || original || (readyMode === mode
       ? pick("Generate drafts using this context.", "按当前 Context Pack 生成待审用例。")
       : mode === "requirement" ? pick("Use the attached requirements.", "依据所附需求生成待审用例。")
       : mode === "excel" ? pick("Draft cases from the Excel examples.", "参考 Excel 生成新用例。")
@@ -2070,8 +2086,9 @@ export function CaseWorkbench({
       : mode === "assets" ? "reference" : "generate";
     showConversation();
     return runShortcut(action, instruction, contextEnabled ? {
-      contextPackVersion: pack?.version ?? 0, contextMode: mode,
-      contextRestart: building && (restart || !waiting),
+      contextPackVersion: pack?.version ?? 0, contextMode: mode, contextDepth,
+      contextConfirmPartial: !building && pack?.partial && confirmPartial || undefined,
+      contextRestart: building && (restart || (!waiting && !update)),
     } : undefined);
   };
 
@@ -2079,8 +2096,8 @@ export function CaseWorkbench({
     const mode = generationMode(action);
     if (!contextEnabled || !mode) return runShortcut(action, content);
     setContextChoice({ scope: contextScope, mode });
-    const continuing = pack?.mode === mode && pack.status === "waiting";
-    return runContext(!continuing && !!prompt.trim(), mode);
+    const continuing = pack?.mode === mode && (pack.status === "waiting" || pack.status === "blocked");
+    return runContext(!continuing && !(correcting && mode === contextMode) && !!prompt.trim(), mode);
   };
 
   const selectPins = (pins: {ref: string; version: string}[], compose = false) =>
@@ -2149,7 +2166,7 @@ export function CaseWorkbench({
       acknowledgedSelection.items.every(item => item.kind === "asset"),
   });
   const { useSpaceKnowledge, enabledToolNames } = tools;
-  const sendDisabled = !workspace || selectionSync.pending || candidateSaving || uploading || conversationRunning || waitingForFiles || savingContext ||
+  const sendDisabled = dictating || !workspace || selectionSync.pending || candidateSaving || uploading || conversationRunning || waitingForFiles || savingContext ||
     (inContextMode ? !canStartContext || imageBlocked :
     (filesOnly ? imageBlocked && !codexEnabled : imageBlocked || (!prompt.trim() && !(effectivePendingOperationId && selectedTargets.length))));
 
@@ -3508,6 +3525,14 @@ export function CaseWorkbench({
                       value={workspace.context.codex_execution_proposal} conversationId={workspace.id} busy={conversationRunning} onResolved={refreshWorkspace} />}
                 {result?.type === "test_design" && latestDesign && <button type="button" className="flow-pack" onClick={() => openDesign(Number(result.version))}>
                   {pick("Review test design", "审阅测试设计")} · V{result.version}</button>}
+                {result?.type === "context_pack" && result.version === currentPack?.version &&
+                  inContextMode && contextWaiting && currentPack && !pendingMessage && !depthChanged &&
+                  <ContextQuestion pack={currentPack} disabled={contextBusy} answer={text => {
+                    const draft = prompt.trim();
+                    const choices = [...(currentPack.review?.options ?? []), pick("Not sure", "暂不确定")];
+                    editPrompt(choices.includes(draft) ? text : [draft, text].filter(Boolean).join("\n"));
+                    focusComposer();
+                  }} />}
                 {contextEnabled && result?.type === "context_pack" && pack && result.version === pack.version &&
                   <button type="button" className="principle-artifact-link" onClick={() => {
                     setContextChoice({ scope: contextScope, mode: pack.mode });
@@ -3570,6 +3595,8 @@ export function CaseWorkbench({
                 {inContextMode && currentPack && <button type="button" className="flow-pack" onClick={openContext}>
                   {contextWaiting ? pick("Needs input", "待补充") : contextReady ? "Pack v" + currentPack.version : pick("Rebuild", "需重建")}
                 </button>}
+                {contextEnabled && <DepthPicker value={contextDepth} change={changeDepth}
+                  disabled={contextBusy || savingContext} compact />}
                 <ContextSwitch enabled={contextEnabled}
                   disabled={contextBusy || savingContext} onToggle={() => void toggleContext()} />
               </div>}
@@ -3733,7 +3760,10 @@ export function CaseWorkbench({
             title={pick("Enter to send, Shift+Enter for a new line", "回车发送，Shift+回车换行")}
             placeholder={
               inContextMode && !conversationRunning
-                ? contextWaiting ? currentPack?.review?.question : contextReady
+                ? currentPack?.status === "blocked" ? pick("Add a missing rule when known…", "确认规则后，可输入文字或录音补充…")
+                  : contextWaiting ? pick("Choose an answer, type or dictate…", "点选答案、输入文字或录音补充…")
+                  : contextReady && currentPack.partial ? pick("Review the confirmed scope in Context", "请在 Context 核对已明确的范围")
+                  : contextReady
                   ? pick("Enter to generate, or add details…", "回车按 Context 生成，也可补充要求…")
                   : pick("Describe the feature to build context…", "输入测试目标，回车构建上下文…")
                 : conversationRunning ? pick("Describe an adjustment, then pause to continue…", "可输入调整要求，暂停当前任务后继续…") : effectivePendingOperationId
@@ -3750,6 +3780,8 @@ export function CaseWorkbench({
           {(filesOnly || inContextMode) && <p className="workbench-composer-hint">{filesOnly
             ? pick("Enter sends files only. Add instructions to generate cases.", "回车仅发送附件。可输入需求后生成用例。")
             : contextWaiting ? pick("Enter submits your answer", "回车提交补充")
+            : correcting ? pick("Enter updates Context", "回车更新当前 Context")
+            : contextReady && currentPack.partial ? pick("Confirm the scope in Context", "请在 Context 确认已明确范围")
             : contextReady ? pick("Enter creates a test design", "回车按当前规则生成测试设计")
             : pick("Enter builds context for review first", "回车先梳理需求，核对后再生成用例")}</p>}
           <div>
@@ -3775,6 +3807,10 @@ export function CaseWorkbench({
                 <Paperclip size={18} />
               )}
             </button>
+            {workspace && <Dictation key={workspace.id} space={spaceId} available={currentCapabilities?.dictation}
+              format={currentCapabilities?.dictationFormat}
+              disabled={conversationRunning || uploading || savingContext} onBusy={setDictating}
+              onText={text => { editPrompt([prompt, text].filter(Boolean).join("\n")); focusComposer(); }} />}
             <ConversationTools tools={tools} projectPicker={project.picker} disabled={conversationRunning || !workspace}
               reuse={currentCapabilities?.agent ? toolPreferences.reuse : undefined}
               caseActions={hasWorkflow && workspace ? close =>
@@ -4513,7 +4549,11 @@ export function CaseWorkbench({
             )}
             </CaseTaskWorkspace></div>
             {viewMode === "context" && workspace && <WorkspaceContext
-              pack={pack}
+              pack={pack} correcting={correcting} depth={contextDepth} onDepth={changeDepth}
+              onReuse={row => void workflowAction(async () => {
+                const updated = await readWorkspaceSnapshot(() => reuseContext(workspace.id, row.version, pack?.version ?? 0));
+                if (updated) setContextChoice({ scope: contextScope, mode: row.mode });
+              })}
               history={(workspace.context.context_history as ContextPack[] | undefined) ?? []}
               designs={designs}
               onDesign={openDesign}
@@ -4524,7 +4564,7 @@ export function CaseWorkbench({
               canStart={canStartContext && !imageBlocked && !waitingForFiles} mcp={useSpaceKnowledge} codex={codexEnabled}
               selected={selectedIds.size} excelCount={excelCount}
               onMode={mode => setContextChoice({ scope: contextScope, mode })}
-              onAnswer={focusComposer} onToggle={() => void toggleContext()} onStart={() => void runContext()}
+              onAnswer={focusComposer} onToggle={() => void toggleContext()} onStart={() => void runContext(false, contextMode, true)}
               onRestart={() => void runContext(true)}
               onSearch={() => { void runShortcut("search", prompt.trim() || pick("Find relevant cases", "查找本集合的已有用例")); }}
               onUpload={() => fileRef.current?.click()}>
