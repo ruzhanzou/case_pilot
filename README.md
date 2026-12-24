@@ -4,7 +4,7 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 
 [运行依赖](#运行依赖) · [Docker 启动](#使用-docker-启动) · [Windows 本机启动](./scripts/windows/README.md) · [Linux、macOS 或 WSL 2](#不使用-docker-启动linuxmacos-或-wsl-2) · [本地验证](#本地验证)
 
-[知识库、MCP 与 Skill 接入](#知识库mcp-与-skill-接入) · [用例知识库使用指南](./docs/case-knowledge/README.md) · [开放 API](./docs/open-api.md)
+[Codex App Server](#启用-codex-app-server-工作区) · [知识库、MCP 与 Skill 接入](#知识库mcp-与-skill-接入) · [用例知识库使用指南](./docs/case-knowledge/README.md) · [开放 API](./docs/open-api.md)
 
 [企业开发从这里开始](./enterprise/README.md) · [当前开发基线与验收优先级](./docs/upstream-development.md) · [企业扩展与上游同步](./docs/enterprise-extensions.md)
 
@@ -94,14 +94,23 @@ CasePilot 是一个可本地部署的 AI 测试设计、正式用例管理与 QA
 | Redis | Compose 和 CI 用 8。一个 Redis 实例即可，默认使用三个逻辑库 |
 | 文件存储 | API 与两个 worker 需读写同一个 `CASEPILOT_KNOWLEDGE_STORAGE_PATH`，用于附件和知识库文件。Compose 已挂载共享卷 `casepilot_knowledge` |
 
-pip 会按两个项目的 `pyproject.toml` 安装依赖。API 和 Agent 共用 `celery[redis]>=5.6,<6`、`psycopg[binary]>=3.2,<4`、`openai==2.44.0` 和 `openai-agents>=0.8,<0.9`。Agent 还会安装 PyMuPDF、python-docx、openpyxl、xlrd 和 MarkItDown 等文档解析库。
+按[安装依赖](#2-安装依赖)执行后，pip 和 pnpm 会自动安装下列主要依赖。
+
+| 组件 | 主要依赖与版本 |
+| --- | --- |
+| API 和 Agent 共用 | `celery[redis]>=5.6,<6`、`psycopg[binary]>=3.2,<4`、`redis>=6,<7`（Python 客户端）、`httpx>=0.28,<1`、`openai==2.44.0`、`openai-agents>=0.8,<0.9` |
+| [API](./apps/api/pyproject.toml) | `fastapi>=0.116,<1`、`uvicorn[standard]>=0.35,<1`、`alembic>=1.16,<2`、`mcp>=1.22,<2` |
+| [Agent](./apps/agent/pyproject.toml) | 文档解析使用 `markitdown==0.1.8`、PyMuPDF、python-docx、openpyxl 和 xlrd，OCR 使用 pytesseract |
+| [Web](./apps/web/package.json) | React 和 React DOM 19.2.6、Next.js 16.2.6、TypeScript 5.9.3。开发与构建使用 Vinext 0.0.50 和 Vite 8.0.13 |
 
 首次安装或构建需要访问 Python 和 npm 包源。Web 还会按 [pnpm 锁文件](./pnpm-lock.yaml) 从 `cdn.sheetjs.com` 下载 SheetJS `xlsx` 0.20.3。使用 Docker 时还需能拉取基础镜像。
 
 ### 按需准备的依赖
 
 - **知识库图片和扫描版 PDF** 的文字提取依赖 Tesseract。在运行 Agent 的机器上执行 `tesseract --list-langs`，确认包含 `chi_sim` 和 `eng`。[Agent 镜像](./apps/agent/Dockerfile) 已安装 OCR 依赖。对话直接发送截图无需 OCR。
-- **默认 Mock** 无需密钥。使用 [OpenAI 兼容服务](#配置火山方舟模型)时配置服务端地址、模型和密钥。启用 [Codex App Server](#启用-codex-app-server-工作区) 时还需安装 Codex CLI，外部知识库 MCP 按需配置。
+- **默认 Mock** 无需密钥或 Codex CLI。使用 [OpenAI 兼容服务](#配置火山方舟模型)时配置服务端地址、模型和密钥。
+- **[Codex App Server](#启用-codex-app-server-工作区)** 需要在 API 和 `workbench` worker 的运行环境中单独安装并配置 Codex CLI。项目依赖和默认镜像均不包含它。[外部知识库 MCP](#让-casepilot-查询外部知识库) 和分阶段生成 Skill 包均为可选项。
+- **[语音输入](#语音输入)** 需要在 API 所在机器上准备 `qwen_asr` 和模型权重，或配置远程转写服务。
 - **浏览器端到端测试** 需要 Chrome 或指定的 Chromium，以及 Playwright 录屏用的 FFmpeg，详见[本地验证](#本地验证)。
 
 ## 目录
@@ -590,7 +599,7 @@ Skill 提供生成规范，访问 CasePilot 数据还需单独连接上节的 MC
 
 部署方需自行提供 [加载器](./apps/agent/src/casepilot_agent/codex_voice_generation.py)要求的五份文件。在 API 和工作台 worker 上设置 `CASEPILOT_CODEX_VOICE_SKILL_ROOT` 为包含 `.agents` 的目录，开启 `CASEPILOT_CODEX_VOICE_PHASES_ENABLED=true`。每份文件路径为 `.agents/skills/<名称>/SKILL.md`，名称分别为 `context-builder`、`test-point-designer`、`test-case-generator`、`test-case-reviewer`、`context-maintainer`。
 
-文件需为 UTF-8，每份最多 16 KiB，使用实际文件，前两行分别为 `---` 和 `name: <名称>`。更新后重启相关服务，运行上面的预检脚本，确认 `configured_skill_bundle` 为 `verified`。没有完整包时保留默认关闭并留空根目录。个人安装脚本只复制用例生成 Skill。
+文件需为 UTF-8，每份最多 16 KiB，使用实际文件，前两行分别为 `---` 和 `name: <名称>`。更新后重启相关服务，运行[工作台预检](#开启工作台并预检)，确认 `configured_skill_bundle` 为 `verified`。没有完整包时保留默认关闭并留空根目录。个人安装脚本只复制用例生成 Skill。
 
 </details>
 
@@ -598,17 +607,80 @@ Skill 提供生成规范，访问 CasePilot 数据还需单独连接上节的 MC
 
 ### 启用 Codex App Server 工作区
 
-在运行 API 的同一环境中安装并配置 Codex CLI，确认服务账号能使用 `codex app-server`。
-建议为服务配置独立的 `CODEX_HOME`。按上文完成数据库迁移，在启动 API 前设置以下变量。
-让 `workbench` worker 使用相同的 CLI、环境变量和配置。
+工作台 Agent 默认关闭，运行时默认为 `agents_sdk`。启用 Codex 后，API 和 `workbench` worker 按需启动本地 `codex app-server` 子进程，通过[标准输入输出](./apps/agent/src/casepilot_agent/codex_app_server.py)交换 JSON 消息。无需手动启动常驻服务或开放额外端口。
+
+**即使通用 Agent 仍配置为 Mock，启用 Codex 后的工作台对话也可能调用真实模型并产生费用。**
+
+#### 安装 CLI 并配置服务账号
+
+在 Linux、macOS 或 WSL 2 上，用运行 CasePilot 的服务账号[安装 CLI](https://github.com/openai/codex#quickstart)并[登录 Codex](https://learn.chatgpt.com/docs/developer-commands#codex-login)。已有可用 CLI 时跳过第一行。使用自定义提供商时，按[模型与工具配置](#模型与工具配置)设置凭据。
 
 ```bash
-export CASEPILOT_WORKBENCH_AGENT_ENABLED=true
-export CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
-export CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
+npm install -g @openai/codex
+export CODEX_HOME="$HOME/.casepilot/codex"
+mkdir -p -m 700 "$CODEX_HOME"
+codex --version
+codex app-server --help
+codex login
+codex login status
 ```
 
-工作台每个执行阶段默认最多调用工具 64 次。通过 `CASEPILOT_WORKBENCH_AGENT_MAX_TOOL_CALLS` 可设为 1 到 64，API 和工作台 worker 使用相同配置。工具拒绝的请求也计数。连续 4 次用相同参数读取相同结果或收到相同拒绝时，工作台会停止重复请求。读取不同用例或不同分页可以继续。模型超时和知识库检索仍有各自的限制。
+**API、工作台 worker 和预检必须使用同一份 Codex 状态。** 本机运行时，在每个终端都执行上面的 `export CODEX_HOME=...`。仅写入 `.env.local` 无法将此变量传给 CLI。使用进程管理器时，将持久目录的绝对路径写入服务环境。
+
+仓库未锁定 CLI 版本。[共享 Thread 的手动压缩](#在集合工作台续聊压缩和重建)已用 Codex CLI 0.177.4 验证。更换版本时请在隔离环境复测恢复和压缩。
+
+#### 开启工作台并预检
+
+在仓库根目录的 `.env.local` 中设置以下三项，或将它们注入 API 和工作台 worker 的环境。
+
+```dotenv
+CASEPILOT_WORKBENCH_AGENT_ENABLED=true
+CASEPILOT_WORKBENCH_AGENT_RUNTIME=codex_app_server
+CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
+```
+
+`CASEPILOT_CODEX_APP_SERVER_COMMAND` 只填可执行文件名或绝对路径。[工作台运行时](./apps/api/src/casepilot_api/codex_workbench_runtime.py)会自动追加 `app-server` 和启动参数。不要填 `codex app-server`、带参数的命令或 URL。
+
+**Docker 部署**时，`api` 和 `workbench` 共用 [API 镜像](./apps/api/Dockerfile)。需在镜像内安装适用于容器平台的 CLI，为两个服务挂载同一份持久化目录，并将 `CODEX_HOME` 设为容器内路径。宿主机的 CLI 和登录状态不会自动传入。凭据在运行时提供，避免写入镜像或仓库。修改镜像和挂载配置后重新构建并创建这两个容器。
+
+完成[数据库迁移](#3-配置本机连接并迁移)并启动 Redis 后，在仓库根目录用服务账号运行[预检脚本](./scripts/qa/codex_workbench_preflight.py)。容器部署需在有脚本和相同运行配置的环境中执行，默认 API 镜像未复制 `scripts/qa`。
+
+```bash
+PYTHONPATH="$PWD/apps/api/src:$PWD/apps/agent/src" .venv/bin/python \
+  scripts/qa/codex_workbench_preflight.py
+```
+
+| 检查项 | 预期结果与排查方向 |
+| --- | --- |
+| `codex_runtime_selected` | `verified`。失败时检查两个开关和环境变量优先级 |
+| `app_server_initialize` | `verified`。失败时检查服务账号的 `PATH`、CLI 版本、启动命令和目录权限 |
+| `postgres_migration`、`redis_ping` | 均为 `verified`。检查数据库迁移是否到达 `head`，以及 `REDIS_URL` 是否可达 |
+| `configured_skill_bundle` | 默认 `phased_generation_disabled`。开启分阶段生成后应为 `verified` |
+| `synthetic_model_reply` | 默认 `not_run`。在命令末尾加 `--model-smoke` 会向配置的模型发送一次测试请求，可能计费。成功时为 `verified` |
+| `synthetic_mcp_marker` | 默认 `not_run`。接入外部知识库后按 [MCP 预检步骤](#让-casepilot-查询外部知识库)单独验证 |
+
+重新启动 API 和 `workbench` worker，登录 [工作台](http://localhost:3000/workbench)。可从已登录的 `GET /api/v1/generation-models` 响应确认 `models[].provider` 为 `Codex App Server`。模型列表读取失败时仍会显示默认选项，实际推理能力请用 `--model-smoke` 验证。要关闭工作台 Agent，将 `CASEPILOT_WORKBENCH_AGENT_ENABLED` 改回 `false` 并重启这两个进程。
+
+#### 模型与工具配置
+
+| 可选配置 | 默认值与作用 |
+| --- | --- |
+| `CASEPILOT_CODEX_APP_SERVER_MODEL` | 留空沿用 CLI 默认模型，填写模型 ID 可覆盖默认值 |
+| `CASEPILOT_CODEX_APP_SERVER_MODELS` | 留空时通过 `model/list` 发现模型，缓存约 5 分钟。手动指定时用英文逗号分隔模型 ID |
+| `CASEPILOT_CODEX_APP_SERVER_TIMEOUT_SECONDS` | 默认 180 秒，取值大于 0 且不超过 900 秒 |
+| `CASEPILOT_CODEX_IMAGE_ENABLED` | 默认 `false`。仅在所选模型支持视觉输入时开启[截图分析](#对话截图) |
+| `CASEPILOT_CODEX_BATCH_REASONING_EFFORT` | 留空沿用模型设置。模型支持时可选 `low`、`medium` 或 `high`，只影响空集合新对话中指定 10–20 条的纯文字直接生成。附件、参考和分阶段任务沿用原设置 |
+| `CASEPILOT_WORKBENCH_AGENT_MAX_TOOL_CALLS` | 每个执行阶段默认最多调用工具 64 次，可设为 1–64。被工具拒绝的请求也计数 |
+
+使用火山方舟等自定义提供商时，先在服务专用的 `$CODEX_HOME/config.toml` 中配置
+`model_provider`、对应的 `base_url` 和 `wire_api = "responses"`，确认该端点支持所需的工具调用。
+将账号可访问的模型 ID 填入上面的模型列表，即可在对话框下方选择。切换模型 ID 不会切换提供商。
+CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使用 `env_key`，可将
+`CASEPILOT_CODEX_APP_SERVER_COMMAND` 指向服务专用的启动脚本，由脚本读取密钥、设置所需变量并将所有参数传给 CLI。
+
+#### 生成与改写
+
+连续 4 次用相同参数读取相同结果或收到相同拒绝时，工作台会停止重复请求。读取不同用例或不同分页可以继续。模型超时和知识库检索仍有各自的限制。
 
 在集合工作台输入「重新生成所有用例」。当前集合有 1–100 条正式用例，范围明确且没有待处理候选、附加资料或选择冲突时，Codex 只需读取编号、标题和本轮有效的整批引用 `source_batch`。服务端保留完整内容，准备改写前重新核对范围和版本。分页未读完、内容被截断或目标与已选范围冲突时，不提供整批引用。
 
@@ -617,18 +689,6 @@ export CASEPILOT_CODEX_APP_SERVER_COMMAND=codex
 通过火山方舟 Responses 使用 `doubao-seed-2.1-turbo` 时，整组重新生成和改写约束审阅关闭深度思考。该模型的短文本重新生成请求最多等待 45 秒，有具体修改意见的修复请求最多等待 90 秒。改写请求遇到部分超时时，失败批次最多两批并行重试一次。限流、连接错误、服务异常或整轮没有结果时，改为串行重试。网络错误信息不进入提示词。可分别查看 `rewrite.batch` 和 `rewrite.constraints_validated` 的耗时及用量。
 
 普通工作台确认结构化测试说明后，默认每批生成 5 条、最多 4 批并行。只省略与结构化规划完全一致的重复展示内容。上述方舟模型在每条场景和目标都由用户明确给出、无图片、无需额外证据或复用的首轮小批次中也会关闭深度思考。推导场景、修复与单独发起的候选 AI 审阅保留原推理配置。详见[百条用例实测](docs/test-reports/case-batch-performance-2026-12-24.md)。
-
-模型默认沿用 CLI 配置，也可以设置 `CASEPILOT_CODEX_APP_SERVER_MODEL`。
-仅在模型支持时，可以通过 `CASEPILOT_CODEX_BATCH_REASONING_EFFORT` 为大批量纯文字生成设置 `low`、`medium` 或 `high`。默认留空，沿用模型设置。此设置只影响空集合新对话指定 10–20 条时的直接生成，附件、参考和分阶段任务继续沿用原设置。较低档位可能缩短等待时间，需复核关键操作和预期。
-对话区的模型选择器通过 App Server 的 `model/list` 读取可用模型，缓存约五分钟。可用
-`CASEPILOT_CODEX_APP_SERVER_MODELS` 指定逗号分隔的候选列表。列表为空且发现失败时仍可使用默认模型。
-默认的 API 容器不会使用宿主机的 CLI。使用容器时，请在镜像内安装 CLI，并单独配置服务凭据。
-
-使用火山方舟等自定义提供商时，先在服务专用的 `CODEX_HOME/config.toml` 中配置
-`model_provider`、对应的 `base_url` 和 `wire_api = "responses"`，确认该端点支持所需的工具调用。
-将账号可访问的模型 ID 填入上面的模型列表，即可在对话框下方选择。切换模型 ID 不会切换提供商。
-CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使用 `env_key`，可将
-`CASEPILOT_CODEX_APP_SERVER_COMMAND` 指向服务专用的启动脚本，由脚本读取密钥、设置所需变量并将所有参数传给 CLI。
 
 聊天输入框按 Enter 发送，Shift+Enter 换行。输入框上方的「用例工作流」按生成与查找、查缺口、审阅、执行分组。各组可以独立使用。
 多步任务中，Agent 用 `outline_work` 声明的规划会显示在聊天里。工具和 Skill 调用按服务端事件更新，
@@ -659,7 +719,7 @@ CasePilot 只向 CLI 子进程传递限定的环境变量。如果提供商使�
 
 可以在普通聊天中要求“把测试点 TP-… 的预期改为 30 秒内只提醒一次”或“在 Context 的限制中增加单次上传不超过 5 MB”。Agent 先读取对应版本，生成待确认的测试设计或待发布的 Context。已开启 Context 时，生成新用例可以沿用本轮读取、已发布且范围匹配的完整版本。部分范围仍需在 Context 中明确确认。编辑测试计划不会直接修改正式用例。
 
-部署时将服务专用的 `CODEX_HOME` 放到持久目录。处理同一集合的进程必须能访问同一份 Codex 状态。该目录包含模型历史和工具输出，需限制访问并按业务要求清理。只恢复数据库不能恢复原生 Thread。手动压缩已用 Codex CLI 0.177.4 验证，依赖 `thread/compact/start` 和实验性 `defer_environment_context`。使用其他版本时请先在隔离环境验证恢复和压缩。
+服务专用的 `CODEX_HOME` 包含模型历史和工具输出，需限制访问并按业务要求清理。只恢复数据库不能恢复原生 Thread。手动压缩依赖 CLI 的 `thread/compact/start` 和实验性 `defer_environment_context`，版本说明见[安装 CLI 并配置服务账号](#安装-cli-并配置服务账号)。
 
 <details>
 <summary>用真实模型验收共享 Thread、附件与工作台</summary>
@@ -719,7 +779,9 @@ pnpm exec playwright test e2e/codex-*-live.spec.ts --trace off --workers=1
 
 开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 后最多识别两张截图，补充时复用已读结果。截图用于核对可见名称、状态和数量，行为规则需要需求文档或用户说明。未读截图会在待补充区标明。
 
-**语音输入**　新对话和集合工作台的麦克风均支持点击录音、停止并转写、取消和编辑。最长 2 分钟、8 MB。转写结果追加到输入框，手动确认发送。未配置服务或转写失败时可继续输入文字。
+#### 语音输入
+
+新对话和集合工作台的麦克风均支持点击录音、停止并转写、取消和编辑。最长 2 分钟、8 MB。转写结果追加到输入框，手动确认发送。未配置服务或转写失败时可继续输入文字。
 
 ASR 默认使用 [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)。配置下方任一方式并重启 API。浏览器通过 HTTPS 或 localhost 访问并允许麦克风权限。Qwen 模式会在浏览器内把录音转换为 16 kHz 单声道 PCM16 WAV。CasePilot 不持久化原始录音。
 
@@ -751,6 +813,8 @@ CASEPILOT_TRANSCRIPTION_MODEL=Qwen/Qwen3-ASR-1.7B
 [浏览器真模型验收](apps/web/e2e/dictation-live.spec.ts)使用隔离的 Web 和 API。设置 `CASEPILOT_E2E_BASE_URL`、`CASEPILOT_E2E_API_URL`，并把 `CASEPILOT_QWEN_ASR_TEST_WAV` 指向一段包含「打开音乐」的合成普通话 WAV 文件绝对路径。运行 `pnpm --dir apps/web exec playwright test e2e/dictation-live.spec.ts`。测试将该音频作为麦克风输入，检查转写和编辑，避免自动发送。
 
 </details>
+
+#### 验证 Context Build
 
 示例需求为「参考 Excel 的用例格式，已开启主题提醒并配置『火车换乘』，现场说出该主题只提醒一次，也要测试音箱回放」。
 若 Agent 询问回放规则，补充「只有外置音箱回放同一句话时不触发提醒」。核对两条规则后即可进入测试设计。
@@ -1008,7 +1072,7 @@ CASEPILOT_E2E_API_URL=http://localhost:8000 \
 启动 worker 和定时调度服务后，待上传文件处理完成即可单独发送或附带文字发送。
 单独发送只保存附件消息。点击图片可放大，点击文档或视频可在「上传文件」中预览、下载。
 新对话通过「工作区文件」弹窗预览。视频仅供播放，播放能力取决于浏览器和编码格式。
-图片分析需开启 `CASEPILOT_CODEX_IMAGE_ENABLED` 并选用支持视觉的模型。仅供预览的附件不会作为后续模型输入。
+图片分析需按运行时配置[对话截图](#对话截图)。仅供预览的附件不会作为后续模型输入。
 对话临时文件默认 7 天过期，单个文件默认上限 25 MiB。取消引用会保留已发送的附件记录。
 
 Excel 预览最多展示 20 个工作表、每表 200 行、每行 52 列，内容过长时请下载原文件。
@@ -1040,5 +1104,9 @@ openpyxl / xlrd 提取原始数据，再通过 MarkItDown 0.1.8 的本地表格�
 
 ### 对话截图
 
-对话附件支持 PNG/JPEG，可选择图片或在输入区粘贴剪贴板图片（Mac Command+V，Windows Ctrl+V）。图片上传后保留原图，不依赖 OCR；发送时与文字一起传给模型。
-API 和 worker 使用相同的 `CASEPILOT_AGENT_IMAGE_MODELS`，值为已确认支持图片输入的模型 ID，逗号分隔。示例环境已启用确认支持视觉理解的 `doubao-seed-2.0-lite`；其他部署仍应按实际端点能力配置，不根据模型名称猜测能力。未支持的模型仍可上传图片，发送前须切换模型或移除图片。单次发送的图片总大小默认不超过 25MB，可通过 `CASEPILOT_AGENT_MAX_IMAGE_BYTES` 调整。修改配置后重启 API 和 worker。
+对话附件支持 PNG/JPEG，可选择图片或在输入区粘贴剪贴板图片（Mac Command+V，Windows Ctrl+V）。图片上传后保留原图，不依赖 OCR。单次发送的图片总大小默认不超过 25 MiB，可通过 `CASEPILOT_AGENT_MAX_IMAGE_BYTES` 调整。
+
+- **Codex App Server** 需设置 `CASEPILOT_CODEX_IMAGE_ENABLED=true` 并选择支持视觉的模型。[截图工具](./apps/api/src/casepilot_api/codex_image_evidence.py)按需在独立会话中分析图片，每轮最多读取 2 张，每张最多 8 MiB。
+- **普通 Agent** 在 `CASEPILOT_AGENT_IMAGE_MODELS` 中用英文逗号列出已确认支持图片输入的模型 ID。示例配置包含 `doubao-seed-2.0-lite`，请按实际端点能力调整。
+
+API 和对应的 worker 需使用相同配置，修改后重启。当前模型不支持图片时仍可上传，发送前须切换模型或移除图片。
