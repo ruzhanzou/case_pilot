@@ -33,25 +33,19 @@ import { caseAutomationStatus } from "@/lib/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters, type CaseFilters } from "@/lib/case-filters";
 import { executionFilterFields, matchesExecutionFilters, type ExecutionFilterField } from "@/lib/execution-filters";
-import { matchesExecutionSearch } from "@/lib/execution-search";
+import { ExecutionResults, ExecutionRunFilters, executionOptions } from "@/components/execution-progress";
+import { executionProgress, recordCounts } from "@/lib/execution-progress";
+import { emptyRunFilters, matchesExecutionSearch, type RunFilters } from "@/lib/execution-search";
 import { useI18n } from "@/lib/i18n";
 import {
-  AlertTriangle,
   ArrowLeft,
   Check,
-  CheckCircle2,
-  Circle,
   ClipboardCheck,
-  Clock3,
-  History,
   LoaderCircle,
   Plus,
-  SkipForward,
   Square,
-  Search,
   Trash2,
   Users,
-  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -73,19 +67,6 @@ type ExecutionWorkspaceProps = {
 };
 
 type ExecutionView = "overview" | "create" | "detail";
-
-const executionOptions: {
-  value: ExecutionStatusApi;
-  en: string;
-  zh: string;
-  icon: typeof Circle;
-}[] = [
-  { value: "not_run", en: "Not run", zh: "未执行", icon: Circle },
-  { value: "passed", en: "Passed", zh: "通过", icon: CheckCircle2 },
-  { value: "failed", en: "Failed", zh: "不通过", icon: XCircle },
-  { value: "skipped", en: "Skipped", zh: "跳过", icon: SkipForward },
-  { value: "blocked", en: "Blocked", zh: "堵塞", icon: AlertTriangle },
-];
 
 function formatTime(value: string, locale: string) {
   return new Intl.DateTimeFormat(locale, {
@@ -119,6 +100,7 @@ export function ExecutionWorkspace({
     executionOptions.map((option) => [option.value, pick(option.en, option.zh)]),
   ) as Record<ExecutionStatusApi, string>;
   const [taskQuery, setTaskQuery] = useState("");
+  const [runFilters, setRunFilters] = useState(emptyRunFilters);
   const [deletingId, setDeletingId] = useState("");
   const [pendingDelete, setPendingDelete] = useState<ExecutionRunSummaryDto | null>(null);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
@@ -139,6 +121,7 @@ export function ExecutionWorkspace({
   const [members, setMembers] = useState<SpaceMemberDto[]>([]);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([]);
   const [memberEmail, setMemberEmail] = useState("");
+  const [quickStatus, setQuickStatus] = useState<RunFilters["result"]>("all");
   const [recordFilter, setRecordFilter] = useState("all");
   const [filters, setFilters] = useState<CaseFilters<ExecutionFilterField>>(emptyCaseFilters);
   const [loading, setLoading] = useState(false);
@@ -152,6 +135,12 @@ export function ExecutionWorkspace({
   const queueRef = useRef<HTMLElement>(null);
   const keyboardSelection = useRef<string | null>(null);
   const activeRunId = run?.id;
+
+  const clearRecordFilters = () => {
+    setFilters(emptyCaseFilters);
+    setRecordFilter("all");
+    setQuickStatus("all");
+  };
 
   const refreshHistory = async () => {
     setRunHistory((await listSpaceExecutionRuns(spaceId)).filter((item) => !deletedRunIds.current.has(item.id)));
@@ -246,8 +235,7 @@ export function ExecutionWorkspace({
       void getExecutionRun(linkedRunId).then(result => {
         if (!active) return;
         setRun(result);
-        setFilters(emptyCaseFilters);
-        setRecordFilter("all");
+        clearRecordFilters();
         setSelectedRecordId(result.records[0]?.id ?? "");
         setRecordDraft(result.records[0] ? draftFromRecord(result.records[0]) : null);
         setView("detail");
@@ -264,7 +252,7 @@ export function ExecutionWorkspace({
   const recordReadOnly = Boolean(
     readOnly || (selectedRecord && !selectedRecord.can_edit),
   );
-  const filteredRecords = useMemo(() => {
+  const scopedRecords = useMemo(() => {
     if (!run) return [];
     return run.records.filter((record) => {
       const assigneeMatches = recordFilter === "mine" ? record.assignee_id === accountId
@@ -272,6 +260,8 @@ export function ExecutionWorkspace({
       return assigneeMatches && matchesExecutionFilters(record, filters.conditions, filters.mode);
     });
   }, [accountId, recordFilter, run, filters]);
+  const filteredRecords = useMemo(() => quickStatus === "all" ? scopedRecords
+    : scopedRecords.filter(record => record.status === quickStatus), [scopedRecords, quickStatus]);
   const review = useTaskCaseNavigation(filteredRecords.map(record => record.id));
   const snapshot = filteredRecords[review.index]?.test_case;
   const recordDraftDirty = Boolean(
@@ -327,19 +317,18 @@ export function ExecutionWorkspace({
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
   }, [recordDraftDirty]);
 
-  const progress = useMemo(() => {
-    if (!run?.records.length) return { done: 0, total: 0, percent: 0 };
-    const done = run.records.filter(
-      (record) => record.status !== "not_run",
-    ).length;
-    return {
-      done,
-      total: run.records.length,
-      percent: Math.round((done / run.records.length) * 100),
-    };
-  }, [run]);
+  const progress = useMemo(() => executionProgress(recordCounts(run?.records ?? [])), [run]);
+  const scopedCounts = useMemo(() => recordCounts(scopedRecords), [scopedRecords]);
+  const filteredProgress = useMemo(() => executionProgress(
+    quickStatus === "all" ? scopedCounts : recordCounts(filteredRecords),
+  ), [quickStatus, scopedCounts, filteredRecords]);
+  const hasQuickFilter = recordFilter !== "all" || quickStatus !== "all";
+  const hasRecordFilter = hasQuickFilter || filters.conditions.some(condition => condition.value.trim());
 
-  const filteredRuns = runHistory.filter((item) => matchesExecutionSearch(item, taskQuery));
+  const filteredRuns = useMemo(
+    () => runHistory.filter(item => matchesExecutionSearch(item, taskQuery, runFilters)),
+    [runHistory, taskQuery, runFilters],
+  );
 
   const deleteRun = async (item: ExecutionRunSummaryDto) => {
     if (deletingId || !item.can_manage) return;
@@ -356,18 +345,6 @@ export function ExecutionWorkspace({
       setDeletingId("");
     }
   };
-
-  const overviewStats = useMemo(
-    () => ({
-      total: runHistory.length,
-      active: runHistory.filter((item) => item.status === "active").length,
-      completed: runHistory.filter((item) => item.status === "completed").length,
-      contributors: new Set(
-        runHistory.flatMap((item) => item.contributor_names),
-      ).size,
-    }),
-    [runHistory],
-  );
 
   const startRun = async () => {
     if (!selectedPlaylist) {
@@ -405,8 +382,7 @@ export function ExecutionWorkspace({
         return;
       }
       setRun(result);
-      setFilters(emptyCaseFilters);
-      setRecordFilter("all");
+      clearRecordFilters();
       setSelectedRecordId(result.records[0]?.id ?? "");
       setRecordDraft(
         result.records[0] ? draftFromRecord(result.records[0]) : null,
@@ -431,8 +407,7 @@ export function ExecutionWorkspace({
     try {
       const result = await getExecutionRun(runId);
       setRun(result);
-      setFilters(emptyCaseFilters);
-      setRecordFilter("all");
+      clearRecordFilters();
       setSelectedRecordId(result.records[0]?.id ?? "");
       setRecordDraft(
         result.records[0] ? draftFromRecord(result.records[0]) : null,
@@ -702,14 +677,16 @@ export function ExecutionWorkspace({
         <>
           <header className="execution-header execution-header--overview">
             <div>
-              <span className="management-kicker">{pick("QA EXECUTION", "QA 执行任务")}</span>
               <h1>{pick("Execution runs", "执行任务")}</h1>
-              <p>{pick("Track live progress, results, and participants across all runs.", "查看所有任务的实时进度、执行结果和参与成员。")}</p>
+              <p>{pick("Progress syncs every 5 seconds.", "每 5 秒自动同步多人执行进度")}</p>
             </div>
             <div className="execution-header__actions">
+              <button type="button" className="management-button" onClick={() => window.location.assign("/playlists")}>
+                {pick("Manage Playlists", "管理 Playlist")}
+              </button>
               <ExcelExportButton
                 disabled={!filteredRuns.length}
-                title={pick("Export the matching task summaries", "导出当前搜索结果中的任务汇总")}
+                title={pick("Export the matching task summaries", "导出当前筛选范围内的任务汇总")}
                 onExport={async () => {
                   await downloadExcel(await createExecutionSummaryWorkbook(filteredRuns), "执行任务汇总");
                 }}
@@ -729,71 +706,20 @@ export function ExecutionWorkspace({
             </div>
           </header>
 
-          <section className="execution-playlist-callout">
-            <div className="execution-playlist-callout__icon">
-              <ClipboardCheck size={22} />
-            </div>
-            <div>
-              <span className="management-kicker">{pick("PLAYLIST SCOPE", "Playlist 执行范围")}</span>
-              <strong>{pick("Select and reuse cases across collections", "跨用例集合选择并复用执行用例")}</strong>
-              <p>{pick("Add one or more full collections, or search and select individual cases. Duplicates are removed automatically.", "支持完整加入单个或多个用例集合，也可搜索并逐条选择用例；重复用例会自动去重。")}</p>
-            </div>
-            <button
-              type="button"
-              className="management-button"
-              onClick={() => window.location.assign("/playlists")}
-            >
-              {pick("Manage Playlists", "管理 Playlist")}
-            </button>
-          </section>
-
-          <section className="execution-overview-metrics">
-            <article>
-              <History size={18} />
-              <div><strong>{overviewStats.total}</strong><span>{pick("All runs", "全部任务")}</span></div>
-            </article>
-            <article>
-              <Clock3 size={18} />
-              <div><strong>{overviewStats.active}</strong><span>{pick("Active", "执行中")}</span></div>
-            </article>
-            <article>
-              <CheckCircle2 size={18} />
-              <div><strong>{overviewStats.completed}</strong><span>{pick("Completed", "已完成")}</span></div>
-            </article>
-            <article>
-              <Users size={18} />
-              <div><strong>{overviewStats.contributors}</strong><span>{pick("Participants", "参与成员")}</span></div>
-            </article>
-          </section>
-
-          <section className="execution-task-list">
-            <div className="execution-task-list__head">
-              <div>
-                <strong>{pick("Run history", "任务历史")}</strong>
-                <span>{pick("Multi-user progress syncs every 5 seconds", "每 5 秒自动同步多人执行进度")}</span>
-              </div>
-              <span>{pick(`${runHistory.length} runs`, `${runHistory.length} 个任务`)}</span>
-            </div>
-            <label className="execution-task-search">
-              <Search size={16} aria-hidden="true" />
-              <input type="search" value={taskQuery} onChange={(event) => setTaskQuery(event.target.value)}
-                aria-label={pick("Search tasks", "搜索任务")}
-                placeholder={pick("Search description, source, or member", "搜索任务描述、来源或成员")} />
-              <span aria-live="polite">{pick(`${filteredRuns.length} runs`, `${filteredRuns.length} 个任务`)}</span>
-            </label>
+          <section className="execution-task-list" aria-label={pick("Run history", "任务历史")}>
+            <ExecutionRunFilters runs={runHistory} matches={filteredRuns} labels={runStatusLabel}
+              filters={runFilters} onChange={setRunFilters} query={taskQuery} onSearch={setTaskQuery} />
             {filteredRuns.length === 0 ? (
               <div className="management-empty management-empty--detail">
                 <ClipboardCheck size={30} />
-                <strong>{taskQuery.trim() ? pick("No matching tasks", "未找到匹配的任务") : pick("No execution runs", "暂无执行任务")}</strong>
-                <span>{taskQuery.trim() ? pick("Try another keyword or clear the search.", "请尝试其他关键词或清空搜索。") : pick("Create a run to execute cases with space members.", "创建任务后即可邀请空间成员共同执行")}</span>
+                <strong>{runHistory.length ? pick("No matching tasks", "未找到匹配的任务") : pick("No execution runs", "暂无执行任务")}</strong>
+                <span>{runHistory.length ? pick("Adjust or clear the filters.", "请调整或清空筛选条件。") : pick("Create a run to execute cases with space members.", "创建任务后即可邀请空间成员共同执行")}</span>
               </div>
             ) : (
               <div className="execution-task-grid">
                 {filteredRuns.map((item) => {
-                  const done = item.total_count - item.not_run_count;
-                  const percent = item.total_count
-                    ? Math.round((done / item.total_count) * 100)
-                    : 0;
+                  const { done, percent, label } = executionProgress(item);
+                  const participants = item.assignee_names.join(pick(", ", "、")) || item.creator_name;
                   return (
                     <article className="execution-task-card" key={item.id}>
                     <button
@@ -809,29 +735,21 @@ export function ExecutionWorkspace({
                         </span>
                         <small>{pick(`Updated ${formatTime(item.last_activity_at, locale)}`, `${formatTime(item.last_activity_at, locale)} 更新`)}</small>
                       </div>
-                      <strong>{item.description}</strong>
-                      <span>
+                      <strong title={item.description}>{item.description}</strong>
+                      <span title={item.source_name}>
                         {item.source_name} · {pick(`from ${item.source_collection_count} collections · ${item.total_count} cases`, `来自 ${item.source_collection_count} 个集合 · ${item.total_count} 条用例`)}
                       </span>
                       <div className="execution-task-card__progress">
                         <div>
-                          <b>{percent}%</b>
+                          <b>{label}</b>
                           <span>{pick(`${done} / ${item.total_count} executed`, `${done} / ${item.total_count} 已执行`)}</span>
                         </div>
                         <i><em style={{ width: `${percent}%` }} /></i>
                       </div>
-                      <div className="execution-task-card__results">
-                        <span>{pick(`${item.passed_count} passed`, `${item.passed_count} 通过`)}</span>
-                        <span>{pick(`${item.failed_count} failed`, `${item.failed_count} 不通过`)}</span>
-                        <span>{pick(`${item.blocked_count} blocked`, `${item.blocked_count} 堵塞`)}</span>
-                      </div>
+                      <ExecutionResults counts={item} />
                       <div className="execution-task-card__people">
                         <Users size={14} />
-                        <span>
-                          {item.contributor_names.length
-                            ? item.contributor_names.join("、")
-                            : item.creator_name}
-                        </span>
+                        <span title={participants}>{participants}</span>
                       </div>
                     </button>
                     {item.can_manage && (
@@ -870,7 +788,7 @@ export function ExecutionWorkspace({
           <section className="execution-run-setup">
             <div>
               <span className="management-kicker">{pick("RUN SETTINGS", "任务设置")}</span>
-              <h2>{pick("Choose scope and describe the run", "选择执行范围并填写任务说明")}</h2>
+              <h2>{pick("Choose the Playlist scope and describe the run", "选择 Playlist 执行范围并填写任务说明")}</h2>
               <p>{pick("Case revisions are frozen at creation; later edits do not change this run.", "创建时冻结当前用例修订；后续修改用例不会改变本任务记录。")}</p>
             </div>
             <div className="execution-run-setup__fields">
@@ -1022,9 +940,9 @@ export function ExecutionWorkspace({
                   await downloadExcel(await createExecutionWorkbook(latest), `执行任务-${latest.description}`);
                 }}
               />
-              <div className="execution-progress">
+              <div className="execution-progress" role="group" aria-label={pick("Run progress", "任务总进度")}>
                 <div>
-                  <strong>{progress.percent}%</strong>
+                  <strong>{progress.label}</strong>
                   <span>{pick(`${progress.done} / ${progress.total} executed`, `${progress.done} / ${progress.total} 已执行`)}</span>
                 </div>
                 <span className="execution-progress__track">
@@ -1045,8 +963,11 @@ export function ExecutionWorkspace({
           </header>
 
           <CaseFilterBar value={filters} onChange={setFilters} fields={executionFilterFields} statuses={executionOptions}
-            onClearExtra={recordFilter !== "all" ? () => setRecordFilter("all") : undefined}
-            summary={pick(`${filteredRecords.length} / ${run.records.length} cases`, `${filteredRecords.length} / ${run.records.length} 条用例`)}>
+            onClearExtra={hasQuickFilter ? clearRecordFilters : undefined}
+            summary={hasRecordFilter
+              ? pick(`Filtered · ${filteredProgress.done} / ${filteredProgress.total} executed (${filteredProgress.label})`,
+                `筛选范围 · 已执行 ${filteredProgress.done} / ${filteredProgress.total}（${filteredProgress.label}）`)
+              : pick(`${run.records.length} cases`, `${run.records.length} 条用例`)}>
             <details className="execution-run-info" key={run.id}>
               <summary>{pick("Run details", "任务信息")}</summary>
               <div>
@@ -1056,6 +977,7 @@ export function ExecutionWorkspace({
                 <p>{pick("Participants", "参与成员")}：{run.assignee_names.join("、")}</p>
               </div>
             </details>
+            <ExecutionResults counts={scopedCounts} selected={quickStatus} onSelect={setQuickStatus} />
           </CaseFilterBar>
 
           {loading ? (

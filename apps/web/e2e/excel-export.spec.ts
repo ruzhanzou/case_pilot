@@ -91,16 +91,26 @@ test("真实接口：用例资产和执行任务下载 Excel、分页完整性�
   await download(page, "失败后重试.xlsx", exportAll);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
+  await post(request, `/collections/${collection.id}/execution-runs`, {
+    description: "尚未开始的第二轮回归", assignee_ids: [account.id],
+  });
   await page.goto("/executions");
+  const progress = page.getByRole("group", { name: "任务进度汇总" });
+  await expect(progress).toContainText("已执行 4 / 50");
+  await page.getByLabel("按执行结果筛选").selectOption("failed");
+  await expect(progress).toContainText("已执行 4 / 25");
   await expect(page.locator(".execution-task-card")).toHaveCount(1);
   const summary = await download(page, "执行任务汇总.xlsx");
   const summaryRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(summary.Sheets["执行任务"]);
   expect(summaryRows).toHaveLength(1);
+  expect(summaryRows[0]["任务编号"]).toBe(run.id);
   expect(summaryRows[0]["用例数"]).toBe(25);
   expect(summaryRows[0]["不通过"]).toBe(1);
   await page.screenshot({ path: path.join(artifacts, "02-execution-summary.png"), fullPage: true });
   await page.locator(".execution-task-card__open").click();
   await expect(page.getByRole("heading", { name: run.description })).toBeVisible();
+  await page.getByRole("group", { name: "按执行状态筛选" }).getByRole("button", { name: /不通过/ }).click();
+  await expect(page.locator(".execution-queue__item")).toHaveCount(1);
   const execution = await download(page, "执行任务详情.xlsx");
   const results = XLSX.utils.sheet_to_json<Record<string, unknown>>(execution.Sheets["执行用例"]);
   expect(results).toHaveLength(25);
