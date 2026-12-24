@@ -26,8 +26,12 @@ from casepilot_api.workbench_selection import refresh_selection_after_candidate_
 def _merge_keeps_checks(instruction, before, after):
     # “合为一步” authorizes combining actions, not dropping or replacing a check.
     normalized = re.sub(r"合[为成]\s*[一1]\s*步", "合并为一步", instruction)
-    if (normalized == instruction or not permits_step_removal(normalized)
-            or re.search(r"(?:无需|不用|不需要|不必|别)[^，。；;\n]*合并为一步", normalized)):
+    if not any(
+        re.search(r"合并|\bmerge\b", clause, re.I)
+        and permits_step_removal(clause)
+        and not re.search(r"(?:无需|不用|不需要|不必|别).*合并", clause)
+        for clause in re.split(r"[，,。；;\n]", normalized)
+    ):
         return False
 
     def checks(steps):
@@ -277,8 +281,7 @@ class DraftRevision:
         TestCaseCreate.model_validate(snapshot)
         return snapshot, cited
 
-    @staticmethod
-    def _step_rows(snapshot, edit):
+    def _step_rows(self, snapshot, edit):
         """Yield updated rows, inherited assertion citations and proposed new citations."""
         steps = snapshot["steps"]
         old_ids = snapshot.get("step_evidence_ids", [])
@@ -301,6 +304,19 @@ class DraftRevision:
 
         replacements = [step.model_dump(exclude={"evidence_ids"}) for step in edit.steps]
         matched = _matching_step_indices(steps, replacements)
+        if len(old_ids) == len(steps) and _merge_keeps_checks(
+            self.bridge.payload.content, steps, replacements,
+        ):
+            # Folding a setup action into a check can change both its text and
+            # position. Only an unambiguous, unchanged assertion can identify it.
+            by_check = defaultdict(list)
+            for index, step in enumerate(steps):
+                if step["expected"].strip():
+                    by_check[step["expected"].strip()].append(index)
+            for index, step in enumerate(replacements):
+                prior = by_check[step["expected"].strip()]
+                if matched[index] is None and len(prior) == 1:
+                    matched[index] = prior[0]
         for step, revised, prior in zip(edit.steps, replacements, matched, strict=True):
             previous = None
             if prior is not None:

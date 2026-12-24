@@ -20,6 +20,10 @@ from casepilot_api.schemas import ConversationMessageCreate
 @pytest.mark.parametrize(("instruction", "allowed"), [
     ("将第一步与第二步合为一步，保留原预期", True),
     ("把前两步合成 1 步", True),
+    ("合并前两步，保持预期不变", True),
+    ("删除第一步", False),
+    ("删除过时标签，不要合并步骤", False),
+    ("do not merge steps; delete a label", False),
     ("不要将前两步合为一步", False),
     ("无需合为一步", False),
     ("改写标题", False),
@@ -50,6 +54,35 @@ def fixture_draft():
         source_refs=[dict(label="原始需求")],
     )
     return tool, original
+
+
+@pytest.mark.parametrize("evidence_ids", [[], ["REQ-1"]])
+def test_merging_setup_with_action_keeps_original_check_evidence(evidence_ids):
+    tool, original = fixture_draft()
+    tool.bridge.payload.content = "将第一步与第二步合为一步，保留原预期"
+    original["steps"][0] = dict(action="选择录音", expected="")
+    original["step_evidence_ids"][0] = []
+    previous = deepcopy(original)
+    merged = dict(action="选择并播放录音", expected="提醒次数不增加")
+    edit = Edit(ref="candidate:a", version=3, steps=[{**merged, "evidence_ids": evidence_ids}])
+    revised, cited = tool._patch(original, edit)
+    assert original == previous and not cited
+    assert revised == {**previous, "steps": [merged], "step_evidence_ids": [["E-2"]]}
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_merge_does_not_infer_evidence_for_changed_or_ambiguous_checks(repeat):
+    tool, original = fixture_draft()
+    tool.bridge.payload.content = "合并前两步，保留原预期"
+    original["steps"].insert(0, dict(action="选择录音", expected=""))
+    original["step_evidence_ids"].insert(0, [])
+    merged = dict(action="选择并播放录音", expected="提醒次数不增加")
+    if not repeat:
+        original["steps"][-1]["expected"] = "停止提醒"
+    last = dict(action="再次播放", expected="提醒次数不增加" if repeat else "没有新提醒")
+    edit = Edit(ref="candidate:a", version=3, steps=[merged, last])
+    with pytest.raises(HTTPException, match="generation_expected_evidence_mismatch"):
+        tool._patch(original, edit)
 
 
 @pytest.mark.parametrize("sparse", [True, False])

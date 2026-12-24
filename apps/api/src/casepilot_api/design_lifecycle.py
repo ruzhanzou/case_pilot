@@ -141,6 +141,17 @@ def _input(point):
     return {k: point[k] for k in Point.model_fields}
 
 
+def _context_summary(lines):
+    """Keep the final action or assertion visible when a design field overflows."""
+    summary = "\n".join(lines)
+    if len(summary) <= 2000:
+        return summary
+    last = lines[-1]
+    if len(last) >= 1997:
+        return last[:2000]
+    return summary[: 1997 - len(last)] + "\n…\n" + last
+
+
 def _design(snapshots, report, historical=False, *, from_context=False):
     points, specs = {}, []
     identities = {}
@@ -153,17 +164,11 @@ def _design(snapshots, report, historical=False, *, from_context=False):
         targets = {
             k: report[k]["objective"] for k in snapshot.get("test_point_ids", []) if k in report
         }
-        trigger = next(step["action"] for step in steps if step.get("action", "").strip())
+        actions = [step["action"] for step in steps if step.get("action", "").strip()]
         outcomes = [step["expected"] for step in steps if step.get("expected", "").strip()]
-        expected = outcomes[-1]
-        if from_context:
-            # A multi-stage requirement can have a separate assertion at each step.
-            # Keep the final outcome visible even when the summary hits the field limit.
-            summary = "\n".join(outcomes)
-            if len(summary) <= 2000:
-                expected = summary
-            elif len(expected) < 1997:
-                expected = summary[: 1997 - len(expected)] + "\n…\n" + expected
+        # Context examples often start with the same setup across distinct scenarios.
+        trigger = _context_summary(actions) if from_context else actions[0]
+        expected = _context_summary(outcomes) if from_context else outcomes[-1]
         ids = []
         if not targets:
             objective = snapshot.get("test_point")

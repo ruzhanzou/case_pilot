@@ -15,6 +15,32 @@ from casepilot_api.models import Conversation
 pytestmark = pytest.mark.asyncio
 
 
+async def test_context_design_distinguishes_login_triggers_after_shared_setup():
+    setup = "选择离线测试账号"
+    actions = ["输入正确验证码并提交", "输入错误验证码并提交"]
+    samples = [
+        {
+            "module": "登录", "priority": "P1", "case_type": "功能",
+            "steps": [
+                {"action": setup, "expected": ""},
+                {"action": "填写手机号", "expected": "进入验证码页"},
+                {"action": action, "expected": result},
+            ],
+        }
+        for action, result in zip(actions, ["进入首页", "提示验证码错误"], strict=True)
+    ]
+    points, examples = _design(samples, {}, from_context=True)
+    assert [p["trigger"].splitlines() for p in points] == [
+        [setup, "填写手机号", action] for action in actions
+    ]
+    assert [e["spec"] for e in examples] == samples
+    assert _design(samples, {})[0][0]["trigger"] == setup
+
+    samples[0]["steps"][0]["action"] = "长" * 2000
+    trigger = _design(samples, {}, from_context=True)[0][0]["trigger"]
+    assert len(trigger) == 2000 and trigger.endswith(actions[0])
+
+
 async def test_fallback_objective_preserves_action_and_result():
     action = "在取件柜输入过期取件码并点击确认"
     sample = {
