@@ -147,15 +147,20 @@ export function CaseTaskWorkspace({ tab, onTab, panel, compact, qualityNotes, ta
                 </div>}
               </div>
               {showResult &&
-                <div className={compactHeading ? "sr-only" : "case-task-heading"}>
+                <div className={compactHeading ? "sr-only" : "case-task-heading"} data-change-review={!!displayedTask.message.metadata.change_set_id || undefined}>
                   <h3>{resultTitle}{versionNumber > 0 && <small> · V{versionNumber}</small>}</h3>
                   <div className="case-task-detail__actions"><span className="case-task-status" data-status={historical ? "superseded" : task.status}>
                     {historical ? pick("Historical · read only", "历史版本 · 只读") : displayedTask.message.metadata.change_set_id && task.status === "awaiting_confirmation" ? pick("Awaiting review", "待审阅") : statusLabel(task.status)}
                   </span></div>
                 </div>}
             </header>}
-            {showResult && scopeLabel && <p data-testid="task-requested-scope">{pick("Requested scope", "请求范围")}：{scopeLabel}</p>}
-            {showResult && (requirements ? <p>{pick("Modification requirements", "修改要求")}：{requirements}</p> : !!plan?.constraints?.length && <p>{pick("Preserve", "保留约束")}：{plan.constraints.join("；")}</p>)}
+            {showResult && scopeLabel && <p className="case-task-criteria" data-testid="task-requested-scope">
+              <span>{pick("Requested scope: ", "请求范围：")}</span>{scopeLabel}
+            </p>}
+            {showResult && (requirements || !!plan?.constraints?.length) && <p className="case-task-criteria">
+              <span>{requirements ? pick("Modification requirements: ", "修改要求：") : pick("Preserve: ", "保留约束：")}</span>
+              {requirements || plan?.constraints?.join("；")}
+            </p>}
             <div role={tab === "plan" ? "region" : "tabpanel"} id={id + "panel"}
               aria-label={tab === "plan" ? resultTitle : undefined}
               aria-labelledby={tab === "plan" ? undefined : id + tab}>

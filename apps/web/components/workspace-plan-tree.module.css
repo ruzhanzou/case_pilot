@@ -170,7 +170,7 @@
 .badge[data-tone=pending] { color: #966007; background: #fff4db; }
 .badge[data-tone=review], .badge[data-tone=invalid] { color: #a63f29; background: #fff0ea; }
 @container plan (min-width: 680px) {
-  .plan[data-design] .item[data-horizontal=true][data-kind=feature] { grid-template-columns: clamp(140px, 17cqi, 218px) minmax(0,1fr); }
+  .plan[data-design] .item[data-horizontal=true][data-kind=feature] { grid-template-columns: clamp(184px, 21cqi, 224px) minmax(0,1fr); }
   .plan[data-design] .item[data-horizontal=true][data-kind=root] > .card { top: min(50%, 230px); }
   .plan[data-design] .item[data-horizontal=true] { gap: clamp(24px, 3cqi, 48px); }
 }

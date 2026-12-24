@@ -351,6 +351,49 @@ function testDesign(version: number) {
       version_source: version, status: "missing", candidates: [], formal: [] }] };
 }
 
+test("design filters keep counts and draft selection when collapsed, then reset on version change", async ({ page }, info) => {
+  const { workspace } = await mockWorkspace(page);
+  const design = testDesign(2);
+  design.points.push({ ...design.points[0], id: "TP-02", objective: "拒绝重复预约", platform: "Android", risk: "P0" });
+  design.total = design.points.length;
+  Object.assign(workspace.context, { designs: [{ ...testDesign(1), status: "confirmed" }, design], active_view: "plan" });
+  await page.setViewportSize({ width: 1410, height: 680 });
+  await page.goto("/workbench/conversations/conversation");
+  const area = page.getByRole("region", { name: "设计版本" });
+  const toggle = area.getByRole("button", { name: /^筛选/ });
+  const platform = area.getByRole("combobox", { name: "平台" });
+  const confirm = area.getByRole("button", { name: "确认并生成候选 (2)" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(platform).toBeHidden();
+  await toggle.click();
+  await platform.selectOption("Android");
+  await toggle.click();
+  await expect(toggle).toHaveText("筛选 (1)");
+  await expect(area.getByRole("status")).toHaveText("匹配 1 项");
+  await expect(confirm).toBeEnabled();
+  await area.getByRole("button", { name: "脑图", exact: true }).click();
+  const points = area.locator('[data-kind="point"]');
+  await expect(points).toHaveCount(1);
+  await expect(points).toContainText("拒绝重复预约");
+  await area.getByRole("button", { name: "清空筛选" }).click();
+  await expect(toggle).toBeFocused();
+  await expect(points).toHaveCount(2);
+  await expect(confirm).toBeEnabled();
+  await page.screenshot({ path: info.outputPath("design.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "结果与审阅" }).click();
+  await toggle.click();
+  await platform.selectOption("Android");
+  await area.getByRole("combobox", { name: "风险" }).selectOption("P1");
+  await expect(area.getByText("匹配 0 项")).toBeVisible();
+  expect(await area.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await area.getByRole("combobox", { name: "设计历史版本" }).selectOption("1");
+  await expect(platform).toHaveValue("");
+  await expect(toggle).toHaveText("筛选");
+  await expect(points).toHaveCount(1);
+  await expect(confirm).toHaveCount(0);
+});
+
 test("historical design receipts link only to a matching visible version", async ({ page }) => {
   const { workspace } = await mockWorkspace(page);
   workspace.context.designs = [testDesign(2)];

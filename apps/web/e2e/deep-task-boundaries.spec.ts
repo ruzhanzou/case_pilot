@@ -5,15 +5,21 @@ const evidence = '../../artifacts/deep-acceptance-2026-10-07/controlled';
 test.use({ viewport: { width: 1600, height: 1000 }, video: 'on', trace: 'on' });
 test.beforeAll(() => mkdirSync(evidence, { recursive: true }));
 
-async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | 'incomplete' | 'history' | 'pending_edit' | 'applied_no_changes', agentEnabled?: boolean) {
+async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | 'incomplete' | 'discarded' | 'history' | 'pending_edit' | 'applied_no_changes', agentEnabled?: boolean) {
   const calls: string[] = [];
-  const collection = { id: 'alpha', space_id: 'space', name: '任务边界验收 · 受控场景', lifecycle_status: 'maintenance', case_count: 1, mind_map_notes: [] };
+  const discarded = kind === 'discarded';
   const snapshot = { title: '登录成功', module: '账号登录', priority: 'P1', case_type: '功能', tags: [], preconditions: [], steps: [{action: '提交凭据', expected: '进入首页'}] };
-  let status = kind === 'failed' ? 'failed' : kind === 'ambiguous' ? 'awaiting_intent' : 'completed';
+  const titles = discarded ? [snapshot.title, '重新登录后同步数据', '退出登录后清除会话'] : [snapshot.title];
+  const cases = titles.map((title, index) => ({
+    ...snapshot, title, id: index ? `case${index}` : 'case', case_key: `TC-${index + 1}`, current_revision_id: 'rev', revision_number: 1,
+  }));
+  const collection = { id: 'alpha', space_id: 'space', name: '任务边界验收 · 受控场景', lifecycle_status: 'maintenance', case_count: cases.length, mind_map_notes: [] };
+  let status = discarded ? 'cancelled' : kind === 'failed' ? 'failed' : kind === 'ambiguous' ? 'awaiting_intent' : 'completed';
   let intent = kind === 'ambiguous' ? 'UNRESOLVED' : kind === 'history' ? 'CASE_QUERY' : 'CASE_MODIFY';
   let view = 'plan'; let created = false;
   const hasNoChanges = kind === 'no_changes' || kind === 'incomplete' || kind === 'applied_no_changes';
-  const operation = () => ({ id: 'operation', source_message_id: 'request', sequence: 0, intent, status, confidence: 1, target: {}, payload: {}, result: hasNoChanges ? { no_changes: true } : {}, related_job_id: null, related_change_set_id: hasNoChanges ? 'change' : null, created_at: '2026-10-07T01:00:00Z' });
+  const payload = discarded ? { rewrite_draft: { requirements: '重新生成所有用例' } } : {};
+  const operation = () => ({ id: 'operation', source_message_id: 'request', sequence: 0, intent, status, confidence: 1, target: {}, payload, result: hasNoChanges ? { no_changes: true } : {}, related_job_id: null, related_change_set_id: hasNoChanges || discarded ? 'change' : null, created_at: '2026-10-07T01:00:00Z' });
   const workspace = () => ({ id: 'workspace', space_id: 'space', collection_id: 'alpha', context: { phase: 'maintenance', active_view: view, active_mutation_task_id: kind === 'pending_edit' ? 'operation' : null }, candidates: [], test_briefs: [], workflow_runs: [],
     messages: [{ id: 'request', role: 'user', content: '请处理这组用例', intent, status: 'completed', metadata: {}, citations: [], target_case_ids: [] }, { id: 'answer', role: 'assistant', content: status === 'failed' ? '任务处理失败，请重试' : status === 'awaiting_intent' ? '请确认你要执行的操作' : kind === 'no_changes' ? '无需修改，原用例已经满足要求' : kind === 'incomplete' ? '本轮修改未完成' : '回答已完成', intent, status, metadata: { operation_id: 'operation', ...(hasNoChanges ? { change_set_id: 'change' } : {}) }, citations: [], target_case_ids: [] }, ...(created ? [{ id: 'new-answer', role: 'assistant', content: '找到一条用例', intent: 'CASE_QUERY', status: 'completed', metadata: { operation_id: 'new-operation' }, citations: [], target_case_ids: [] }] : [])],
     operation_history: [operation(), ...(created ? [{ ...operation(), id: 'new-operation', intent: 'CASE_QUERY', result: { query_cases: [{ ...snapshot, id: 'case', case_key: 'TC-1' }] }, created_at: '2026-10-07T02:00:00Z' }] : [])], operation_plan: { operations: [operation()] },
@@ -24,8 +30,15 @@ async function setup(page: Page, kind: 'failed' | 'ambiguous' | 'no_changes' | '
     else if (path.endsWith('/generation-models')) data = { workbench_agent_enabled: agentEnabled, models: [{ id: 'auto', label: '受控响应' }], default_model_id: 'auto' };
     else if (path.endsWith('/spaces/space/collections')) data = [collection];
     else if (path.endsWith('/collections/alpha')) data = collection;
-    else if (path.endsWith('/collections/alpha/test-cases')) data = [{ ...snapshot, id: 'case', case_key: 'TC-1', current_revision_id: 'rev', revision_number: 1 }];
-    else if (path.endsWith('/case-change-sets/change')) data = { id: 'change', instruction: '补充注销验证', status: kind === 'applied_no_changes' ? 'applied' : 'no_changes', items: [{ ref: 'case', target_type: 'formal', operation: 'modify', base_snapshot: snapshot, proposed_snapshot: snapshot, field_diff: [], ...(kind === 'incomplete' ? { quality: { passed: false, issues: ['步骤不足'] } } : {}) }] };
+    else if (path.endsWith('/collections/alpha/test-cases')) data = cases;
+    else if (path.endsWith('/case-change-sets/change')) data = {
+      id: 'change', instruction: discarded ? '重新生成所有用例' : '补充注销验证',
+      status: discarded ? 'rejected' : kind === 'applied_no_changes' ? 'applied' : 'no_changes',
+      items: cases.map((item, index) => ({
+        ref: item.id, target_type: 'formal', operation: 'modify', base_snapshot: item, proposed_snapshot: item, field_diff: [],
+        ...(kind === 'incomplete' || (discarded && index < 2) ? { quality: { passed: false, issues: ['步骤不足'] } } : {}),
+      })),
+    };
     else if (path.endsWith('/resume') || path.endsWith('/confirm-intent')) { calls.push(path); status = 'completed'; intent = route.request().postDataJSON()?.intent ?? intent; data = { intent, action: {}, operation_plan: { operations: [operation()] } }; }
     else if (path.endsWith('/messages') && route.request().method() === 'POST') { created = true; data = { intent: 'CASE_QUERY', action: { type: 'case_query' }, operation_plan: { current_operation_id: 'new-operation', operations: [{ ...operation(), id: 'new-operation' }] } }; }
     else if (path.includes('/workspaces/') || path.includes('/conversations/') || path.endsWith('/workspace')) { if (route.request().method() === 'PATCH') view = route.request().postDataJSON().active_view ?? view; data = workspace(); }
@@ -77,6 +90,40 @@ test('incomplete no-change result only offers retry or discard', async ({ page }
   await expect(detail.getByRole('button', { name: 'Discard incomplete result' })).toBeVisible();
   await detail.getByRole('button', { name: 'Prepare retry instruction' }).click();
   await expect(page.locator('.principle-composer textarea')).toContainText('Retry the incomplete edit');
+});
+
+test('discarded edits group review status, affected count and retry action without overflow', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1410, height: 680 });
+  await setup(page, 'discarded');
+  const detail = page.locator('.case-task-detail');
+  await expect(detail.getByText('Not applied', { exact: true })).toBeVisible();
+  await expect(detail.getByText('重新生成所有用例', { exact: false })).toBeVisible();
+  const badge = detail.getByText('Discarded', { exact: true });
+  const count = detail.getByText('3 affected cases');
+  const notice = detail.getByRole('status').filter({ hasText: '2 cases did not complete' });
+  const retry = detail.getByRole('button', { name: 'Prepare retry instruction' });
+  for (const element of [badge, count, notice, retry]) await expect(element).toBeVisible();
+  for (const [a, b] of [[badge, count], [notice, retry]]) {
+    const first = (await a.boundingBox())!;
+    const second = (await b.boundingBox())!;
+    expect(first.x + first.width).toBeLessThanOrEqual(second.x);
+    expect(Math.abs(first.y + first.height / 2 - second.y - second.height / 2)).toBeLessThan(2);
+  }
+  await page.screenshot({ path: info.outputPath('discarded-review.png') });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(retry).toBeInViewport();
+  expect(await detail.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await retry.click();
+  await expect(page.locator('.principle-composer textarea')).toHaveValue(/Retry the incomplete edit for case, case1\./);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem('casepilot.locale.v1', 'zh-CN'));
+  await page.reload();
+  await page.getByRole('button', { name: '结果与审阅' }).click();
+  await expect(detail.getByText('修改要求：重新生成所有用例')).toBeVisible();
+  await expect(detail.getByRole('button', { name: '填写重试指令' })).toBeInViewport();
+  expect(await detail.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath('discarded-mobile.png') });
 });
 
 test('new task replaces selected historical detail and opens workspace', async ({ page }) => {

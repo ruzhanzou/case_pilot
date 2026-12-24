@@ -4,6 +4,7 @@ import { CaseReviewDrawer, ReviewDisclosure } from "@/components/case-review-dra
 import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
 import { useTaskCaseNavigation } from "@/lib/use-case-navigation";
+import { CircleAlert } from "lucide-react";
 import { useState } from "react";
 import { sourceRefText } from "@/lib/source-ref-text";
 import { ReferenceSnapshot } from "@/components/reference-snapshot";
@@ -52,6 +53,18 @@ export function CaseCollectionChanges({ cases, changeSet, acceptedFields, busy, 
   const actionableItems = pendingItems.filter(item => item.quality?.passed !== false);
   const needsCompletionCount = incompleteItems.length;
   const reviewedCount = changeSet.items.length - pendingItems.length;
+  const acceptedCount = changeSet.items.filter(item => item.status === "applied").length;
+  const discardedCount = reviewedCount - acceptedCount;
+  const statusLabel = {
+    generating: pick("Generating preview", "改写预览生成中"),
+    superseded: pick("Superseded", "已有新版本"),
+    no_changes: needsCompletionCount ? pick("Needs attention", "待完善") : pick("No changes needed", "无需修改"),
+    applied: pick("Applied", "已应用"),
+    rejected: pick("Discarded", "已丢弃"),
+    conflict: pick("Version conflict", "版本冲突"),
+    failed: pick("Failed", "失败"),
+    ready: pick("Pending confirmation", "待确认"),
+  }[changeSet.status];
   const selectedItems = actionableItems.filter((item) => item.field_diff.some((diff) =>
     acceptedFields[item.ref]?.includes(diff.field)));
   const selectedCount = selectedItems.reduce((count, item) => count + item.field_diff.filter((diff) =>
@@ -62,16 +75,38 @@ export function CaseCollectionChanges({ cases, changeSet, acceptedFields, busy, 
   return (
     <section data-status={changeSet.status} className="collection-changes collection-changes--inline" aria-label={pick("Review pending case changes", "审阅待确认用例变更")}>
       <ReferenceSnapshot binding={changeSet.reference_binding} />
-      <div className="collection-changes__heading"><strong>{readOnly ? pick("Change result", "变更结果") : pick("Pending changes", "待确认变更")}</strong><span className="collection-changes__badge">{changeSet.status === "generating" ? pick("Generating preview", "改写预览生成中") : changeSet.status === "superseded" ? pick("Superseded", "已有新版本") : changeSet.status === "no_changes" ? (needsCompletionCount ? pick("Needs attention", "待完善") : pick("No changes needed", "无需修改")) : changeSet.status === "applied" ? pick("Applied", "已应用") : changeSet.status === "rejected" ? pick("Discarded", "已丢弃") : changeSet.status === "conflict" ? pick("Version conflict", "版本冲突") : pick("Pending confirmation", "待确认")}</span></div>
-      {!!needsCompletionCount && <div role="status"><p>{pick(`${needsCompletionCount} cases did not complete this edit. Their previous content is preserved and cannot be accepted as this result.`, `${needsCompletionCount} 条用例未完成本轮修改，已保留上一版内容，不能作为本轮结果采纳。`)}</p><div className="collection-changes__actions">{onRetryIncomplete && <button type="button" disabled={busy} onClick={() => onRetryIncomplete(incompleteItems.map(item => item.ref))}>{pick("Prepare retry instruction", "填写重试指令")}</button>}{changeSet.status === "no_changes" && <button type="button" disabled={busy} onClick={() => void onReject()}>{pick("Discard incomplete result", "丢弃未完成结果")}</button>}</div></div>}
-      {changeSet.status === "generating" && <p role="status" data-testid="rewrite-batch-preview">{pick("Completed batches appear here. Review and accept after all batches finish.", "已完成的批次会逐批展示；全部改写完成后，即可审阅并采纳。")}</p>}
-      {changeSet.status === "conflict" && <p role="alert">{pick("Cases changed after this proposal was created. Start a new rewrite using current versions.", "用例在方案生成后发生了变化，请基于最新版本重新发起改写。")}</p>}
       {changeSet && (
         <div className="collection-changes__review">
-          <div><strong>{isDeleteChange ? (readOnly ? pick("Deletion result", "删除结果") : pick("Confirm deletion", "删除确认")) : pick("Edit review", "修改审阅")}</strong><span>{pick(`${changeSet.items.length} affected cases`, `涉及 ${changeSet.items.length} 条用例`)}</span></div>
+          <div className="collection-changes__summary">
+            <strong className="sr-only">{isDeleteChange ? (readOnly ? pick("Deletion result", "删除结果") : pick("Confirm deletion", "删除确认")) : pick("Edit review", "修改审阅")}</strong>
+            {readOnly && <span className="collection-changes__badge">{statusLabel}</span>}
+            <span>{pick(`${changeSet.items.length} affected cases`, `涉及 ${changeSet.items.length} 条用例`)}</span>
+            {reviewedCount > 0 && <span>{isDeleteChange
+              ? pick(`Processed ${reviewedCount} · Pending ${pendingItems.length}`, `已处理 ${reviewedCount} 条 · 待确认 ${pendingItems.length} 条`)
+              : pick(`Accepted ${acceptedCount} · Discarded ${discardedCount} · Pending ${pendingItems.length}`, `已采纳 ${acceptedCount} 条 · 已丢弃 ${discardedCount} 条 · 待审阅 ${pendingItems.length} 条`)
+            }</span>}
+          </div>
+          {!!needsCompletionCount && <div className="collection-changes__incomplete">
+            <p role="status">
+              <CircleAlert size={16} aria-hidden="true" />
+              {pick(
+                `${needsCompletionCount} ${needsCompletionCount === 1 ? "case" : "cases"} did not complete this edit. Previous content is preserved and cannot be accepted as this result.`,
+                `${needsCompletionCount} 条用例未完成本轮修改，已保留上一版内容，不能作为本轮结果采纳。`,
+              )}
+            </p>
+            {(onRetryIncomplete || changeSet.status === "no_changes") && <div className="collection-changes__actions">
+              {onRetryIncomplete && <button type="button" disabled={busy} onClick={() => onRetryIncomplete(incompleteItems.map(item => item.ref))}>
+                {pick("Prepare retry instruction", "填写重试指令")}
+              </button>}
+              {changeSet.status === "no_changes" && <button type="button" disabled={busy} onClick={() => void onReject()}>
+                {pick("Discard incomplete result", "丢弃未完成结果")}
+              </button>}
+            </div>}
+          </div>}
+          {changeSet.status === "generating" && <p role="status" data-testid="rewrite-batch-preview">{pick("Completed batches appear here. Review and accept after all batches finish.", "已完成的批次会逐批展示；全部改写完成后，即可审阅并采纳。")}</p>}
+          {changeSet.status === "conflict" && <p role="alert">{pick("Cases changed after this proposal was created. Start a new rewrite using current versions.", "用例在方案生成后发生了变化，请基于最新版本重新发起改写。")}</p>}
           {!readOnly && <div className="collection-changes__actions collection-changes__toolbar">{!isDeleteChange && !comparePrevious && onAcceptAll && <button type="button" disabled={busy || !actionableItems.length} onClick={() => void onAcceptAll()}>{needsCompletionCount ? pick(`Accept all completed (${actionableItems.length})`, `一键采纳已完成用例（${actionableItems.length} 条）`) : pick(`Accept all remaining (${actionableItems.length})`, `一键采纳全部待审阅用例（${actionableItems.length} 条）`)}</button>}<button type="button" disabled={busy} onClick={() => void onReject()}>{pick("Cancel changes", "取消变更")}</button>{comparePrevious ? <button type="button" onClick={() => setComparePrevious(false)}>{pick("Review all changes before applying", "返回累计变化并确认")}</button> : <button type="button" className={isDeleteChange ? "is-danger" : "is-primary"} disabled={busy || !selectedItems.length} onClick={() => void onApply()}>{isDeleteChange ? pick("Apply selected deletions", "确认删除已选用例") : pick("Apply selected changes", "应用已选修改")}</button>}</div>}
           {hasPrevious && <div className="collection-changes__actions"><button type="button" aria-pressed={!comparePrevious} onClick={() => setComparePrevious(false)}>{pick("All pending changes", "累计待应用变化")}</button><button type="button" aria-pressed={comparePrevious} onClick={() => setComparePrevious(true)}>{pick("Changes since previous proposal", "相对上一版变化")}</button></div>}
-          {reviewedCount > 0 && <p>{isDeleteChange ? pick(`Processed ${reviewedCount} · Pending ${pendingItems.length}`, `已处理 ${reviewedCount} 条 · 待确认 ${pendingItems.length} 条`) : pick(`Accepted ${changeSet.items.filter(item => item.status === "applied").length} · Discarded ${changeSet.items.filter(item => item.status === "rejected").length} · Pending ${pendingItems.length}`, `已采纳 ${changeSet.items.filter(item => item.status === "applied").length} 条 · 已丢弃 ${changeSet.items.filter(item => item.status === "rejected").length} 条 · 待审阅 ${pendingItems.length} 条`)}</p>}
           {changeSet.items.length > 1 && <CaseFilterBar value={filters} onChange={setFilters}
             onClearExtra={query || reviewFilter !== "all" ? () => { setQuery(""); setReviewFilter("all"); } : undefined}
             summary={filteredItems.length < changeSet.items.length ? pick(`${filteredItems.length} results`, `${filteredItems.length} 条匹配`) : undefined}>

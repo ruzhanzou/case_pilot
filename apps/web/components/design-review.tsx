@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { GitFork, List, X } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { ChevronDown, GitFork, List, ListFilter, X } from "lucide-react";
 import { WorkspacePlanTree } from "@/components/workspace-plan-tree";
 import { testTypeBranch } from "@/lib/case-map-branches";
 import { usePointScope } from "@/lib/use-point-scope";
@@ -63,6 +63,9 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
   const [map, setMap] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [focus, setFocus] = useState(initial?.point ?? "");
+  const filtersId = useId();
+  const filterToggle = useRef<HTMLButtonElement>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [filter, setFilter] = useState<Record<string,string>>({});
   const [edit, setEdit] = useState<Point | null>(null);
   const [remove, setRemove] = useState<string[]>([]);
@@ -88,6 +91,8 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
     : design.context_version ? "Context V" + design.context_version
     : design.origin.startsWith("reference") ? pick("Reference", "参考资料")
     : design.origin === "fill_gaps" ? pick("Coverage gaps", "覆盖补充") : pick("Request", "本轮需求");
+  const historyLabel = (row: Design) => row.origin === "legacy" ? pick("Historical scenarios", "历史场景推断")
+    : row.context_version ? "Context V" + row.context_version : row.version === version ? origin : row.origin;
   const fields = {
     module: pick("Module", "功能模块"), objective: pick("Objective", "验证目标"),
     trigger: pick("Trigger", "触发条件"), expected: pick("Expected behavior", "预期行为"),
@@ -95,6 +100,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
     risk: pick("Risk", "风险"), question: pick("Open question", "待澄清问题"),
   };
   const filters = { module: fields.module, platform: fields.platform, risk: fields.risk, source: pick("Source","来源"), status: pick("Coverage", "覆盖状态") };
+  const filterCount = Object.values(filter).filter(Boolean).length;
   const visible = points.filter(p => Object.entries(filter).every(([key, value]) => !value || p[key as keyof Item] === value));
   const current = visible.find(p => p.id === focus) ?? visible[0];
   const modules = [...new Set(visible.map(p => p.module))];
@@ -119,46 +125,78 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
   const rate = design.total ? Math.round(1000 * design.covered / design.total) / 10 + "%" : "—";
   return <section className={styles.root} aria-label={pick("Design version", "设计版本")}>
     <div className={styles.toolbar}>
-    <header className={styles.row}>
-      <strong>{pick("Test design", "测试设计")} V{design.version}</strong>
-      <div className={styles.switch} role="group" aria-label={pick("Design view", "设计视图")}>
-        <button type="button" aria-pressed={!map} onClick={() => setMap(false)}>
-          <List size={15} aria-hidden="true" />{pick("List", "列表")}
-        </button>
-        <button type="button" aria-pressed={map} onClick={() => { if (!map) setDetailsOpen(!!focus || !!edit); setMap(true); }}>
-          <GitFork size={15} aria-hidden="true" />{pick("Mind map", "脑图")}
-        </button>
+      <header>
+        <label className={styles.history}>
+          <strong>{pick("Test design", "测试设计")} V{design.version}</strong>
+          <span>{historyLabel(design)}</span>
+          <ChevronDown size={15} aria-hidden="true" />
+          <select aria-label={pick("Design history", "设计历史版本")} value={version} disabled={!!edit}
+            onChange={e => { setVersion(Number(e.target.value)); setFilter({}); setFocus(""); setDetailsOpen(false); }}>
+            {designs.toReversed().map(row => <option key={row.version} value={row.version}>
+              V{row.version} · {historyLabel(row)}
+            </option>)}
+          </select>
+        </label>
+        <div className={styles.switch} role="group" aria-label={pick("Design view", "设计视图")}>
+          <button type="button" aria-pressed={!map} onClick={() => setMap(false)}>
+            <List size={15} aria-hidden="true" />{pick("List", "列表")}
+          </button>
+          <button type="button" aria-pressed={map} onClick={() => { if (!map) setDetailsOpen(!!focus || !!edit); setMap(true); }}>
+            <GitFork size={15} aria-hidden="true" />{pick("Mind map", "脑图")}
+          </button>
+        </div>
+        <div className={styles.meter}>
+          {pick("Formal coverage", "正式覆盖")}
+          <span>{design.covered} / {design.total}</span>
+          {design.total > 0 && <progress aria-hidden="true" value={design.covered} max={design.total} />}
+          <b>{rate}</b>
+        </div>
+      </header>
+      <div className={styles.overview}>
+        <div className={styles.modes} role="group" aria-label={pick("Design content", "设计内容")}>
+          {[pick("Design points", "设计测试点"), pick("Candidate coverage", "候选覆盖"), pick("Formal coverage", "正式覆盖")].map((text, i) =>
+            <button key={text} type="button" aria-pressed={mode === i} onClick={() => setMode(i)}>{text}</button>)}
+        </div>
+        <div className={styles.counts}>
+          <span>{pick("All", "全部")} <b>{points.length}</b></span>
+          {Object.entries(names).map(([key, label]) => {
+            const count = points.filter(p => p.status === key).length;
+            return count > 0 && <span key={key} data-status={key}>{label} <b>{count}</b></span>;
+          })}
+        </div>
+        <div className={styles.filterActions}>
+          {filterCount > 0 && <>
+            <span role="status">{pick(`${visible.length} ${visible.length === 1 ? "match" : "matches"}`, `匹配 ${visible.length} 项`)}</span>
+            <button type="button" className={styles.clear} disabled={!!edit}
+              onClick={() => { setFilter({}); filterToggle.current?.focus(); }}
+              aria-label={pick("Clear filters", "清空筛选")} title={pick("Clear filters", "清空筛选")}>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </>}
+          <button ref={filterToggle} type="button" aria-expanded={filtersOpen} aria-controls={filtersId}
+            data-active={filterCount > 0} onClick={() => setFiltersOpen(!filtersOpen)}>
+            <ListFilter size={15} aria-hidden="true" />
+            {pick("Filters", "筛选")}{filterCount > 0 && ` (${filterCount})`}
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      <select aria-label={pick("Design history", "设计历史版本")} value={version} disabled={!!edit}
-        onChange={e => { setVersion(Number(e.target.value)); setFilter({}); setFocus(""); setDetailsOpen(false); }}>
-        {designs.toReversed().map(row => <option key={row.version} value={row.version}>
-          V{row.version} · {row.origin === "legacy" ? pick("Historical scenarios", "历史场景推断") : row.context_version ? "Context V" + row.context_version : row.version === version ? origin : row.origin}
-        </option>)}
-      </select>
-      <b className={styles.meter}>{pick("Formal coverage", "正式覆盖")} {design.covered} / {design.total} · {rate}</b>
-    </header>
-    <div className={styles.row}>
-      {[pick("Design points", "设计测试点"), pick("Candidate coverage", "候选覆盖"), pick("Formal coverage", "正式覆盖")].map((text,i) =>
-        <button key={text} type="button" aria-pressed={mode === i} onClick={() => setMode(i)}>{text}</button>)}
-      <span>{pick("All", "全部")} {points.length}</span>
-      {Object.entries(names).map(([key, label]) => <span key={key}>{label} {points.filter(p => p.status === key).length}</span>)}
-    </div>
-    <div className={styles.row}>
-      {Object.entries(filters).map(([key, name]) => <select key={key} aria-label={name} disabled={!!edit}
-        value={filter[key] ?? ""} onChange={e => setFilter({...filter, [key]: e.target.value})}>
-        <option value="">{name}</option>
-        {[...new Set(points.map(p => String(p[key as keyof typeof filters])))].map(value =>
-          <option key={value} value={value}>{key === "status" ? names[value as keyof typeof names] : key === "source" && value === design.origin ? origin : value}</option>)}
-      </select>)}
-      {draft && <>
+      <div id={filtersId} className={styles.filters} hidden={!filtersOpen}>
+        {Object.entries(filters).map(([key, name]) => <select key={key} aria-label={name} disabled={!!edit}
+          data-active={!!filter[key]} value={filter[key] ?? ""} onChange={e => setFilter({...filter, [key]: e.target.value})}>
+          <option value="">{name}</option>
+          {[...new Set(points.map(p => String(p[key as keyof typeof filters])))].map(value =>
+            <option key={value} value={value}>{key === "status" ? names[value as keyof typeof names] : key === "source" && value === design.origin ? origin : value}</option>)}
+        </select>)}
+      </div>
+      {draft && <div className={styles.actions}>
         {!map && <>
           <button type="button" disabled={busy || !!edit} onClick={() => choose(visible.filter(eligible).map(p => p.id), true)}>{pick("Select all", "全选")}</button>
           <button type="button" disabled={busy || !!edit} onClick={() => choose(visible.map(p => p.id), false)}>{pick("Clear", "取消全选")}</button>
         </>}
         <button type="button" className={styles.primary} disabled={busy || !!edit || !chosen.length}
           onClick={() => onChange({action:"confirm", selected:chosen})}>{pick("Confirm and generate", "确认并生成候选")} ({chosen.length})</button>
-      </>}
-    </div>
+      </div>}
     </div>
     <div className={styles.columns} data-map={map || undefined} data-details={(detailsOpen && !!current) || undefined}>
       {map ? <div className={styles.map}>

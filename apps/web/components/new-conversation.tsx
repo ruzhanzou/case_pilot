@@ -51,6 +51,7 @@ import {
   ArrowUp,
   BookOpen,
   Bot,
+  ChevronDown,
   History,
   Library,
   LoaderCircle,
@@ -443,34 +444,38 @@ export function NewConversation({
           onToggle={() => setPrepareScope(prepareContext ? undefined : draftScope)} />}
         {prepareContext && <DepthPicker value={contextDepth} change={value => setDepth({scope: draftScope, value})}
           disabled={saving || sendingFiles || preparingCollection} compact />}
-        <label className="new-conversation__model">
-          <span className="sr-only">{t("conversation.model")}</span>
-          <select
-            aria-label={t("conversation.model")}
-            value={modelId}
-            onChange={(event) => setModelId(event.target.value)}
-            disabled={saving || preparingCollection}
+        <div className="new-conversation__submit">
+          <label className="new-conversation__model">
+            <span className="sr-only">{t("conversation.model")}</span>
+            <select
+              title={modelLabel}
+              aria-label={t("conversation.model")}
+              value={modelId}
+              onChange={(event) => setModelId(event.target.value)}
+              disabled={saving || preparingCollection}
+            >
+              {models.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.label}
+                </option>
+              ))}
+            </select>
+            <span aria-hidden="true">{modelLabel}</span>
+            <ChevronDown aria-hidden="true" size={14} />
+          </label>
+          <button
+            type="submit"
+            className="new-conversation__send chat-send"
+            disabled={sendDisabled}
+            aria-label={saving ? t("conversation.sending") : t("conversation.send")}
           >
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
-              </option>
-            ))}
-          </select>
-          <span aria-hidden="true">{modelLabel}</span>
-        </label>
-        <button
-          type="submit"
-          className="new-conversation__send chat-send"
-          disabled={sendDisabled}
-          aria-label={saving ? t("conversation.sending") : t("conversation.send")}
-        >
-          {saving ? (
-            <LoaderCircle className="auth-spinner" size={19} />
-          ) : (
-            <ArrowUp size={20} />
-          )}
-        </button>
+            {saving ? (
+              <LoaderCircle className="auth-spinner" size={19} />
+            ) : (
+              <ArrowUp size={20} />
+            )}
+          </button>
+        </div>
       </footer>
       {strategyInstruction && <fieldset className="new-conversation__sources" disabled={saving}>
         <legend>{pick("Source collections (multiple)", "来源用例集（可多选）")}</legend>
@@ -481,7 +486,7 @@ export function NewConversation({
         <div className="new-conversation__context">
           <span>
             <BookOpen size={17} />
-            {spaceName}
+            <span title={spaceName}>{spaceName}</span>
           </span>
           <button type="button" onClick={onOpenLibrary}>
             <Library size={16} />

@@ -86,6 +86,43 @@ test("a local username can be submitted without an email suffix", async ({ page 
   await expect(page.getByRole("alert")).toContainText("Incorrect username or password");
 });
 
+test("the landing composer gives multiline drafts room and keeps its controls reachable", async ({ page }, info) => {
+  await mockWorkspace(page, false);
+  await page.route("**/generation-models**", route => route.fulfill({ json: {
+    workbench_agent_enabled: true, dictation_available: true, default_model_id: "auto",
+    models: [{ id: "auto", label: "Codex · QA assistant", provider: "Codex App Server" }],
+    internal_projects: [{ id: "sample", name: "Example App", aliases: [] }],
+  } }));
+  await page.setViewportSize({ width: 1410, height: 680 });
+  await page.goto("/workbench");
+  const composer = page.locator(".new-conversation__landing form");
+  const editor = composer.getByLabel("写给 CasePilot");
+  const send = composer.getByRole("button", { name: "发送", exact: true });
+  await expect(composer.getByLabel("内部项目")).toBeVisible();
+  await expect(send).toBeInViewport();
+  const initial = (await editor.boundingBox())!;
+  expect(initial.width).toBeGreaterThanOrEqual(900);
+  expect(initial.height).toBeGreaterThanOrEqual(140);
+  await page.screenshot({ path: info.outputPath("landing.png") });
+  await editor.fill("登录成功\n登录失败\n会话超时");
+  await editor.press("Shift+Enter");
+  await expect(editor).toHaveValue("登录成功\n登录失败\n会话超时\n");
+  expect(await editor.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  const text = "验证验证码登录和过期后的重新发送。\n".repeat(40);
+  await editor.fill(text);
+  expect((await editor.boundingBox())!.height).toBeGreaterThan(initial.height);
+  for (const width of [900, 390]) {
+    await page.setViewportSize({ width, height: 560 });
+    await send.scrollIntoViewIfNeeded();
+    await expect(send).toBeInViewport();
+    await expect(editor).toHaveValue(text);
+    expect(await composer.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const footer = (await composer.locator("footer").boundingBox())!;
+    const context = (await composer.locator(".new-conversation__context").boundingBox())!;
+    expect(context.y).toBeGreaterThanOrEqual(footer.y + footer.height - 1);
+  }
+});
+
 test("strategy and knowledge choices are visible without overwriting a typed request", async ({ page }) => {
   await mockWorkspace(page, true);
   await page.goto("/workbench");
