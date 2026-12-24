@@ -16,7 +16,7 @@ def test_empty_generation_collection_does_not_call_scope_model(monkeypatch):
     db = SimpleNamespace(scalars=lambda _: [])
     payload = ConversationMessageCreate(content="生成登录模块用例")
     result, error = conversations._resolve_model_scope(
-        db, SimpleNamespace(id=uuid4(), collection_id=None), payload, "CASE_GENERATE"
+        db, SimpleNamespace(id=uuid4(), collection_id=None, context={}), payload, "CASE_GENERATE"
     )
     assert error is None
     assert result.content == payload.content

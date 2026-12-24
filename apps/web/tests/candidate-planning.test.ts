@@ -145,3 +145,32 @@ test('phase IDs and gap IDs are local to their batch or report and retain one-to
   } }));
   assert.deepEqual(pointCaseGroups(conversation, gaps).map(group => group.candidates.length), [2, 1]);
 });
+
+test('confirmed phase points group once by ID even when titles match and candidates arrive in reverse order', () => {
+  const conversation = { messages: [{ role: 'assistant', metadata: { codex_work: {
+    ...work, design_version: 2, phase_review: { design_version: 2, test_points: {
+      'TP-1': { objective: '退款' }, 'TP-2': { objective: '退款' }, 'TP-10': { objective: '支付超时' },
+    } },
+  } } }] } as unknown as ConversationDto;
+  const rows = ['TP-10', 'TP-2', 'TP-1', 'TP-1'].map((id, index) => ({
+    ...draft, id: String(index), ref: 'codex-' + index,
+    snapshot: { ...draft.snapshot, test_point: index ? '退款' : '支付超时', test_point_ids: [id] },
+  }));
+  assert.equal(codexTestPoints(conversation.messages, rows[0]), 'TP-10 · 支付超时');
+  const groups = pointCaseGroups(conversation, rows);
+  assert.deepEqual(groups.map(group => [group.label, group.candidates.map(row => row.id)]), [
+    ['TP-1 · 退款', ['2', '3']], ['TP-2 · 退款', ['1']], ['TP-10 · 支付超时', ['0']],
+  ]);
+});
+
+test('legacy design receipts cannot override the approved snapshot with a colliding phase ID', () => {
+  const conversation = { messages: [{ role: 'assistant', metadata: { codex_work: {
+    ...work, design_version: 1, phase_review: { test_points: {
+      'TP-1': { objective: '退款' }, 'TP-10': { objective: '支付超时' },
+    } },
+  } } }] } as unknown as ConversationDto;
+  const row = { ...draft, snapshot: { ...draft.snapshot, test_point: '退款', test_point_ids: ['TP-10'] } };
+  assert.equal(codexTestPoints(conversation.messages, row), 'TP-10 · 退款');
+  const groups = pointCaseGroups(conversation, [row]);
+  assert.deepEqual(groups.map(group => [group.label, group.candidates.length]), [['TP-10 · 退款', 1]]);
+});

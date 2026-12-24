@@ -55,6 +55,14 @@ async function readCases(page: Page, collectionId: string): Promise<SeededCase[]
   return (await response.json()) as SeededCase[];
 }
 
+async function sendWithEnter(page: Page, message: string) {
+  const input = page.getByRole("textbox", { name: "对话消息" });
+  await input.fill(message);
+  // Enter is ignored until the current selection has been saved.
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+  await input.press("Enter");
+}
+
 async function cleanup(page: Page, seeded: AcceptanceCollection | undefined) {
   if (!seeded) return;
   for (const item of seeded.cases) {
@@ -130,9 +138,7 @@ test("未勾选时先澄清当前用例编号，确认后只生成目标用例�
     expect((await readCases(page, seeded.id)).map(c => c.revision_number)).toEqual(
       seeded.cases.map(c => c.revision_number),
     );
-    const input = page.locator(".principle-composer textarea");
-    await input.fill(`只修改用例 ${target.case_key}，标题改为「${updatedTitle}」。`);
-    await input.press("Enter");
+    await sendWithEnter(page, `只修改用例 ${target.case_key}，标题改为「${updatedTitle}」。`);
     await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
     const review = page.locator(".collection-changes__review");
     await expect(review).toBeVisible({ timeout: 180_000 });
@@ -182,12 +188,10 @@ test("手动选中用例后连续修改标题和优先级，工作区采纳最�
     await page.goto(`/workbench/collections/${seeded.id}`);
     await openCaseView(page, "list");
     await page.getByRole("checkbox", { name: `加入对话 · ${target.case_key}` }).check();
-    const input = page.getByRole("textbox", { name: "对话消息" });
     const review = page.locator(".collection-changes__review");
     const apply = review.getByRole("button", { name: "应用已选修改" });
     for (const message of ["请把所选用例的标题改为「短信验证码校验通过」。", "将所选用例的优先级改为P2。"]) {
-      await input.fill(message);
-      await input.press("Enter");
+      await sendWithEnter(page, message);
       await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
       await expect(apply).toBeEnabled({ timeout: 45000 });
     }
@@ -210,9 +214,7 @@ test("已符合要求的结果可以结束审阅且不新增修订", async ({ pa
     await page.goto(`/workbench/collections/${seeded.id}`);
     await openCaseView(page, "list");
     await page.getByRole("checkbox", { name: `加入对话 · ${seeded.cases[0].case_key}` }).check();
-    const input = page.getByRole("textbox", { name: "对话消息" });
-    await input.fill("将所选用例的优先级改为P1。");
-    await input.press("Enter");
+    await sendWithEnter(page, "将所选用例的优先级改为P1。");
     await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
     const review = page.locator(".collection-changes");
     const accept = review.getByRole("button", { name: "采纳当前结果" });
@@ -274,9 +276,7 @@ test("分批采纳后未勾选的用例仍可审阅并独立保存", async ({ pa
     for (const row of seeded.cases) {
       await page.getByRole("checkbox", { name: `加入对话 · ${row.case_key}` }).check();
     }
-    const input = page.getByRole("textbox", { name: "对话消息" });
-    await input.fill("将所选用例的优先级改为P2。");
-    await input.press("Enter");
+    await sendWithEnter(page, "将所选用例的优先级改为P2。");
     await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
     const review = page.locator(".collection-changes__review");
     const apply = review.getByRole("button", { name: "应用已选修改" });
@@ -309,8 +309,8 @@ test("脑图可直接新增无前置、两步共用一个校验点的正式用�
     await page.locator(".case-map-node__add-menu").getByRole("button", { name: "新建用例" }).click();
     const editor = page.locator(".case-map-node__draft");
     await editor.getByLabel("新用例标题").fill("连续请求验证码");
-    await editor.getByLabel("test_procedure").fill("输入手机号\n连续点击两次获取验证码");
-    await editor.getByLabel("test_validation").fill("只发出一次验证码请求");
+    await editor.getByLabel("操作步骤").fill("输入手机号\n连续点击两次获取验证码");
+    await editor.getByLabel("预期结果").fill("只发出一次验证码请求");
     await editor.getByRole("button", { name: "保存用例" }).click();
     await expect(editor).toHaveCount(0);
     const created = (await readCases(page, seeded.id)).find(row => row.title === "连续请求验证码");

@@ -1737,6 +1737,7 @@ export type ContextOptions = {
   contextDepth?: ContextDepth;
   contextConfirmPartial?: boolean;
   contextPackVersion?: number;
+  contextScope?: ContextEditionScope;
   contextRestart?: boolean;
 };
 export type WorkbenchAction = "generate" | "reference_excel" | "build_context" | "search" | "coverage" | "fill_gaps" | "reference" | "rewrite" | "regenerate";
@@ -1791,6 +1792,7 @@ export function sendConversationMessage(
       requested_case_count: generationMode(input.workbenchAction) ? input.requestedCaseCount : undefined,
       redesign: input.contextOptions?.redesign,
       context_pack_version: input.contextOptions?.contextPackVersion,
+      context_scope: input.contextOptions?.contextScope,
       context_mode: input.contextOptions?.contextMode,
       context_depth: input.contextOptions?.contextDepth,
       context_confirm_partial: input.contextOptions?.contextConfirmPartial,

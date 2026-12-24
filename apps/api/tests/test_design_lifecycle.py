@@ -1,11 +1,16 @@
 """End-to-end HTTP contracts for the design gate and current-revision coverage."""
 
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
 import pytest
 from test_codex_candidate_sync import keys, sandbox  # noqa: F401
 from test_codex_context_build import attach_server, context_req, review
 from test_codex_workbench_acceptance import REQUIREMENT
 
-from casepilot_api.design_lifecycle import Point, _design
+from casepilot_api.database import get_session_factory
+from casepilot_api.design_lifecycle import Point, _design, propose
+from casepilot_api.models import Conversation
 
 pytestmark = pytest.mark.asyncio
 
@@ -20,6 +25,60 @@ async def test_fallback_objective_preserves_action_and_result():
     assert points[0]["objective"] == f"取件 · {action} → 柜门保持关闭"
     points, _ = _design([{**sample, "test_point": "过期凭证不可取件"}], {})
     assert points[0]["objective"] == "过期凭证不可取件"
+
+
+async def test_reordered_phase_examples_preserve_distinct_ids_through_local_redesign(
+    sandbox,  # noqa: F811
+):
+    client, post, cid, _, wid = sandbox
+    path = f"/workspaces/{wid}/design"
+
+    def stage(rows, redesign=None):
+        plan = {key: {"objective": objective} for key, objective, _ in rows}
+        snapshots = [
+            {"title": title, "module": "支付", "priority": "P1", "case_type": "功能",
+             "steps": [{"action": title, "expected": "返回结果"}], "test_point_ids": [key]}
+            for key, _, title in rows
+        ]
+        job = SimpleNamespace(
+            id=uuid4(), input_payload={"reference_binding": {}},
+            output_payload={"codex_phase_review": {"test_points": plan}},
+        )
+        with get_session_factory()() as db:
+            conv = db.get(Conversation, UUID(wid))
+            propose(db, conv, job, snapshots, "generate", {
+                "type": "generation", "mode": "generate",
+                "phase_review": {"test_points": plan, "findings": ["核对金额"]},
+            }, redesign=redesign)
+            db.commit()
+
+    stage([
+        ("TP-10", "超时", "支付超时"), ("TP-2", "退款", "退款到余额"),
+        ("TP-1", "退款", "原路退款"), ("TP-1", "退款", "再次原路退款"),
+    ])
+    view = (await client.get(f"/conversations/{wid}")).json()
+    points = view["context"]["designs"][0]["points"]
+    assert {p["id"]: p["objective"] for p in points} == {
+        "TP-1": "退款", "TP-2": "退款", "TP-10": "超时",
+    }
+    first = await post(path, {
+        "action": "confirm", "collection_id": cid, "version": 1, "selected": ["TP-1"],
+    })
+    assert [(row["snapshot"]["title"], row["snapshot"]["test_point_ids"])
+            for row in first["candidates"]] == [("原路退款", ["TP-1"]), ("再次原路退款", ["TP-1"])]
+    review = first["messages"][-1]["metadata"]["codex_work"]["phase_review"]
+    assert review["test_points"] == {"TP-1": {"objective": "退款"}}
+
+    stage([("TP-1", "超时后重试", "支付重试")],
+          redesign=SimpleNamespace(version=1, point_id="TP-10"))
+    second = await post(path, {
+        "action": "confirm", "collection_id": cid, "version": 2, "selected": ["TP-10"],
+    })
+    row = second["candidates"][-1]["snapshot"]
+    assert row["test_point_ids"] == ["TP-10"] and row["test_point"] == "超时后重试"
+    review = second["messages"][-1]["metadata"]["codex_work"]["phase_review"]
+    assert review["test_points"] == {"TP-10": {"objective": "超时后重试"}}
+    assert review["findings"] == ["核对金额"]
 
 
 async def test_review_revision_and_formal_lifecycle(sandbox):  # noqa: F811
@@ -314,3 +373,48 @@ async def test_partial_redesign_keeps_unaffected_point(sandbox):  # noqa: F811
         },
     )
     assert result.status_code == 422
+
+
+@pytest.mark.parametrize("switch", ["collection", "project"])
+async def test_manual_links_use_the_latest_visible_design(
+    sandbox, monkeypatch, switch,  # noqa: F811
+):
+    client, post, a, b, wid = sandbox
+    case = await post(f"/collections/{a}/test-cases", {
+        "title": "Reminder", "steps": [{"action": "start", "expected": "visible"}],
+    })
+    path = f"/conversations/{wid}"
+    endpoint = f"/workspaces/{wid}/test-point-links"
+    monkeypatch.setattr("casepilot_api.conversation_projects.list_projects", lambda *_: [
+        {"id": "example", "name": "Example", "aliases": []},
+    ])
+    first = await client.post(path + "/messages", json={"content": REQUIREMENT})
+    assert first.json()["action"]["type"] == "test_design"
+    point = (await client.get(path)).json()["context"]["designs"][-1]["points"][0]
+    link = {
+        "brief_version": 1, "test_point_id": point["id"], "test_case_id": case["id"],
+        "revision_id": case["current_revision_id"],
+    }
+    added = await client.put(endpoint, json=link)
+    assert added.is_success and added.json()[0]["brief_version"] == 1
+    if switch == "collection":
+        await _switch(client, wid, 0, b)
+    second = await client.post(path + "/messages", json={
+        "content": REQUIREMENT, "internal_project_id": "example" if switch == "project" else "off",
+    })
+    assert second.json()["action"]["type"] == "test_design"
+    assert not (await client.get(path)).json()["planning_case_links"]
+    assert (await client.put(endpoint, json={**link, "remove": True})).status_code == 409
+    if switch == "collection":
+        await _switch(client, wid, 1, a)
+    else:
+        attach_server(monkeypatch, lambda *_: dict(
+            kind="answer", effect="none", message="OK", receipt_ids=[],
+        ))
+        await post(path + "/messages", {"content": "返回", "internal_project_id": "off"})
+    current = (await client.get(path)).json()
+    assert current["planning_case_links"] == added.json()
+    assert [row["version"] for row in current["context"]["designs"]] == [1]
+    assert (await client.put(endpoint, json={**link, "brief_version": 2})).status_code == 409
+    assert (await client.put(endpoint, json={**link, "remove": True})).json() == []
+    assert (await client.put(endpoint, json=link)).json() == added.json()

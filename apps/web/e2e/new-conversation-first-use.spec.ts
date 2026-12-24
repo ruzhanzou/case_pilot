@@ -202,6 +202,7 @@ test("switching project starts a new context instead of generating from the prev
   expect((await sent).postDataJSON()).toMatchObject({
     content: "新项目的需求", internal_project_id: "two", workbench_action: "build_context",
     context_pack_version: 4, context_restart: true,
+    context_scope: { expected_collection_id: collection.id, expected_project_id: "one" },
   });
 });
 

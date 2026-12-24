@@ -142,7 +142,7 @@ def _resolve_sources_in_space(db, conversation, sources, *, collection_id=_CURRE
                 .where(
                     WorkspaceCandidate.conversation_id == conversation.id,
                     WorkspaceCandidate.ref == ref[10:],
-                    active_candidate_scope(collection_id),
+                    active_candidate_scope(conversation, collection_id=collection_id),
                 )
                 .order_by(WorkspaceCandidate.version.desc())
                 .limit(1)
@@ -335,7 +335,7 @@ def update_selection(db, account, conversation, update, changed_by="user"):
         local_refs = set(db.scalars(select(WorkspaceCandidate.ref).where(
             WorkspaceCandidate.conversation_id == conversation.id,
             WorkspaceCandidate.ref.in_(retained_refs),
-            active_candidate_scope(destination),
+            active_candidate_scope(conversation, collection_id=destination),
         ))) if retained_refs else set()
         incoming_refs = {v["ref"] for v in incoming}
         chosen = [
@@ -371,7 +371,7 @@ def update_selection(db, account, conversation, update, changed_by="user"):
             has_pending = db.scalar(select(WorkspaceCandidate.id).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
                 WorkspaceCandidate.status == "candidate",
-                active_candidate_scope(destination),
+                active_candidate_scope(conversation, collection_id=destination),
             ).limit(1)) is not None
             if context["phase"] == "candidate_review":
                 context.update(

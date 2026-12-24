@@ -65,9 +65,12 @@ def test_conflicting_proposal_stops_waiting_for_confirmation():
     db = Mock()
     operation = SimpleNamespace(status="awaiting_confirmation", result={"kept": True})
     db.scalar.return_value = operation
-    proposal = SimpleNamespace(id=uuid4(), status="ready")
+    proposal = SimpleNamespace(
+        id=uuid4(), status="ready", items=[{"candidate_revision_id": str(uuid4())}]
+    )
     conversations._mark_change_set_conflict(db, proposal)
     assert proposal.status == "conflict"
+    db.execute.assert_called_once()
     assert operation.status == "failed"
     assert operation.result == {"kept": True, "change_set_status": "conflict"}
     assert operation.completed_at <= datetime.now(UTC)

@@ -11,6 +11,7 @@ from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
 from casepilot_api.models import (
     CandidateRevision,
+    CaseChangeSet,
     GenerationJob,
     TestCase,
     TestCaseRevision,
@@ -26,6 +27,8 @@ from casepilot_api.task_outbox import enqueue_task
 router = APIRouter(prefix="/api/v1", tags=["candidate-revisions"])
 DbSession = Annotated[Session, Depends(get_db_session)]
 settings = get_settings()
+
+
 def get_current_revision(db: Session, test_case: TestCase) -> TestCaseRevision:
     if test_case.current_revision_id is None:
         raise HTTPException(status_code=409, detail="test_case_has_no_revision")
@@ -96,6 +99,24 @@ def get_candidate_access(
     return candidate, test_case
 
 
+def _lock_standalone_candidate(db: Session, candidate: CandidateRevision) -> None:
+    db.refresh(candidate, with_for_update=True)
+    # Grouped proposals require the selection, version and field checks of their
+    # change set, including when a later round carries a proposal forward.
+    if candidate.generation_job_id:
+        job = db.get(GenerationJob, candidate.generation_job_id)
+        grouped = job is None or job.operation != "rewrite" or "change_set_id" in job.input_payload
+    else:
+        # Legacy standalone proposals have no job. The FK also permits SET NULL.
+        grouped = db.scalar(select(
+            select(CaseChangeSet.id).where(
+                CaseChangeSet.items.contains([{"candidate_revision_id": str(candidate.id)}])
+            ).exists()
+        ))
+    if grouped:
+        raise HTTPException(409, "candidate_requires_change_set")
+
+
 @router.get(
     "/candidate-revisions/{candidate_id}",
     response_model=CandidateView,
@@ -119,12 +140,14 @@ def apply_candidate(
     db: DbSession,
 ) -> TestCaseView:
     candidate, test_case = get_candidate_access(db, account.id, candidate_id)
-    db.refresh(candidate, with_for_update=True)
+    _lock_standalone_candidate(db, candidate)
+    db.refresh(test_case, with_for_update=True)
+    if test_case.deleted_at is not None:
+        raise HTTPException(404, "test_case_not_found")
     if candidate.status == "applied":
         return case_to_view(db, test_case)
     if candidate.status != "pending":
         raise HTTPException(status_code=409, detail="candidate_not_pending")
-    db.refresh(test_case, with_for_update=True)
     if test_case.current_revision_id != candidate.base_revision_id:
         raise HTTPException(status_code=409, detail="revision_conflict")
     current_revision = get_current_revision(db, test_case)
@@ -190,7 +213,7 @@ def reject_candidate(
     db: DbSession,
 ) -> CandidateView:
     candidate, test_case = get_candidate_access(db, account.id, candidate_id)
-    db.refresh(candidate, with_for_update=True)
+    _lock_standalone_candidate(db, candidate)
     if candidate.status == "pending":
         candidate.status = "rejected"
         write_audit(

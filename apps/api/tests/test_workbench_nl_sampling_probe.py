@@ -14,6 +14,7 @@ from test_workbench_bridge_integration import activate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/qa"))
 import workbench_agent_live_sampling_probe as probe
+import workbench_planning_quality_probe as planning_probe
 
 
 class DomainProvider(MockProvider):
@@ -172,7 +173,10 @@ async def test_real_nl_probe_protocol_and_no_formal_write(monkeypatch, tmp_path,
             assert not report.get("protocol_passed")
         else:
             artifact = await probe.protocol(client, report, "a" * 40)
-            path = probe.write_artifact(tmp_path / "nl-only.json", artifact)
+            # macOS pytest temp roots need not be under /tmp. Keep the real
+            # artifact validation, using this test's isolated directory as ROOT.
+            monkeypatch.setattr(planning_probe, "ROOT", tmp_path.resolve())
+            path = probe.write_artifact(tmp_path.resolve() / "nl-only.json", artifact)
             restored = probe.SamplingArtifact.model_validate_json(path.read_text())
             assert restored == artifact
             assert report["protocol_passed"] and report["worker_count"] == 1

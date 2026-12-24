@@ -144,6 +144,13 @@ async def test_narrowed_selection_worker_carryover_and_partial_apply(
             rejected = await client.post(url, json={"review_refs": [excluded["id"]]})
             assert rejected.status_code == 409, rejected.text
             assert rejected.json()["detail"] == "workbench_selection_target_conflict"
+            carried = next(item for item in original["items"] if item["ref"] == excluded["id"])
+            sibling = f"/api/v1/candidate-revisions/{carried['candidate_revision_id']}"
+            assert (await client.get(sibling)).json()["status"] == "pending"
+            assert (await client.post(sibling + "/apply")).status_code == 409
+            discarded = await client.post(f"/api/v1/case-change-sets/{current['id']}/reject")
+            assert discarded.is_success, discarded.text
+            assert (await client.get(sibling)).json()["status"] == "rejected"
         for case in [excluded, untouched]:
             now = (await client.get(f"/api/v1/test-cases/{case['id']}")).json()
             assert now["current_revision_id"] == case["current_revision_id"]
@@ -206,6 +213,21 @@ async def test_same_canonical_scope_keeps_legitimate_multiround_task(monkeypatch
             assert set(record.input_payload["previous_proposals"]) == {case["id"] for case in cases}
         second = await finish_worker(client, cid, second_op, job)
         assert {item["ref"] for item in second["items"]} == {case["id"] for case in cases}
+        old_url = f"/api/v1/case-change-sets/{first['id']}"
+        assert (await client.get(old_url)).json()["status"] == "superseded"
+        assert (await client.post(old_url + "/apply", json={})).status_code == 409
+        for change, status in [(first, "rejected"), (second, "pending")]:
+            for item in change["items"]:
+                url = f"/api/v1/candidate-revisions/{item['candidate_revision_id']}"
+                before = audit_count(item["ref"])
+                for action in ["apply", "reject"]:
+                    denied = await client.post(f"{url}/{action}")
+                    assert denied.status_code == 409
+                    assert denied.json()["detail"] == "candidate_requires_change_set"
+                assert (await client.get(url)).json()["status"] == status
+                assert audit_count(item["ref"]) == before
+                current = (await client.get(f"/api/v1/test-cases/{item['ref']}")).json()
+                assert current["current_revision_id"] == item["base_revision_id"]
         approved = await client.post(f"/api/v1/case-change-sets/{second['id']}/apply", json={})
         assert approved.status_code == 200, approved.text
         for case in cases:
@@ -273,6 +295,9 @@ async def test_same_selection_but_nl_subset_does_not_carry_excluded_old_proposal
             assert set(record.input_payload["previous_proposals"]) == {target["id"]}
         second = await finish_worker(client, cid, second_op, job)
         assert [item["ref"] for item in second["items"]] == [target["id"]]
+        for item in first["items"]:
+            old = await client.get(f"/api/v1/candidate-revisions/{item['candidate_revision_id']}")
+            assert old.json()["status"] == "rejected"
         approved = await client.post(f"/api/v1/case-change-sets/{second['id']}/apply", json={})
         assert approved.status_code == 200, approved.text
         unchanged = (await client.get(f"/api/v1/test-cases/{protected['id']}")).json()

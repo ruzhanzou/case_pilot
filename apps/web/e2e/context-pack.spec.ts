@@ -139,6 +139,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await context.getByRole("button", { name: "按 Context 生成", exact: true }).click();
   expect((await generating).postDataJSON()).toMatchObject({
     workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
+    context_scope: { expected_collection_id: collection.id, expected_project_id: null },
   });
   await expect(page.getByRole("button", { name: "测试设计", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /^确认并生成候选/ }).click();
@@ -173,6 +174,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(body.workbench_action).toBe("generate");
   expect(body).not.toHaveProperty("requested_case_count");
   expect(body.context_pack_version).toBeUndefined();
+  expect(body.context_scope).toBeUndefined();
   await expect(page.getByRole("button", {name: "测试设计", exact: true})).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", {name: /^确认并生成候选/}).click();
   await expect(page.locator(".principle-case-area")).toContainText("录音回放");

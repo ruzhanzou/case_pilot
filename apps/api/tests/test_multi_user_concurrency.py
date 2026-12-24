@@ -11,7 +11,7 @@ from sqlalchemy import delete, text, update
 from starlette.datastructures import Headers
 
 from casepilot_api import cases, conversations, generation, knowledge
-from casepilot_api.case_management import create_test_case
+from casepilot_api.case_management import create_test_case, delete_test_case
 from casepilot_api.database import get_session_factory
 from casepilot_api.models import (
     Account,
@@ -223,7 +223,7 @@ def test_stale_recovery_preserves_new_generation_and_other_context(team):
         assert db.get(Conversation, current.id).context["draft_text"] == "keep"
 
 
-@pytest.mark.parametrize("first_action", ["reject", "apply"])
+@pytest.mark.parametrize("first_action", ["reject", "apply", "delete"])
 def test_candidate_decisions_recheck_state_after_overlapping_read(team, first_action):
     factory, (a, b), _, collection = team
     with factory() as db:
@@ -250,9 +250,16 @@ def test_candidate_decisions_recheck_state_after_overlapping_read(team, first_ac
         with factory() as first:
             if first_action == "reject":
                 cases.reject_candidate(candidate.id, b, first)
+            elif first_action == "delete":
+                delete_test_case(case.id, b, first)
             else:
                 cases.apply_candidate(candidate.id, b, first)
-        if first_action == "reject":
+        if first_action == "delete":
+            with pytest.raises(HTTPException) as conflict:
+                cases.apply_candidate(candidate.id, a, delayed)
+            assert conflict.value.detail == "test_case_not_found"
+            assert stale.status == "pending"
+        elif first_action == "reject":
             with pytest.raises(HTTPException) as conflict:
                 cases.apply_candidate(candidate.id, a, delayed)
             assert conflict.value.detail == "candidate_not_pending"

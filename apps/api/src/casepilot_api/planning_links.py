@@ -22,6 +22,8 @@ def verification_core(revision):
 def links_view(db, conversation):
     from sqlalchemy.orm import aliased
 
+    from casepilot_api.design_lifecycle import visible_brief_scope
+
     pinned = aliased(TestCaseRevision)
     rows = db.execute(
         select(WorkspaceCaseLink, WorkspaceTestBrief.version, TestCase, TestCaseRevision, pinned)
@@ -31,7 +33,7 @@ def links_view(db, conversation):
         .join(CollectionCaseMembership, CollectionCaseMembership.test_case_id == TestCase.id)
         .join(TestCaseRevision, TestCaseRevision.id == TestCase.current_revision_id)
         .where(
-            WorkspaceTestBrief.conversation_id == conversation.id,
+            visible_brief_scope(conversation),
             CollectionCaseMembership.collection_id == conversation.collection_id,
             TestCase.space_id == conversation.space_id,
             TestCase.deleted_at.is_(None),

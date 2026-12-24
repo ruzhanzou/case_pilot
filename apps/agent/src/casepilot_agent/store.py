@@ -2044,8 +2044,22 @@ class JobStore:
                     case_change_sets.c.status == "ready",
                 )
                 .values(status="superseded")
-            )
-            if replaced.rowcount:
+                .returning(case_change_sets.c["items"])
+            ).scalar_one_or_none()
+            if replaced is not None:
+                # The worker input may contain only the selected subset. Retire
+                # every old proposal except those carried into the new review.
+                retained = {item.get("candidate_revision_id") for item in items}
+                expired = [
+                    UUID(value) for item in replaced
+                    if (value := item.get("candidate_revision_id")) and value not in retained
+                ]
+                if expired:
+                    connection.execute(
+                        update(candidates)
+                        .where(candidates.c.id.in_(expired), candidates.c.status == "pending")
+                        .values(status="rejected")
+                    )
                 connection.execute(
                     update(conversation_operations)
                     .where(

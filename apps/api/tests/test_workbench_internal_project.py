@@ -2,12 +2,14 @@
 
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from test_codex_candidate_sync import sandbox  # noqa: F401
-from test_codex_context_build import context_req, review
-from test_codex_workbench_acceptance import ScriptedCodex
+from test_codex_candidate_sync import keys, sandbox  # noqa: F401
+from test_codex_context_build import attach_server, context_req, review
+from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
+from test_collection_codex_threads import projects  # noqa: F401
 
 from casepilot_api import codex_workbench_entry as entry
 from casepilot_api import codex_workbench_runtime as runtime
@@ -144,3 +146,91 @@ def test_continuation_rejects_rebound_or_unbound_project():
         conversation.context = changed
         with pytest.raises(HTTPException, match="workbench_run_binding_changed"):
             restore_authorized_scope(run, conversation)
+
+
+@pytest.mark.asyncio
+async def test_versioned_shortcuts_pin_the_visible_scope_before_rebinding(
+    sandbox, projects, monkeypatch,  # noqa: F811
+):
+    client, post, cid, other, wid = sandbox
+    path = f"/conversations/{wid}"
+    patch = {"context_build_enabled": True, "expected_collection_id": cid}
+    assert (await client.patch(f"/workspaces/{wid}", json=patch)).is_success
+    attach_server(monkeypatch, lambda *_: review())
+
+    def scope(project):
+        return {"expected_collection_id": cid, "expected_project_id": project}
+
+    for version, previous, project in [(0, None, "alpha"), (1, "alpha", "beta")]:
+        built = await post(path + "/messages", context_req(
+            f"{project}-only-rule", version, context_restart=True,
+            internal_project_id=project, context_scope=scope(previous),
+            selection_version=0, codex_thread_version=0,
+        ))
+        assert built["action"]["status"] == "ready"
+        state = (await client.get(path)).json()["context"]
+        assert state["internal_project"]["id"] == project
+        assert state["context_pack"]["version"] == 1 and not state["context_pack"]["published"]
+
+    observed = []
+
+    def capture(text, on_tool):
+        observed.append(text)
+        return dict(kind="answer", effect="none", message="OK", receipt_ids=[])
+
+    attach_server(monkeypatch, capture)
+    body = {
+        "content": "按当前 Context Pack 生成待审用例。", "workbench_action": "generate",
+        "context_pack_version": 1, "selection_version": 0, "codex_thread_version": 0,
+        "client_request_id": str(uuid4()),
+    }
+    for stale in [
+        {}, {"context_scope": scope("alpha")}, {"context_scope": scope(None)},
+        {"context_scope": {**scope("beta"), "expected_collection_id": other}},
+        {"context_scope": scope("beta"), "internal_project_id": "alpha"},
+        {"context_scope": scope("alpha"), "internal_project_id": "alpha",
+         "workbench_action": "build_context", "context_restart": True},
+    ]:
+        denied = await client.post(path + "/messages", json={**body, **stale})
+        assert denied.status_code == 409, denied.text
+    assert not observed
+    state = (await client.get(path)).json()["context"]
+    assert state["internal_project"]["id"] == "beta"
+    assert not state["context_pack"]["published"] and not state["context_history"]
+    await post(path + "/messages", {**body, "context_scope": scope("beta")})
+    assert observed and "beta-only-rule" in observed[0] and "alpha-only-rule" not in observed[0]
+    assert (await client.get(path)).json()["context"]["context_pack"]["published"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["alpha", "off"])
+async def test_project_switch_hides_and_protects_other_design_candidates(
+    sandbox, projects, monkeypatch, origin,  # noqa: F811
+):
+    client, post, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    await post(path + "/messages", {"content": REQUIREMENT, "internal_project_id": origin})
+    before = (await client.get(path)).json()["candidates"]
+    candidate = before[0]
+    attach_server(monkeypatch, lambda *_: dict(
+        kind="answer", effect="none", message="OK", receipt_ids=[],
+    ))
+    await post(path + "/messages", {"content": "继续", "internal_project_id": "beta"})
+    assert not (await client.get(path)).json()["candidates"]
+    update = await client.patch(f"/workspace-candidates/{candidate['id']}", json={
+        "base_version": candidate["version"], "snapshot": {"title": "Beta change"},
+    })
+    assert update.status_code == 409
+    batch = f"/workspaces/{wid}/candidates"
+    inclusion = await client.patch(batch + "/inclusion", json={
+        "expected_collection_id": cid, "candidate_versions": keys(before)["candidate_versions"],
+        "included": False,
+    })
+    assert inclusion.status_code == 409
+    commit = await client.post(batch + "/commit", json={
+        **keys(before), "expected_collection_id": cid,
+    })
+    assert commit.status_code == 409
+    await post(path + "/messages", {"content": "返回", "internal_project_id": origin})
+    assert (await client.get(path)).json()["candidates"] == before
+    assert not (await client.get(f"/collections/{cid}/test-cases")).json()

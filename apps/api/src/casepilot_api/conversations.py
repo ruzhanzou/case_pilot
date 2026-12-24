@@ -1089,6 +1089,8 @@ def _messages_with_attachments(db, conversation, messages, pending=None):
 
 
 def _conversation_view(db: Session, conversation: Conversation) -> ConversationView:
+    from casepilot_api.design_lifecycle import coverage, visible_brief_scope
+
     messages = list(
         db.scalars(
             select(ConversationMessage)
@@ -1099,7 +1101,7 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
     briefs = list(
         db.scalars(
             select(WorkspaceTestBrief)
-            .where(WorkspaceTestBrief.conversation_id == conversation.id)
+            .where(visible_brief_scope(conversation))
             .order_by(WorkspaceTestBrief.version)
         )
     )
@@ -1293,8 +1295,6 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         projected_context["context_pack"] = pack_view(
             db, conversation, messages=message_views, pending_attachments=pending_attachments,
         )
-    from casepilot_api.design_lifecycle import coverage
-
     links = links_view(db, conversation)
     projected_context["designs"] = coverage(db, conversation, briefs, candidate_history, links)
     return ConversationView(
@@ -1405,7 +1405,7 @@ def recover_terminal_workspace_job(db: Session, conversation: Conversation) -> N
             select(WorkspaceCandidate.id)
             .where(
                 WorkspaceCandidate.conversation_id == conversation.id,
-                active_candidate_scope(conversation.collection_id),
+                active_candidate_scope(conversation),
                 WorkspaceCandidate.status == "candidate",
             )
             .limit(1)
@@ -1777,7 +1777,7 @@ def _load_canonical_scope(db, conversation, payload):
             .where(
                 WorkspaceCandidate.conversation_id == conversation.id,
                 WorkspaceCandidate.ref.in_(versions),
-                active_candidate_scope(conversation.collection_id),
+                active_candidate_scope(conversation),
                 WorkspaceCandidate.status == "candidate",
             )
             .order_by(WorkspaceCandidate.ref)
@@ -2006,7 +2006,7 @@ def _discard_generation_drafts(db, conversation, context, job_ids):
         pending = db.scalar(
             select(WorkspaceCandidate.id).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
-                active_candidate_scope(conversation.collection_id),
+                active_candidate_scope(conversation),
                 WorkspaceCandidate.status == "candidate",
             ).limit(1)
         )
@@ -2108,7 +2108,7 @@ def _resolve_model_scope(db, conversation, payload, intent, *, canonical_only=Fa
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2500,7 +2500,7 @@ def _resolve_action_scope(
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2541,7 +2541,7 @@ def _resolve_action_scope(
             db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -2916,7 +2916,7 @@ def _start_action(
                 select(WorkspaceCandidate.id)
                 .where(
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
                 .limit(1)
@@ -3952,7 +3952,7 @@ def _start_action(
                 db.scalars(
                     select(WorkspaceCandidate).where(
                         WorkspaceCandidate.conversation_id == conversation.id,
-                        active_candidate_scope(conversation.collection_id),
+                        active_candidate_scope(conversation),
                         WorkspaceCandidate.status == "candidate",
                     )
                 )
@@ -5349,7 +5349,7 @@ def confirm_test_brief(
         db.scalars(
             select(WorkspaceCandidate).where(
                 WorkspaceCandidate.conversation_id == conversation.id,
-                active_candidate_scope(conversation.collection_id),
+                active_candidate_scope(conversation),
                 WorkspaceCandidate.status == "candidate",
             )
         )
@@ -5734,7 +5734,7 @@ def commit_workspace_candidates(
     if missing and db.scalar(select(WorkspaceCandidate.id).where(
         WorkspaceCandidate.conversation_id == conversation.id,
         WorkspaceCandidate.id.in_(missing),
-        ~active_candidate_scope(conversation.collection_id),
+        ~active_candidate_scope(conversation),
     ).limit(1)):
         raise HTTPException(409, "candidate_source_job_changed")
     conflicts = missing | {c.id for c in candidates if c.version != expected_versions[c.id]}
@@ -6114,7 +6114,7 @@ def _expand_conversation_targets(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.id == selected_uuid,
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             )
@@ -6146,7 +6146,7 @@ def _expand_conversation_targets(
                     select(WorkspaceCandidate).where(
                         WorkspaceCandidate.conversation_id == conversation.id,
                         WorkspaceCandidate.ref == candidate_ref,
-                        active_candidate_scope(conversation.collection_id),
+                        active_candidate_scope(conversation),
                         WorkspaceCandidate.status == "candidate",
                     )
                 )
@@ -6178,7 +6178,7 @@ def _expand_conversation_targets(
                     db.scalars(
                         select(WorkspaceCandidate).where(
                             WorkspaceCandidate.conversation_id == conversation.id,
-                            active_candidate_scope(conversation.collection_id),
+                            active_candidate_scope(conversation),
                             WorkspaceCandidate.status == "candidate",
                         )
                     )
@@ -6207,7 +6207,7 @@ def _expand_conversation_targets(
                         select(WorkspaceCandidate).where(
                             WorkspaceCandidate.conversation_id == conversation.id,
                             WorkspaceCandidate.ref == ref,
-                            active_candidate_scope(conversation.collection_id),
+                            active_candidate_scope(conversation),
                             WorkspaceCandidate.status == "candidate",
                         )
                     )
@@ -6225,7 +6225,7 @@ def _expand_conversation_targets(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.id.in_(result_ids),
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             ):
@@ -6246,7 +6246,7 @@ def _expand_conversation_targets(
             for candidate in db.scalars(
                 select(WorkspaceCandidate).where(
                     WorkspaceCandidate.conversation_id == conversation.id,
-                    active_candidate_scope(conversation.collection_id),
+                    active_candidate_scope(conversation),
                     WorkspaceCandidate.status == "candidate",
                 )
             ):
@@ -6830,7 +6830,7 @@ def send_message(
     if payload.context_depth == "standard":
         excluded.add("context_depth")
     for field in ("enabled_tool_names", "context_build_enabled", "internal_project_id",
-                  "codex_thread_version"):
+                  "codex_thread_version", "context_scope"):
         if getattr(payload, field) is None:
             excluded.add(field)
     fingerprint = sha256(
@@ -7079,6 +7079,10 @@ def _send_message(
                 }
                 db.flush()
     _require_idle_conversation(db, conversation)
+    if codex_freeform and payload.context_pack_version is not None:
+        from casepilot_api.codex_context_build import check_message_scope
+
+        check_message_scope(db, conversation, payload)
     retry_turn = (
         None
         if queries or _workbench_dispatch or codex_freeform
@@ -7113,17 +7117,28 @@ def _send_message(
         raise HTTPException(status_code=422, detail="generation_model_not_configured")
     if not _workbench_dispatch and settings.workbench_agent_enabled:
         from casepilot_api.conversation_projects import bind_project
+        from casepilot_api.workbench_scope import project_binding
 
-        previous_project = conversation.context.get("internal_project")
+        previous_project = project_binding(conversation).get("id")
         bind_project(db, account.id, conversation, payload)
+        project_changed = previous_project != project_binding(conversation).get("id")
+        rebuilding = payload.workbench_action == "build_context" and payload.context_restart
+        if project_changed and payload.context_pack_version and not rebuilding:
+            raise HTTPException(409, "context_pack_changed")
+        if project_changed and payload.target_candidate_snapshots:
+            requested = {row.ref for row in payload.target_candidate_snapshots}
+            visible = db.scalars(current_candidates(conversation).with_only_columns(
+                WorkspaceCandidate.ref
+            ).where(WorkspaceCandidate.ref.in_(requested)))
+            if set(visible) != requested:
+                raise HTTPException(409, "candidate_source_job_changed")
         if payload.workbench_action == "fill_gaps" and codex_freeform:
             from casepilot_api.codex_workflow import workflow
 
             # Validate after resolving this message's project, before reserving an agent run.
             if not workflow(conversation).get("coverage"):
                 raise HTTPException(409, "coverage_scope_changed")
-        if (payload.workbench_action == "build_context" and payload.context_restart
-                and previous_project != conversation.context.get("internal_project")):
+        if rebuilding and project_changed:
             # The visible version belongs to the old project. Pin the target project's
             # current version under the conversation lock, before queuing the rebuild.
             from casepilot_api.codex_context_build import _row
@@ -9099,7 +9114,22 @@ def get_change_set(
     return view
 
 
+def _reject_pending_revisions(db: DbSession, change_set: CaseChangeSet) -> None:
+    # A generating preview can reference pending siblings still owned by the
+    # previous ready change set. Ownership transfers on successful completion.
+    if change_set.status != "ready":
+        return
+    ids = [UUID(value) for item in change_set.items if (value := item.get("candidate_revision_id"))]
+    if ids:
+        db.execute(
+            update(CandidateRevision)
+            .where(CandidateRevision.id.in_(ids), CandidateRevision.status == "pending")
+            .values(status="rejected")
+        )
+
+
 def _mark_change_set_conflict(db: DbSession, change_set: CaseChangeSet) -> None:
+    _reject_pending_revisions(db, change_set)
     change_set.status = "conflict"
     operation = db.scalar(
         select(ConversationOperation).where(
@@ -9277,7 +9307,7 @@ def apply_change_set(
             .where(
                 WorkspaceCandidate.conversation_id == change_set.conversation_id,
                 WorkspaceCandidate.ref == item["ref"],
-                active_candidate_scope(bound_conversation.collection_id),
+                active_candidate_scope(bound_conversation),
                 WorkspaceCandidate.status == "candidate",
             )
             .with_for_update()
@@ -9511,7 +9541,7 @@ def apply_change_set(
                         select(WorkspaceCandidate.id)
                         .where(
                             WorkspaceCandidate.conversation_id == conversation.id,
-                            active_candidate_scope(conversation.collection_id),
+                            active_candidate_scope(conversation),
                             WorkspaceCandidate.status.in_({"candidate", "generating"}),
                         )
                         .limit(1)
@@ -9629,6 +9659,7 @@ def reject_change_set(
         approval_binding = _capture_workbench_approval(
             db, conversation, "change_set", change_set.id, reviewed_version
         )
+        _reject_pending_revisions(db, change_set)
         change_set.status = "rejected"
         operation = db.scalar(
             select(ConversationOperation).where(
@@ -9649,12 +9680,6 @@ def reject_change_set(
                 )
                 .values(status="cancelled", completed_at=datetime.now(UTC))
             ).rowcount
-        for item in change_set.items:
-            candidate_id = item.get("candidate_revision_id")
-            if candidate_id:
-                candidate = db.get(CandidateRevision, UUID(candidate_id))
-                if candidate is not None and candidate.status == "pending":
-                    candidate.status = "rejected"
         db.add(
             ConversationMessage(
                 conversation_id=change_set.conversation_id,
@@ -9695,21 +9720,12 @@ def reject_change_set(
 def save_planning_case_link(
     conversation_id: UUID, payload: PlanningCaseLinkRequest, account: CurrentAccount, db: DbSession
 ):
+    from casepilot_api.design_lifecycle import latest_brief
+
     conversation = _ensure_conversation(db, account.id, conversation_id)
-    db.refresh(conversation, with_for_update=True)
     _require_idle_conversation(db, conversation)
-    brief = db.scalar(
-        select(WorkspaceTestBrief).where(
-            WorkspaceTestBrief.conversation_id == conversation.id,
-            WorkspaceTestBrief.version == payload.brief_version,
-        )
-    )
-    latest = db.scalar(
-        select(func.max(WorkspaceTestBrief.version)).where(
-            WorkspaceTestBrief.conversation_id == conversation.id
-        )
-    )
-    if brief is None or brief.version != latest:
+    brief = latest_brief(db, conversation, lock=True)
+    if brief is None or brief.version != payload.brief_version:
         raise HTTPException(409, "test_brief_version_changed")
     link_existing_case(
         db,

@@ -2114,7 +2114,9 @@ export function CaseWorkbench({
       enabledToolNames,
       codexThreadVersion: codexThread?.version,
       internalProjectId: project.choice,
-      content, workbenchAction, contextOptions, requestedCaseCount, modelId: effectiveModelId, scope: "current",
+      content, workbenchAction, requestedCaseCount, modelId: effectiveModelId, scope: "current",
+      contextOptions: contextOptions?.contextPackVersion === undefined
+        ? contextOptions : { ...contextOptions, contextScope: editionScope },
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       selectionVersion: selectionSync.version,

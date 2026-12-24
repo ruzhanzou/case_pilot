@@ -1490,6 +1490,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             bridge, settings, service, continuation_observation, cancelled, record,
         )
     else:
+        from casepilot_api.codex_threads import isolated_history
+
         try:
             provider = make_provider(settings, payload.model_id)
         except AgentProviderError as error:
@@ -1504,8 +1506,11 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                 max_tool_calls=settings.workbench_agent_max_tool_calls,
             ).run(
                 [
-                    *[item for item in service._agent_conversation_memory(db, conversation.id)
-                      if item.get("role") != "user" or item.get("content") != payload.content],
+                    *isolated_history(
+                        bridge, resolved_payload,
+                        content_limit=service.AGENT_MEMORY_CONTENT_LIMIT,
+                        message_limit=service.AGENT_MEMORY_MESSAGE_LIMIT,
+                    ),
                     bridge.initial_observation(),
                     user_input_message(
                         db, account, conversation, bridge.current_payload(), settings,

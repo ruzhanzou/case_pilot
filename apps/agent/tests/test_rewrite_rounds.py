@@ -21,7 +21,7 @@ def test_subset_rewrite_keeps_other_pending_cases_and_advances_one_version():
     }
     updated = {**first, "proposed_snapshot": {"title": "Final draft"}}
     connection = Mock()
-    connection.execute.side_effect = [Mock(rowcount=1), Mock(rowcount=0)]
+    connection.execute.side_effect = [Mock(rowcount=1), Mock(scalar_one_or_none=lambda: None)]
     job = {
         "input_payload": {
             "change_set_id": str(uuid4()),

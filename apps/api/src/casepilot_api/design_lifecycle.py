@@ -61,15 +61,19 @@ def design_scope_filter(conv):
     return and_(*(WorkspaceTestBrief.design[k].astext == v for k, v in scope(conv).items()))
 
 
-def latest_brief(db, conv, *, lock=False):
+def visible_brief_scope(conv):
     # Numbering is conversation-wide. Only the active collection/project can
     # supersede its own design. Native briefs have no design scope.
+    return and_(
+        WorkspaceTestBrief.conversation_id == conv.id,
+        or_(WorkspaceTestBrief.design.is_(None), design_scope_filter(conv)),
+    )
+
+
+def latest_brief(db, conv, *, lock=False):
     query = (
         select(WorkspaceTestBrief)
-        .where(
-            WorkspaceTestBrief.conversation_id == conv.id,
-            or_(WorkspaceTestBrief.design.is_(None), design_scope_filter(conv)),
-        )
+        .where(visible_brief_scope(conv))
         .order_by(WorkspaceTestBrief.version.desc())
         .limit(1)
         .execution_options(populate_existing=True)
@@ -144,9 +148,11 @@ def _design(snapshots, report, historical=False, *, from_context=False):
         steps = snapshot["steps"]
         module = snapshot.get("test_feature") or snapshot.get("module") or "通用"
         platform = snapshot.get("platform") or "通用"
-        targets = [
-            report[k]["objective"] for k in snapshot.get("test_point_ids", []) if k in report
-        ]
+        # Phased generation assigns IDs before the case writer can reorder the examples.
+        # Two points with the same objective can still have distinct triggers.
+        targets = {
+            k: report[k]["objective"] for k in snapshot.get("test_point_ids", []) if k in report
+        }
         trigger = next(step["action"] for step in steps if step.get("action", "").strip())
         outcomes = [step["expected"] for step in steps if step.get("expected", "").strip()]
         expected = outcomes[-1]
@@ -159,11 +165,15 @@ def _design(snapshots, report, historical=False, *, from_context=False):
             elif len(expected) < 1997:
                 expected = summary[: 1997 - len(expected)] + "\n…\n" + expected
         ids = []
-        for objective in targets or [snapshot.get("test_point")]:
+        if not targets:
+            objective = snapshot.get("test_point")
             if not objective or objective.strip() == snapshot.get("title"):
                 objective = f"{module[:100]} · {trigger.strip()[:100]} → {expected.strip()[:150]}"
             key = (module, objective, len(points) if historical else None)
-            pid = identities.setdefault(key, f"TP-{len(points) + 1:02}")
+            prefix = "TP-extra-" if report else "TP-"
+            pid = identities.setdefault(key, f"{prefix}{len(points) + 1:02}")
+            targets[pid] = objective
+        for pid, objective in targets.items():
             ids.append(pid)
             if pid not in points:
                 points[pid] = Point(
@@ -330,8 +340,20 @@ def _materialize(db, conv, brief, selected):
     record_step(
         conv, data["receipt"]["mode"], count=len(candidates), batch_id=str(job.id), last_edits=[]
     )
+    receipt = dict(data["receipt"])
+    if phase := receipt.get("phase_review"):
+        # A local redesign or human edit may change IDs and objectives after the
+        # model's review. Keep that raw review in the job, and label only approved points.
+        receipt["phase_review"] = {
+            **phase,
+            "design_version": brief.version,
+            "test_points": {
+                key: {"objective": point["objective"]}
+                for key, point in points.items() if key in approved
+            },
+        }
     return {
-        **data["receipt"],
+        **receipt,
         "design_version": brief.version,
         "point_ids": selected,
         "candidate_ids": [str(row.id) for row in candidates],

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from casepilot_api.candidate_scope import current_candidates
+from casepilot_api.codex_threads import material_fingerprints
 from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.models import (
     CollectionCaseMembership,
@@ -68,13 +69,25 @@ def record_step(conversation, kind, *, count=0, **updates):
     conversation.context = {**context, "codex_flows": flows}
 
 
-def compact_flow(conversation, action=None):
+def compact_flow(coverage, payload):
     """Just enough to resolve 'those gaps', 'the last batch' and 'that Playlist'."""
-    flow = workflow(conversation)
+    flow = workflow(coverage.bridge.conversation)
+    action = payload.workbench_action
     if action and action != "fill_gaps":
         return {}
     result = {}
-    if report := flow.get("coverage"):
+    report = flow.get("coverage")
+    if report:
+        try:
+            coverage.validate(report, payload=payload)
+        except HTTPException as error:
+            if action or error.detail != "coverage_scope_changed":
+                raise
+            # Keep the historical report and other handoffs, but omit unusable gap text.
+            report = None
+    elif action:
+        raise HTTPException(409, "coverage_scope_changed")
+    if report:
         result["coverage"] = {
             "id": report["id"],
             "gaps": [
@@ -273,7 +286,7 @@ class CoverageSession:
 
     def analyze(self, args):
         data = Coverage.model_validate(args)
-        self.bridge.authorize()
+        payload = self.bridge.current_payload()
         conv = self.bridge.conversation
         if not self.read or self.collection != conv.collection_id:
             return {"error_code": "query_assets_before_coverage"}
@@ -295,26 +308,36 @@ class CoverageSession:
             "points": points,
             "sources": pins,
             "message_id": str(self.bridge.durable_run.root_message_id),
+            "material_versions": sorted(material_fingerprints(
+                self.bridge.reference_binding, payload.document_ids,
+            )),
             "observed_count": len(self.observed),
             "partial_search": self.partial or any(not pin["details"] for pin in pins),
             "collection_id": str(conv.collection_id),
             "project_id": project_binding(conv).get("id"),
             "selection_version": (selection_state(conv) or {}).get("version", 0),
         }
-        self.validate(self.report)
+        self.validate(self.report, payload=payload)
         return {
             "report_id": self.report["id"],
             "partial_search": self.report["partial_search"],
             "gaps": [p["id"] for p in points if p["status"] in {"missing", "partial"}],
         }
 
-    def validate(self, report):
+    def validate(self, report, *, payload=None):
         conv = self.bridge.conversation
         if (not _coverage_in_project(conv, report)
                 or report["collection_id"] != str(conv.collection_id)
                 or report["selection_version"] != (selection_state(conv) or {}).get("version", 0)):
             raise HTTPException(409, "coverage_scope_changed")
-        self.bridge.authorize()
+        if payload is None:
+            payload = self.bridge.current_payload()
+        # An additional file is compatible. An expired, detached or changed dependency is not.
+        versions = report.get("material_versions")
+        if versions is None or not set(versions) <= material_fingerprints(
+            self.bridge.reference_binding, payload.document_ids,
+        ):
+            raise HTTPException(409, "coverage_scope_changed")
         if report["sources"]:
             expected = {
                 UUID(pin["ref"].removeprefix("asset:")): UUID(pin["version"])

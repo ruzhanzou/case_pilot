@@ -1,4 +1,5 @@
 """Two member accounts, one real collection, synthetic native Codex process."""
+import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -105,6 +106,115 @@ def projects(monkeypatch):
         {"id": "alpha", "name": "Alpha app", "aliases": []},
         {"id": "beta", "name": "Beta app", "aliases": []},
     ])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["agents_sdk", "codex_app_server"])
+async def test_model_history_pairs_repeated_text_with_its_own_scope(
+    pair, projects, monkeypatch, provider,
+):
+    from test_codex_bound_evidence import _source
+    from test_design_lifecycle import _switch
+
+    from casepilot_api import workbench_tools
+    from casepilot_api.workbench_agent import FinalAnswer, ModelTurn
+
+    probe, cid, alice, _ = pair
+    client, view = alice
+    monkeypatch.setattr(get_settings(), "workbench_agent_runtime", provider)
+
+    def complete(messages, *_):
+        probe.requests.append(json.dumps(messages))
+        return ModelTurn(final=FinalAnswer(kind="answer", message="synthetic"))
+
+    monkeypatch.setattr(
+        workbench_tools, "make_provider", lambda *_: SimpleNamespace(complete=complete),
+    )
+    assert (await send(alice, "alpha-rule", None, internal_project_id="alpha")).is_success
+    assert (await send(alice, "repeat-rule", None, internal_project_id="beta")).is_success
+    assert "Beta app" in probe.requests[-1]
+    assert "alpha-rule" not in probe.requests[-1] and "synthetic" not in probe.requests[-1]
+    assert (await send(alice, "repeat-rule", None)).is_success
+    assert probe.requests[-1].count("repeat-rule") == 2
+    assert probe.requests[-1].count("synthetic") == 1
+
+    account = (await client.get("/auth/me")).json()
+    sid = account["spaces"][0]["id"]
+    other = (await client.post(f"/spaces/{sid}/collections", json={"name": "Other"})).json()
+    await _switch(client, view["id"], 0, other["id"])
+    assert (await send(alice, "other-rule", None, selection_version=1)).is_success
+    assert "repeat-rule" not in probe.requests[-1] and "synthetic" not in probe.requests[-1]
+    await _switch(client, view["id"], 1, cid)
+    assert (await send(alice, "back", None, selection_version=2)).is_success
+    assert probe.requests[-1].count("repeat-rule") == 2
+    assert "other-rule" not in probe.requests[-1] and "alpha-rule" not in probe.requests[-1]
+
+    doc, sibling = _source(sid, account["id"])[1]
+    attached = await send(alice, "file-rule", None, selection_version=2, document_ids=[doc])
+    assert attached.is_success, attached.text
+    # A directly supplied attachment can be scoped to one request. Make both
+    # the expanded and narrowed document sets explicit for both runtimes.
+    follow = await send(alice, "file-followup", None, selection_version=2,
+                        document_ids=[doc, sibling], inherit_attachments=False)
+    assert follow.is_success and "file-rule" in probe.requests[-1]
+    narrowed = await send(alice, "only sibling", None, selection_version=2,
+                          document_ids=[sibling], inherit_attachments=False)
+    assert narrowed.is_success, narrowed.text
+    assert "file-rule" not in probe.requests[-1] and "file-followup" not in probe.requests[-1]
+    assert "repeat-rule" in probe.requests[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["detach", "replace"])
+async def test_stale_coverage_material_stays_in_history_but_cannot_seed_chat_or_fill(pair, change):
+    from test_codex_bound_evidence import _source
+
+    from casepilot_api.models import KnowledgeDocument
+
+    probe, _, alice, _ = pair
+    client, view = alice
+    account = (await client.get("/auth/me")).json()
+    marker = "file-only-rule-778"
+    doc, sibling = _source(account["spaces"][0]["id"], account["id"], marker)[1]
+
+    def analyze(on_tool):
+        observed = on_tool({"tool": "read_attachment_evidence", "callId": "e", "arguments": {}})
+        assert observed["excerpts"][0]["content"] == marker
+        assert on_tool({"tool": "query_assets", "callId": "q", "arguments": {}}).get("_receipt")
+        result = on_tool({"tool": "analyze_coverage", "callId": "coverage", "arguments": {
+            "points": [{"point": "G", "reason": observed["excerpts"][0]["content"],
+                        "status": "missing", "refs": []}],
+        }})
+        assert result["gaps"] == ["G1"]
+
+    probe.inspect = analyze
+    response = await send(alice, "analyze-file", workbench_action="coverage", document_ids=[doc])
+    assert response.is_success, response.text
+    probe.inspect = None
+    report = response.json()["action"]["report"]
+    assert (await send(alice, "review", document_ids=[sibling])).is_success
+    assert marker in probe.requests[-1] and "analyze-file" in probe.requests[-1]
+    assert "material_versions" not in probe.requests[-1]
+    assert all(version not in probe.requests[-1] for version in report["material_versions"])
+
+    path = f"/conversations/{view['id']}"
+    if change == "detach":
+        assert (await client.delete(f"{path}/attachments/{doc}")).is_success
+    else:
+        with get_session_factory()() as db:
+            db.get(KnowledgeDocument, UUID(doc)).version += 1
+            db.commit()
+    assert (await send(alice, "unrelated question")).is_success
+    assert marker not in probe.requests[-1] and "analyze-file" not in probe.requests[-1]
+    assert probe.opened[-1][0] == "start"
+    response = await send(alice, "fill", version=1, workbench_action="fill_gaps",
+                          coverage_report_id=report["id"])
+    assert response.status_code == 409 and response.json()["detail"] == "coverage_scope_changed"
+    assert len(probe.requests) == 3
+    state = (await client.get(path)).json()
+    assert not state["context"]["designs"] and not state["candidates"]
+    assert any(m["metadata"].get("codex_work", {}).get("report") == report
+               for m in state["messages"])
 
 
 @pytest.mark.asyncio

@@ -11,10 +11,11 @@ export function candidateBrief(conversation: ConversationDto, candidate: Workspa
 type CodexGeneration = {
   type: string;
   batch_id: string;
+  design_version?: number;
   mode?: string;
   candidate_ids?: string[];
   review_notes?: string[];
-  phase_review?: { test_points?: Record<string, { objective: string }>; findings?: string[] };
+  phase_review?: { design_version?: number; test_points?: Record<string, { objective: string }>; findings?: string[] };
 };
 
 function generationReceipt(messages: ConversationDto['messages'], jobId: string) {
@@ -68,23 +69,34 @@ function phasePoint(batch: string, id: string, objective?: string): PlanPoint {
   return { key: `phase:${batch}:${id}`, label: title ? `${id} · ${title}` : id };
 }
 
+function phaseObjectives(work?: CodexGeneration) {
+  // Before design confirmation existed, phase and snapshot IDs were identical.
+  // Older design receipts instead carried the model's original, pre-renumbering IDs.
+  if (work?.design_version !== undefined && work.phase_review?.design_version !== work.design_version) return;
+  return work?.phase_review?.test_points;
+}
+
 function codexPoints(messages: ConversationDto['messages'], candidate: WorkspaceCandidateDto): PlanPoint[] {
   const { snapshot, generation_job_id: jobId } = candidate;
   const points: PlanPoint[] = [];
   const scenario = `scenario:${jobId ?? candidate.id}:${candidate.ref}`;
   const direct = typeof snapshot.test_point === 'string' && snapshot.test_point.trim();
-  if (direct) points.push({ key: scenario, label: direct });
   const gap = typeof snapshot.coverage_point === 'string' && snapshot.coverage_point.trim();
   if (gap) {
+    if (direct) points.push({ key: scenario, label: direct });
     const key = snapshot.coverage_report_id && snapshot.coverage_gap
       ? `gap:${snapshot.coverage_report_id}:${snapshot.coverage_gap}` : `gap:${scenario}`;
     points.push({ key, label: gap });
   } else if (snapshot.test_point_ids?.length) {
-    const phase = jobId ? codexGeneration(messages, jobId)?.phase_review?.test_points : undefined;
-    for (const id of new Set(snapshot.test_point_ids)) {
-      points.push(phasePoint(jobId ?? candidate.id, id, phase?.[id]?.objective));
+    const phase = jobId ? phaseObjectives(codexGeneration(messages, jobId)) : undefined;
+    const ids = [...new Set(snapshot.test_point_ids)];
+    // A multi-point snapshot has one combined label. Never guess how to split it.
+    if (direct && ids.length > 1 && !phase) points.push({ key: scenario, label: direct });
+    for (const id of ids) {
+      const objective = ids.length === 1 && direct ? direct : phase?.[id]?.objective;
+      points.push(phasePoint(jobId ?? candidate.id, id, objective));
     }
-  }
+  } else if (direct) points.push({ key: scenario, label: direct });
   if (!points.length) {
     const label = previewPoint(messages, candidate);
     if (label) points.push({ key: scenario, label });
@@ -146,8 +158,8 @@ export function pointCaseGroups(conversation: ConversationDto, rows: WorkspaceCa
     const batch = row.generation_job_id;
     if (batch && !seenBatches.has(batch) && !row.snapshot.coverage_point) {
       seenBatches.add(batch);
-      const phase = codexGeneration(conversation.messages, batch)?.phase_review;
-      for (const [id, detail] of Object.entries(phase?.test_points ?? {})) {
+      const phase = phaseObjectives(codexGeneration(conversation.messages, batch));
+      for (const [id, detail] of Object.entries(phase ?? {})) {
         const point = phasePoint(batch, id, detail?.objective);
         groups.set(point.key, { ...point, candidates: [] });
       }

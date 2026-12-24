@@ -599,7 +599,7 @@ def cancel_generation(
                         select(WorkspaceCandidate.id)
                         .where(
                             WorkspaceCandidate.conversation_id == conversation.id,
-                            active_candidate_scope(conversation.collection_id),
+                            active_candidate_scope(conversation),
                             WorkspaceCandidate.status == "candidate",
                         )
                         .limit(1)

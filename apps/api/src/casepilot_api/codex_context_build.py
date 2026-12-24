@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from casepilot_api.codex_workbench_runtime import CodexTool
@@ -134,6 +134,38 @@ def _row(db, conversation):
         .limit(1)
         .execution_options(populate_existing=True)
     )
+
+
+def check_message_scope(db, conversation, payload):
+    """Check the edition shown in the sending tab before resolving a new project."""
+    expected = payload.context_scope
+    version = payload.context_pack_version
+    if expected is not None:
+        if expected.expected_collection_id != conversation.collection_id:
+            raise HTTPException(409, "workbench_destination_changed")
+        if expected.expected_project_id != project_binding(conversation).get("id"):
+            raise HTTPException(409, "context_pack_changed")
+    elif version and not (
+        payload.workbench_action == "build_context"
+        and payload.context_restart
+        and payload.internal_project_id is not None
+    ):
+        # Older clients only send a number. A private edition from this chat
+        # or a reusable publication in another scope can have the same number.
+        # An explicit project restart consumes no prior edition.
+        ambiguous = select(ContextEdition.version).where(
+            ContextEdition.account_id == conversation.account_id,
+            ContextEdition.version == version,
+            or_(ContextEdition.conversation_id == conversation.id,
+                ContextEdition.published_at.is_not(None)),
+            or_(ContextEdition.collection_id != conversation.collection_id,
+                ContextEdition.project != _scope(conversation)),
+        )
+        if db.scalar(ambiguous.limit(1)) is not None:
+            raise HTTPException(409, "context_pack_changed")
+    current = _row(db, conversation)
+    if version != (current.version if current else 0):
+        raise HTTPException(409, "context_pack_changed")
 
 
 def reuse(db, conversation, account, version, current_version):

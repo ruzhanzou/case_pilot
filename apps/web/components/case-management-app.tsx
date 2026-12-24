@@ -156,25 +156,26 @@ export function CaseManagementApp({
     route.page === "library" ? (route.caseId ?? "") : "",
   );
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [savingRecords, setSavingRecords] = useState(false);
   const [error, setError] = useState("");
   const [executionDirty, setExecutionDirty] = useState(false);
   const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [pendingLandingMessage, setPendingLandingMessage] = useState<string | null>(null);
+  const [landingAction, setLandingAction] = useState<{ pendingMessage: string | null } | null>(null);
+  const saving = savingRecords || landingAction !== null;
   const [landingConversation, setLandingConversation] =
     useState<(ConversationDto & { workspaceEntry?: WorkspaceEntry }) | null>(null);
   // Creating the first conversation ID belongs to the same composer. Explicit
   // navigation (even back to the same ID) starts a new one.
   const [composerEpoch, setComposerEpoch] = useState(0);
-  const attachmentRequest = useRef<object | null>(null);
+  const landingRequest = useRef<object | null>(null);
   useLayoutEffect(() => () => {
-    if (attachmentRequest.current) {
-      attachmentRequest.current = null;
-      setSaving(false);
+    if (landingRequest.current) {
+      landingRequest.current = null;
+      setLandingAction(null);
     }
-  }, [page, workbenchMode, activeSpaceId, composerEpoch]);
+  }, [page, workbenchMode, activeSpaceId, selectedCollectionId, composerEpoch]);
   const [caseEditor, setCaseEditor] = useState<
     | { mode: "create"; module?: string }
     | { mode: "edit"; testCase: TestCaseDto }
@@ -206,8 +207,6 @@ export function CaseManagementApp({
     if (!confirmDiscardPageChanges()) return;
     setComposerEpoch(current => current + 1);
     setLandingConversation(null);
-    setPendingLandingMessage(null);
-    setSaving(false);
     setWorkbenchMode("create");
     setPage("workbench");
   };
@@ -254,7 +253,7 @@ export function CaseManagementApp({
     const identity = { active: true };
     collectionDecisionNavigation.current = identity;
     return () => { identity.active = false; };
-  }, [page, workbenchMode, landingConversation?.id, selectedCollectionId, activeSpaceId]);
+  }, [page, workbenchMode, landingConversation?.id, selectedCollectionId, activeSpaceId, composerEpoch]);
   // The backend owns the conversation's active collection. Publish the binding,
   // collection catalog and matching cases together without changing the thread.
   const adoptConversationScope = useCallback(async (
@@ -288,8 +287,6 @@ export function CaseManagementApp({
     setSelectedCaseId("");
     setLandingConversation(entry ? { ...conversation, workspaceEntry: entry } : conversation);
     setComposerEpoch(current => current + 1);
-    setPendingLandingMessage(null);
-    setSaving(false);
     setWorkbenchMode(id ? "workspace" : "create");
     setPage("workbench");
     return true;
@@ -404,6 +401,27 @@ export function CaseManagementApp({
     );
   };
 
+  // The parent owns the pending UI even after the child stops observing the
+  // request. A reply from an earlier visit must never release a newer action.
+  const beginLandingRequest = ({ pendingMessage, bindDraft = false }: {
+    pendingMessage?: string;
+    bindDraft?: boolean;
+  } = {}) => {
+    const navigation = collectionDecisionNavigation.current;
+    const request = { pendingMessage: pendingMessage ?? null };
+    landingRequest.current = request;
+    setLandingAction(request);
+    setError("");
+    return {
+      current: () => landingRequest.current === request && (bindDraft || navigation.active),
+      finish() {
+        if (landingRequest.current !== request) return;
+        landingRequest.current = null;
+        setLandingAction(null);
+      },
+    };
+  };
+
   const sendNewConversationMessage = async (input: {
     observer?: ConversationRequestObserver;
     content: string;
@@ -417,12 +435,10 @@ export function CaseManagementApp({
     internalProjectId?: string;
     sourceCollectionIds: string[];
   }) => {
-    if (!space || (landingConversation && landingScopeRef.current?.conversationId === landingConversation.id)) return;
-    const requestIsCurrent = () => input.observer?.isCurrent?.() ?? true;
+    if (!space || saving || (landingConversation && landingScopeRef.current?.conversationId === landingConversation.id)) return;
+    const { current, finish } = beginLandingRequest({ pendingMessage: input.content, bindDraft: !landingConversation });
+    const requestIsCurrent = () => current() && (input.observer?.isCurrent?.() ?? true);
     let messageAccepted = false;
-    setPendingLandingMessage(input.content);
-    setSaving(true);
-    setError("");
     try {
       const conversation = landingConversation ?? await createConversation({
         spaceId: space.id,
@@ -451,7 +467,7 @@ export function CaseManagementApp({
       }, input.observer);
       if (!requestIsCurrent()) return;
       messageAccepted = true;
-      setPendingLandingMessage(null);
+      setLandingAction({ pendingMessage: null });
       setLandingConversation(current => current?.id === conversation.id
         ? {...current,
           context: {...current.context, pending_attachments: []},
@@ -478,8 +494,9 @@ export function CaseManagementApp({
           refreshedConversation.id,
           turn.action.job_id,
           900_000,
-          (content) => updateLandingStream(turn.action.job_id!, content),
+          (content) => { if (requestIsCurrent()) updateLandingStream(turn.action.job_id!, content); },
         );
+        if (!requestIsCurrent()) return;
         refreshedConversation = await getConversation(
           refreshedConversation.id,
         );
@@ -492,6 +509,7 @@ export function CaseManagementApp({
         const nextOperation = nextRunnableOperation(refreshedConversation);
         if (!nextOperation) break;
         const resumed = await resumeConversationOperation(nextOperation.id);
+        if (!requestIsCurrent()) return;
         refreshedConversation = await getConversation(refreshedConversation.id);
         if (!requestIsCurrent()) return;
         setLandingConversation(current => current?.id === refreshedConversation.id ? refreshedConversation : current);
@@ -506,9 +524,9 @@ export function CaseManagementApp({
             refreshedConversation.id,
             resumed.action.job_id,
             900_000,
-            (content) =>
-              updateLandingStream(resumed.action.job_id!, content),
+            (content) => { if (requestIsCurrent()) updateLandingStream(resumed.action.job_id!, content); },
           );
+          if (!requestIsCurrent()) return;
         }
         refreshedConversation = await getConversation(refreshedConversation.id);
         if (!requestIsCurrent()) return;
@@ -520,28 +538,13 @@ export function CaseManagementApp({
       setError(caught instanceof Error ? caught.message : pick("Failed to process message", "消息处理失败"));
       if (!messageAccepted) throw caught;
     } finally {
-      if (requestIsCurrent()) { setPendingLandingMessage(null); setSaving(false); }
+      finish();
     }
   };
 
-  const beginLandingAttachment = () => {
-    const request = {};
-    attachmentRequest.current = request;
-    const current = () => attachmentRequest.current === request;
-    setSaving(true);
-    setError("");
-    return {
-      current,
-      finish() {
-        if (!current()) return;
-        attachmentRequest.current = null;
-        setSaving(false);
-      },
-    };
-  };
   const uploadNewConversationFiles = async (files: File[], onProgress?: (percent: number) => void) => {
     if (!space || saving) return;
-    const { current, finish } = beginLandingAttachment();
+    const { current, finish } = beginLandingRequest({ bindDraft: !landingConversation });
     try {
       const conversation = landingConversation ?? await createConversation({
         spaceId: space.id,
@@ -576,7 +579,7 @@ export function CaseManagementApp({
 
   const removeLandingAttachment = async (id: string) => {
     if (!landingConversation || landingConversation.space_id !== activeSpaceId || saving) return;
-    const { current, finish } = beginLandingAttachment();
+    const { current, finish } = beginLandingRequest();
     try {
       const updated = await detachConversationAttachment(landingConversation.id, id);
       if (!current() || updated.id !== landingConversation.id || updated.space_id !== activeSpaceId) return;
@@ -590,10 +593,7 @@ export function CaseManagementApp({
 
   const confirmLandingCollection = async (request: WorkspaceRequest, readDraft: () => string) => {
     if (saving || !space || landingScopeBlocked) return;
-    const identity = collectionDecisionNavigation.current;
-    const current = () => identity.active && identity === collectionDecisionNavigation.current;
-    setSaving(true);
-    setError("");
+    const { current, finish } = beginLandingRequest();
     try {
       let bound: ConversationDto;
       let expectedCollectionId: string | undefined;
@@ -659,7 +659,7 @@ export function CaseManagementApp({
       setError(caught instanceof Error ? caught.message : pick("Failed to bind collection", "集合绑定失败"));
       throw caught;
     } finally {
-      if (current()) setSaving(false);
+      finish();
     }
   };
 
@@ -667,40 +667,47 @@ export function CaseManagementApp({
     operationId: string,
     collectionId: string,
   ) => {
-    if (!confirmDiscardPageChanges()) return;
-    setSaving(true);
-    setError("");
+    if (saving || !space || !confirmDiscardPageChanges()) return;
+    const { current, finish } = beginLandingRequest();
     try {
       const conversation = await continueOperationInNewConversation(
         operationId,
         collectionId,
       );
-      setLandingConversation(conversation);
-      await refreshCollections(collectionId);
-      await selectCollection(collectionId);
-      setWorkbenchMode("workspace");
-      setPage("workbench");
+      if (!current()) return;
+      if (conversation.space_id !== space.id || conversation.collection_id !== collectionId) {
+        throw new Error(pick("The destination collection changed. Reopen the conversation.", "目标集合已变化，请重新打开对话。"));
+      }
+      if (!await adoptConversationScope(conversation, current)) {
+        if (!current()) return;
+        throw new Error(pick("Could not open the current workspace", "暂时无法打开当前工作区"));
+      }
       setHistoryRevision((current) => current + 1);
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to create conversation", "新建对话失败"));
-      throw caught;
     } finally {
-      setSaving(false);
+      finish();
     }
   };
 
   const cancelLandingOperation = async (operationId: string) => {
-    setSaving(true);
-    setError("");
+    if (saving) return;
+    const { current, finish } = beginLandingRequest();
     try {
       await cancelConversationOperation(operationId);
-      if (landingConversation) setLandingConversation(await getConversation(landingConversation.id));
+      if (!current()) return;
+      if (landingConversation) {
+        const refreshed = await getConversation(landingConversation.id);
+        if (!current() || refreshed.id !== landingConversation.id || refreshed.space_id !== activeSpaceId) return;
+        setLandingConversation(refreshed);
+      }
       setHistoryRevision((current) => current + 1);
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Failed to cancel operation", "取消操作失败"));
-      throw caught;
     } finally {
-      setSaving(false);
+      finish();
     }
   };
 
@@ -708,11 +715,8 @@ export function CaseManagementApp({
     messageId: string,
     intent: ConversationIntent,
   ) => {
-    if (!landingConversation) return;
-    const identity = collectionDecisionNavigation.current;
-    const current = () => identity.active && identity === collectionDecisionNavigation.current;
-    setSaving(true);
-    setError("");
+    if (!landingConversation || saving) return;
+    const { current, finish } = beginLandingRequest();
     try {
       const turn = await confirmConversationIntent(messageId, intent);
       if (!current()) return;
@@ -747,7 +751,7 @@ export function CaseManagementApp({
       setError(caught instanceof Error ? caught.message : pick("Failed to confirm action", "意图确认失败"));
       throw caught;
     } finally {
-      if (current()) setSaving(false);
+      finish();
     }
   };
 
@@ -755,11 +759,8 @@ export function CaseManagementApp({
     operationId: string,
     intent: ConversationIntent,
   ) => {
-    if (!landingConversation) return;
-    const identity = collectionDecisionNavigation.current;
-    const current = () => identity.active && identity === collectionDecisionNavigation.current;
-    setSaving(true);
-    setError("");
+    if (!landingConversation || saving) return;
+    const { current, finish } = beginLandingRequest();
     try {
       const turn = await resumeConversationOperation(operationId, { intent });
       if (!current()) return;
@@ -786,7 +787,7 @@ export function CaseManagementApp({
       setError(caught instanceof Error ? caught.message : pick("Failed to confirm action", "意图确认失败"));
       throw caught;
     } finally {
-      if (current()) setSaving(false);
+      finish();
     }
   };
 
@@ -824,8 +825,6 @@ export function CaseManagementApp({
           ));
           setCases(conversationCases);
           setHistoryOpen(false);
-          setPendingLandingMessage(null);
-          setSaving(false);
           setComposerEpoch(current => current + 1);
           const openPlan = conversation.collection_id && new URLSearchParams(window.location.search).get("tab") === "plan";
           setLandingConversation(openPlan ? {
@@ -844,8 +843,7 @@ export function CaseManagementApp({
           if (!active) return;
           setHistoryOpen(false);
           setLandingConversation(null);
-          setPendingLandingMessage(null);
-          setSaving(false);
+          setComposerEpoch(current => current + 1);
           setError(
             caught instanceof Error
               ? pick(`Failed to load conversation: ${publicErrorMessage(caught.message)}`, `对话加载失败：${publicErrorMessage(caught.message)}`)
@@ -1109,8 +1107,7 @@ export function CaseManagementApp({
     if (spaceId === space?.id) return;
     if (!confirmDiscardPageChanges()) return;
     setLandingConversation(null);
-    setPendingLandingMessage(null);
-    setSaving(false);
+    setSavingRecords(false);
     setHistoryOpen(false);
     setWorkbenchMode("create");
     setPage("workbench");
@@ -1138,11 +1135,15 @@ export function CaseManagementApp({
     const request = ++historyRequest.current;
     const current = () => navigation.active && navigation === collectionDecisionNavigation.current &&
       request === historyRequest.current;
-    const detail = await getConversation(conversation.id);
-    // History summary is not the binding: another tab may have moved this thread.
-    if (!current()) return;
-    if (!await adoptConversationScope(detail, current) && current()) {
-      throw new Error(pick("Could not open the current workspace", "暂时无法打开当前工作区"));
+    try {
+      const detail = await getConversation(conversation.id);
+      // History summary is not the binding: another tab may have moved this thread.
+      if (!current()) return;
+      if (!await adoptConversationScope(detail, current) && current()) {
+        throw new Error(pick("Could not open the current workspace", "暂时无法打开当前工作区"));
+      }
+    } catch (caught) {
+      if (current()) throw caught;
     }
   };
 
@@ -1154,7 +1155,7 @@ export function CaseManagementApp({
 
   const saveCollection = async (input: CaseCollectionInput, startExecution = false) => {
     if (!space || !collectionEditor) return;
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       const result =
@@ -1184,7 +1185,7 @@ export function CaseManagementApp({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to save collection", "用例集合保存失败"));
     } finally {
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
@@ -1197,7 +1198,7 @@ export function CaseManagementApp({
     ) {
       return;
     }
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       await deleteCollection(selectedCollection.id);
@@ -1212,13 +1213,13 @@ export function CaseManagementApp({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to delete collection", "用例集合删除失败"));
     } finally {
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
   const saveCase = async (input: TestCaseInput) => {
     if (!selectedCollection || !caseEditor) return;
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       const result =
@@ -1239,7 +1240,7 @@ export function CaseManagementApp({
           : pick("Failed to save test case", "用例保存失败"),
       );
     } finally {
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
@@ -1248,7 +1249,7 @@ export function CaseManagementApp({
     input: TestCaseInput,
   ) => {
     if (!selectedCollection) return;
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       const result = await updateTestCase(testCase.id, {
@@ -1263,7 +1264,7 @@ export function CaseManagementApp({
       setError(message);
       throw new Error(message);
     } finally {
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
@@ -1282,7 +1283,7 @@ export function CaseManagementApp({
   const removeCase = async (testCase: TestCaseDto) => {
     if (!selectedCollection) return;
     if (!window.confirm(pick(`Delete test case ${testCase.case_key}?`, `确定删除用例 ${testCase.case_key} 吗？`))) return;
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       await deleteTestCase(testCase.id);
@@ -1290,7 +1291,7 @@ export function CaseManagementApp({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : pick("Failed to delete test case", "用例删除失败"));
     } finally {
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
@@ -1311,7 +1312,7 @@ export function CaseManagementApp({
   ) => {
     if (!caseImport || caseImport.spaceId !== activeSpaceId || saving) return;
     const navigation = collectionDecisionNavigation.current;
-    setSaving(true);
+    setSavingRecords(true);
     setError("");
     try {
       let target = collections.find(item => item.id === targetId);
@@ -1349,7 +1350,7 @@ export function CaseManagementApp({
       }
     } finally {
       setImportingCollectionId("");
-      setSaving(false);
+      setSavingRecords(false);
     }
   };
 
@@ -1381,7 +1382,7 @@ export function CaseManagementApp({
                 setHistoryOpen(false);
                 return;
               }
-              if (landingConversation?.collection_id) {
+              if (landingConversation) {
                 void openHistoryConversation(landingConversation).catch(caught => {
                   setError(caught instanceof Error ? caught.message : pick("Failed to restore workspace", "工作区恢复失败"));
                 });
@@ -1572,7 +1573,7 @@ export function CaseManagementApp({
             key={`${activeSpaceId}:${composerEpoch}`}
             toolPreferences={toolPreferences}
             spaceId={space?.id}
-            pendingMessage={pendingLandingMessage}
+            pendingMessage={landingAction?.pendingMessage ?? null}
             spaceName={space?.name ?? t("common.localSpace")}
             saving={saving}
             conversation={landingConversation}
@@ -1580,8 +1581,9 @@ export function CaseManagementApp({
             collections={collections}
             onSend={sendNewConversationMessage}
             onAgentRefresh={async (id, isCurrent) => {
+              const navigation = collectionDecisionNavigation.current;
               const current = await getConversation(id);
-              if (isCurrent && !isCurrent()) return;
+              if (!navigation.active || (isCurrent && !isCurrent())) return;
               setLandingConversation(previous => previous?.id === id ? current : previous);
             }}
             onCollectionProposalResolved={async () => {

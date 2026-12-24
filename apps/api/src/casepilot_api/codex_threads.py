@@ -122,7 +122,15 @@ def _digest(value):
                              default=str).encode()).hexdigest()
 
 
-def _authorized_history(bridge, payload, *, after=None, content_limit=600):
+def material_fingerprints(binding, document_ids):
+    """Pin each available file and source revision without exposing private source metadata."""
+    return {
+        *(_digest(doc) for doc in document_ids),
+        *(_digest(row) for row in binding["sources"]),
+    }
+
+
+def _authorized_history(bridge, payload, *, after=None, content_limit=600, rounds=HISTORY_ROUNDS):
     """Pair by user boundaries, with at most one final reply per historical turn."""
     conv = bridge.conversation
     message = ConversationMessage
@@ -131,7 +139,7 @@ def _authorized_history(bridge, payload, *, after=None, content_limit=600):
         base = (*base, message.created_at > after)
     recent = select(message.created_at).where(*base, message.role == "user").order_by(
         message.created_at.desc(), message.id.desc(),
-    ).limit(HISTORY_ROUNDS).subquery()
+    ).limit(rounds).subquery()
 
     query = select(
         message.role, func.left(message.content, content_limit + 1), message.status,
@@ -177,12 +185,14 @@ def _authorized_history(bridge, payload, *, after=None, content_limit=600):
         elif (current is not None and status == "completed" and current_run == reply_id
               and (outcome == "completed" or (not current_run and not outcome))):
             current["assistant"] = snippet
-    return turns[-HISTORY_ROUNDS:], private
+    return turns[-rounds:], private
 
 
 def isolated_history(bridge, payload, *, content_limit, message_limit):
-    """Apply the same scope checks before packing standalone Codex messages."""
-    turns, _ = _authorized_history(bridge, payload, content_limit=content_limit)
+    """Filter standalone Codex and Agents SDK turns before applying their message budgets."""
+    turns, _ = _authorized_history(
+        bridge, payload, content_limit=content_limit, rounds=max(HISTORY_ROUNDS, message_limit),
+    )
     return [
         {"role": role, "content": text.strip()}
         for turn in turns for role, text in turn.items() if text.strip()

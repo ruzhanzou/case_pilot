@@ -524,6 +524,14 @@ class PointRedesign(BaseModel):
     point_id: str = Field(pattern=r"^TP-[A-Za-z0-9_-]{1,64}$")
 
 
+class ContextEditionScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_collection_id: UUID
+    # A null project pins an unbound workspace. Omitting the field is ambiguous.
+    expected_project_id: str | None = Field(min_length=1, max_length=80)
+
+
 class ConversationMessageCreate(BaseModel):
     codex_thread_version: int | None = Field(default=None, ge=0, strict=True)
     redesign: PointRedesign | None = None
@@ -535,6 +543,7 @@ class ConversationMessageCreate(BaseModel):
     requested_case_count: int | None = Field(default=None, strict=True, ge=1, le=20)
     coverage_report_id: UUID | None = None
     context_pack_version: int | None = Field(default=None, ge=0)
+    context_scope: ContextEditionScope | None = None
     context_mode: Literal["requirement", "excel", "assets"] = "requirement"
     context_depth: Literal["quick", "standard", "deep"] = "standard"
     context_confirm_partial: bool = False
@@ -596,14 +605,6 @@ class IntentConfirmationRequest(BaseModel):
 
 class ConversationBindingUpdate(BaseModel):
     collection_id: UUID
-
-
-class ContextEditionScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_collection_id: UUID
-    # A null project pins an unbound workspace. Omitting the field is ambiguous.
-    expected_project_id: str | None = Field(min_length=1, max_length=80)
 
 
 class ChatPreviewDestination(BaseModel):

@@ -1,6 +1,6 @@
-"""Bound candidates belong to their generating collection, not the current chat tab."""
+"""Active candidates belong to their generating collection and design project."""
 
-from sqlalchemy import String, or_, select
+from sqlalchemy import String, and_, or_, select
 from sqlalchemy.orm import aliased
 
 from casepilot_api.models import ConversationOperation, GenerationJob, WorkspaceCandidate
@@ -16,22 +16,37 @@ CANDIDATE_ORDER = (
 )
 
 
-def active_candidate_scope(collection_id):
-    """Unbound legacy batches and imported drafts stay owned by the conversation."""
-    foreign_job = (
+_CURRENT_COLLECTION = object()
+
+
+def active_candidate_scope(conversation, *, collection_id=_CURRENT_COLLECTION):
+    """Preserve legacy jobs without a project key and conversation-owned imports."""
+    from casepilot_api.workbench_scope import project_binding
+
+    if collection_id is _CURRENT_COLLECTION:
+        collection_id = conversation.collection_id
+    payload = GenerationJob.input_payload
+    foreign_collection = and_(
+        or_(
+            GenerationJob.collection_id.is_not(None),
+            payload["runtime"].astext == "codex_app_server",
+        ),
+        GenerationJob.collection_id.is_distinct_from(collection_id),
+    )
+    # JSON null means the design was explicitly created without a project.
+    foreign_project = and_(
+        payload.op("?")("design_project"),
+        payload["design_project"].astext.is_distinct_from(project_binding(conversation).get("id")),
+    )
+    return ~(
         select(GenerationJob.id)
         .where(
             GenerationJob.id == WorkspaceCandidate.generation_job_id,
-            or_(
-                GenerationJob.collection_id.is_not(None),
-                GenerationJob.input_payload["runtime"].astext == "codex_app_server",
-            ),
-            GenerationJob.collection_id.is_distinct_from(collection_id),
+            or_(foreign_collection, foreign_project),
         )
         .correlate(WorkspaceCandidate)
         .exists()
     )
-    return ~foreign_job
 
 
 def current_brief_scope():
@@ -64,7 +79,7 @@ def latest_candidate_ids(conversation):
     """Choose the latest revision before filtering, so discarded drafts stay hidden."""
     return select(WorkspaceCandidate.id).where(
         WorkspaceCandidate.conversation_id == conversation.id,
-        active_candidate_scope(conversation.collection_id),
+        active_candidate_scope(conversation),
     ).distinct(WorkspaceCandidate.ref).order_by(
         WorkspaceCandidate.ref, WorkspaceCandidate.version.desc(),
     )

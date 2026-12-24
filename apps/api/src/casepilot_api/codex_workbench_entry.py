@@ -300,7 +300,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     if bridge.conversation.collection_id:
         lifecycle = observation(bridge.db, bridge.conversation)
         messages.append({"role": "system_observation", "lifecycle": lifecycle})
-    flow = compact_flow(bridge.conversation, action)
+    flow = compact_flow(drafts.coverage, payload)
     if action or flow:
         messages.append({"role": "system_observation", "requested_action": action, **flow})
     messages.append({"role": "user", "content": payload.content})

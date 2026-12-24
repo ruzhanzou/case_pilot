@@ -59,29 +59,196 @@ async function mockWorkbench(page: Page) {
   });
 }
 
+async function holdResponse(page: Page, pattern: string) {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(pattern, async route => {
+    await held;
+    await route.fallback();
+  }, { times: 1 });
+  return {
+    started: page.waitForRequest(pattern),
+    async resume() {
+      const response = page.waitForResponse(pattern);
+      release();
+      await (await response).finished();
+    },
+  };
+}
+
+const continueOperation = "**/conversation-operations/op/continue-in-new-conversation";
+const destinationCases = "**/other/test-cases";
+
+async function openCrossCollectionRequest(page: Page) {
+  await mockWorkbench(page);
+  const destination = { ...collection, id: "other", name: "空间 A 的其他集合" };
+  const current = {
+    ...conversation("A", "bound"), collection_id: collection.id, context: { active_view: "list", phase: "maintenance" },
+    messages: [{ id: "cross", role: "assistant", intent: "CASE_MODIFY", status: "completed", content: "跨集合变更",
+      target_case_ids: [], citations: [], metadata: {
+        action: "new_conversation_required", operation_id: "op", requested_collection_id: destination.id,
+      } }],
+  };
+  const fresh = { ...current, id: "fresh", collection_id: destination.id, messages: [] };
+  await page.route("**/spaces/A/collections", route => route.fulfill({ json: [collection, destination] }));
+  await page.route("**/api/v1/conversations/bound", route => route.fulfill({ json: current }));
+  await page.route("**/api/v1/conversations/fresh", route => route.fulfill({ json: fresh }));
+  await page.route(continueOperation, route => route.fulfill({ json: fresh }));
+  await page.route(destinationCases, route => route.fulfill({
+    json: [{ ...source, collection_ids: [destination.id], title: "空间 A 专属用例" }],
+  }));
+  await page.goto("/workbench/conversations/bound");
+  await expect(page.getByRole("button", { name: "新建对话并打开该集合" })).toBeVisible();
+}
+
+test("cross-collection continuation publishes the destination only after its cases load", async ({ page }) => {
+  await openCrossCollectionRequest(page);
+  const cases = await holdResponse(page, destinationCases);
+  await page.getByRole("button", { name: "新建对话并打开该集合" }).click();
+  await cases.started;
+  try {
+    await expect(page).toHaveURL(/\/workbench\/conversations\/bound$/);
+    await expect(page.locator(".management-stage")).not.toContainText("空间 A 专属用例");
+  } finally { await cases.resume(); }
+  await expect(page).toHaveURL(/\/workbench\/conversations\/fresh$/);
+  await expect(page.locator(".management-stage")).toContainText("空间 A 专属用例");
+});
+
+test("a continuation for the wrong space is rejected without switching conversations", async ({ page }) => {
+  await openCrossCollectionRequest(page);
+  await page.route(continueOperation, route => route.fulfill({
+    json: { ...conversation("B", "wrong-space"), collection_id: "other" },
+  }));
+  await page.getByRole("button", { name: "新建对话并打开该集合" }).click();
+  await expect(page.locator(".management-banner-error")).toContainText("目标集合已变化");
+  await expect(page).toHaveURL(/\/workbench\/conversations\/bound$/);
+  await expect(page.locator(".management-space-switcher select")).toHaveValue("A");
+});
+
+for (const [step, pattern] of [
+  ["continuation", continueOperation], ["destination cases", destinationCases],
+  ["cancellation", "**/conversation-operations/op/cancel"],
+] as const) {
+  test(`late ${step} cannot reopen the previous space`, async ({ page }) => {
+    await openCrossCollectionRequest(page);
+    const request = await holdResponse(page, pattern);
+    const button = step === "cancellation" ? "取消本次操作" : "新建对话并打开该集合";
+    await page.getByRole("button", { name: button }).click();
+    await request.started;
+    const space = page.locator(".management-space-switcher select");
+    const composer = page.locator(".new-conversation__composer");
+    try {
+      await space.selectOption("B");
+      await expect(page).toHaveURL(/\/workbench$/);
+      await composer.locator("textarea").fill("B 空间的新消息");
+    } finally { await request.resume(); }
+    await page.waitForLoadState("networkidle");
+    await expect(space).toHaveValue("B");
+    await expect(page).toHaveURL(/\/workbench$/);
+    await expect(page.locator(".management-stage")).not.toContainText("空间 A 专属用例");
+    await expect(composer.locator("textarea")).toHaveValue("B 空间的新消息");
+    await expect(composer.locator('button[type="submit"]')).toBeEnabled();
+  });
+}
+
+test("a late history lookup cannot replace a newly reset blank composer", async ({ page }) => {
+  await mockWorkbench(page);
+  await page.goto("/workbench");
+  await page.locator(".new-conversation__history").click();
+  const request = await holdResponse(page, "**/api/v1/conversations/old");
+  await page.getByRole("button", { name: /另一条对话/ }).click();
+  await request.started;
+  const composer = page.locator(".new-conversation__composer textarea");
+  try {
+    await page.locator(".conversation-history-new").click();
+    await composer.fill("本次新对话输入");
+  } finally { await request.resume(); }
+  await page.waitForLoadState("networkidle");
+  await expect(composer).toHaveValue("本次新对话输入");
+  await expect(page).toHaveURL(/\/workbench$/);
+});
+
+for (const success of [true, false]) {
+  test(`sidebar restores an unbound chat after a detached send returns ${success ? 200 : 409}`, async ({ page }) => {
+    await mockWorkbench(page);
+    const user = { id: "m1", role: "user", content: "第一条消息", status: "completed", metadata: {} };
+    const assistant = { ...user, id: "m2", role: "assistant", content: "服务端回复" };
+    const path = "**/api/v1/conversations/new-A";
+    if (success) {
+      await page.route(`${path}/messages`, route => route.fulfill({
+        json: { user_message: user, assistant_message: assistant, action: { type: "answer" } },
+      }));
+    }
+    await page.goto("/workbench");
+    const composer = page.locator(".new-conversation__composer");
+    const request = await holdResponse(page, `${path}/messages`);
+    await composer.locator("textarea").fill(user.content);
+    await composer.locator('button[type="submit"]').click();
+    await request.started;
+    try {
+      await page.getByRole("button", { name: "空间知识库", exact: true }).click();
+      await expect(page).toHaveURL(/\/knowledge$/);
+      await expect(composer).toHaveCount(0);
+    } finally { await request.resume(); }
+    await page.route(path, route => route.fulfill({
+      json: { ...conversation("A", "new-A"), messages: success ? [user, assistant] : [] },
+    }));
+    const refresh = page.waitForResponse(path);
+    await page.getByRole("button", { name: "AI 用例工作台", exact: true }).click();
+    await refresh;
+    await expect(page).toHaveURL(/\/workbench\/conversations\/new-A$/);
+    await expect(page.locator(".new-conversation__message--user")).toHaveCount(success ? 1 : 0);
+    if (success) await expect(page.locator(".new-conversation__messages")).toContainText(assistant.content);
+    await expect(page.locator(".management-banner-error")).toHaveCount(0);
+    await composer.locator("textarea").fill("下一条消息");
+    await expect(composer.locator('button[type="submit"]')).toBeEnabled();
+  });
+}
+
+test("a late failed send cannot clear a newer pending message or its busy state", async ({ page }) => {
+  await mockWorkbench(page);
+  await page.goto("/workbench");
+  const composer = page.locator(".new-conversation__composer");
+  const submit = composer.locator('button[type="submit"]');
+  const first = await holdResponse(page, "**/conversations/new-A/messages");
+  await composer.locator("textarea").fill("旧消息");
+  await submit.click();
+  await first.started;
+  await page.locator(".management-space-switcher select").selectOption("B");
+  const second = await holdResponse(page, "**/conversations/new-B/messages");
+  await composer.locator("textarea").fill("新消息");
+  await submit.click();
+  await second.started;
+  try {
+    await first.resume();
+    await composer.locator("textarea").fill("下一条");
+    await expect(page.locator(".new-conversation__message--user")).toHaveText("新消息");
+    await expect(page.locator(".management-banner-error")).toHaveCount(0);
+    await expect(submit).toBeDisabled();
+  } finally { await second.resume(); }
+  await expect(submit).toBeEnabled();
+  await expect(composer.locator("textarea")).toHaveValue("新消息");
+});
+
 for (const operation of ["upload", "remove", "failed upload"] as const) {
   test(`stale ${operation} cannot rebind the composer after a space switch`, async ({ page }) => {
     await mockWorkbench(page);
     const remove = operation === "remove";
     const pending = remove ? "**/attachments/doc-A" : "**/knowledge-sources/source-A";
-    let release!: () => void;
-    const held = new Promise<void>(resolve => { release = resolve; });
     await page.route(pending, async route => {
-      await held;
       if (operation === "failed upload") return route.fulfill({ status: 503, json: { detail: "旧操作失败" } });
       await route.fulfill({ json: remove ? conversation("A", "old") : { id: "source-A", space_id: "A", status: "ready" } });
     });
     await page.goto(remove ? "/workbench/conversations/old" : "/workbench");
-    const started = page.waitForRequest(pending);
+    const request = await holdResponse(page, pending);
     const composer = page.locator(".new-conversation__composer");
     if (remove) await composer.getByRole("button", { name: "移除 readme.txt" }).click();
     else await composer.locator('input[type="file"]').setInputFiles({
       name: "readme.txt", mimeType: "text/plain", buffer: Buffer.from("test"),
     });
-    await started;
+    await request.started;
     const space = page.locator(".management-space-switcher select");
     const destination = remove ? "A" : "B";
-    const completed = page.waitForResponse(pending);
     try {
       await space.selectOption("B");
       await expect(page).toHaveURL(/\/workbench$/);
@@ -89,8 +256,7 @@ for (const operation of ["upload", "remove", "failed upload"] as const) {
       if (remove) await space.selectOption("A");
       await expect(space).toHaveValue(destination);
       await composer.locator("textarea").fill("新空间的消息");
-    } finally { release(); }
-    await (await completed).finished();
+    } finally { await request.resume(); }
     await page.waitForLoadState("networkidle");
     await expect(page.locator(".management-banner-error")).toHaveCount(0);
     await expect(composer).not.toContainText("readme.txt");

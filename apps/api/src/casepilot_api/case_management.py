@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
-from sqlalchemy import Text, and_, cast, delete, func, literal_column, or_, select, update
+from sqlalchemy import Text, and_, any_, cast, delete, func, literal_column, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -833,24 +833,30 @@ def list_test_cases(
     return [item for item in views if matches_case_search(item, q)] if q.strip() else views
 
 
-def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
-    """Load case metadata once per batch instead of once per case."""
+def cases_to_views(
+    db: Session,
+    cases: list[TestCase],
+    *,
+    revision_ids: dict[UUID, UUID] | None = None,
+) -> list[TestCaseView]:
+    """Load case metadata once per batch, using frozen revisions when supplied."""
     if not cases:
         return []
     case_ids = [test_case.id for test_case in cases]
-    revision_ids = [
-        test_case.current_revision_id for test_case in cases if test_case.current_revision_id
-    ]
+    overrides = revision_ids or {}
+    resolved = {case.id: overrides.get(case.id, case.current_revision_id) for case in cases}
     revisions = {
-        revision.id: revision
+        (revision.test_case_id, revision.id): revision
         for revision in db.scalars(
-            select(TestCaseRevision).where(TestCaseRevision.id.in_(revision_ids))
+            select(TestCaseRevision).where(
+                TestCaseRevision.id == any_([value for value in resolved.values() if value])
+            )
         )
     }
     memberships: dict[UUID, list[UUID]] = {case_id: [] for case_id in case_ids}
     for case_id, member_collection_id in db.execute(
         select(CollectionCaseMembership.test_case_id, CollectionCaseMembership.collection_id).where(
-            CollectionCaseMembership.test_case_id.in_(case_ids)
+            CollectionCaseMembership.test_case_id == any_(case_ids)
         )
     ):
         memberships[case_id].append(member_collection_id)
@@ -859,7 +865,7 @@ def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
     if all_collection_ids:
         for project in db.scalars(
             select(CaseProject)
-            .where(CaseProject.collection_id.in_(all_collection_ids))
+            .where(CaseProject.collection_id == any_(list(all_collection_ids)))
             .order_by(CaseProject.created_at, CaseProject.id)
         ):
             projects_by_collection.setdefault(project.collection_id, []).append(project)
@@ -868,7 +874,7 @@ def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
         select(AuditEvent.resource_id, AuditEvent.actor_id)
         .where(
             AuditEvent.resource_type == "test_case",
-            AuditEvent.resource_id.in_(case_ids),
+            AuditEvent.resource_id == any_(case_ids),
             AuditEvent.action == "test_case.created",
             AuditEvent.actor_id.is_not(None),
         )
@@ -893,7 +899,7 @@ def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
         {
             account.id: account
             for account in db.scalars(
-                select(Account).where(Account.id.in_(set(creator_ids.values())))
+                select(Account).where(Account.id == any_(list(set(creator_ids.values()))))
             )
         }
         if creator_ids
@@ -903,8 +909,9 @@ def cases_to_views(db: Session, cases: list[TestCase]) -> list[TestCaseView]:
         case_to_view(
             db,
             test_case,
+            revision_id=resolved[test_case.id],
             prepared=(
-                revisions.get(test_case.current_revision_id),
+                revisions.get((test_case.id, resolved[test_case.id])),
                 memberships[test_case.id],
                 projects_by_case[test_case.id],
                 accounts.get(creator_ids.get(test_case.id)),
@@ -1754,21 +1761,48 @@ def delete_test_case(
     return Response(status_code=204)
 
 
-def execution_run_assignees(
-    db: Session,
-    run: ExecutionRun,
-) -> list[Account]:
-    return list(
-        db.scalars(
-            select(Account)
-            .join(
-                ExecutionRunAssignee,
-                ExecutionRunAssignee.account_id == Account.id,
-            )
-            .where(ExecutionRunAssignee.run_id == run.id)
-            .order_by(ExecutionRunAssignee.created_at, Account.display_name)
+def _execution_run_assignees(
+    db: Session, run_ids: list[UUID]
+) -> dict[UUID, list[tuple[UUID, str]]]:
+    assignees: dict[UUID, list[tuple[UUID, str]]] = {run_id: [] for run_id in run_ids}
+    for run_id, account_id, name in db.execute(
+        select(ExecutionRunAssignee.run_id, Account.id, Account.display_name)
+        .join(Account, ExecutionRunAssignee.account_id == Account.id)
+        .where(ExecutionRunAssignee.run_id == any_(run_ids))
+        .order_by(ExecutionRunAssignee.created_at, Account.display_name)
+    ):
+        assignees[run_id].append((account_id, name))
+    return assignees
+
+
+def _execution_run_contributors(db: Session, run_ids: list[UUID]) -> dict[UUID, list[str]]:
+    # Preserve earlier contributors after a reassignment and subsequent save.
+    contributors = (
+        select(ExecutionRun.id.label("run_id"), ExecutionRun.executor_id.label("account_id"))
+        .where(ExecutionRun.id == any_(run_ids))
+        .union_all(
+            select(ExecutionRecord.run_id, ExecutionRecord.updated_by_id).where(
+                ExecutionRecord.run_id == any_(run_ids), ExecutionRecord.updated_by_id.is_not(None)
+            ),
+            select(ExecutionRecord.run_id, AuditEvent.actor_id)
+            .join(AuditEvent, AuditEvent.resource_id == ExecutionRecord.id)
+            .where(
+                ExecutionRecord.run_id == any_(run_ids),
+                AuditEvent.action == "execution_record.updated",
+                AuditEvent.actor_id.is_not(None),
+            ),
         )
+        .subquery()
     )
+    names: dict[UUID, list[str]] = {run_id: [] for run_id in run_ids}
+    for run_id, name in db.execute(
+        select(contributors.c.run_id, Account.display_name)
+        .join(Account, Account.id == contributors.c.account_id)
+        .distinct()
+        .order_by(Account.display_name)
+    ):
+        names[run_id].append(name)
+    return names
 
 
 def can_manage_execution_run(
@@ -1787,6 +1821,31 @@ def can_manage_execution_run(
     return bool(membership and membership.role == "owner")
 
 
+def _execution_record_view(
+    record: ExecutionRecord,
+    run: ExecutionRun,
+    viewer_id: UUID | None,
+    case_view: TestCaseView,
+    assignee_name: str | None,
+    updater_name: str | None,
+) -> ExecutionRecordView:
+    return ExecutionRecordView(
+        id=record.id,
+        test_case=case_view,
+        status=record.status,
+        completed_step_ids=list(record.completed_step_ids),
+        actual_result=record.actual_result,
+        defect_ref=record.defect_ref,
+        assignee_id=record.assignee_id,
+        assignee_name=assignee_name,
+        can_edit=(
+            viewer_id is not None and record.assignee_id == viewer_id and run.status == "active"
+        ),
+        updated_by_name=updater_name,
+        updated_at=record.updated_at,
+    )
+
+
 def execution_run_to_view(
     db: Session,
     run: ExecutionRun,
@@ -1794,47 +1853,46 @@ def execution_run_to_view(
 ) -> ExecutionRunView:
     collection = db.get(CaseCollection, run.collection_id) if run.collection_id else None
     creator = db.get(Account, run.executor_id)
-    records = list(
-        db.scalars(
-            select(ExecutionRecord)
-            .where(ExecutionRecord.run_id == run.id)
-            .order_by(ExecutionRecord.created_at)
-        )
+    rows = db.execute(
+        select(ExecutionRecord, TestCase)
+        .join(TestCase, TestCase.id == ExecutionRecord.test_case_id)
+        .where(ExecutionRecord.run_id == run.id)
+        .order_by(ExecutionRecord.created_at)
+        .execution_options(populate_existing=True)
+    ).all()
+    case_views = cases_to_views(
+        db,
+        [case for _, case in rows],
+        revision_ids={record.test_case_id: record.revision_id for record, _ in rows},
     )
-    record_views: list[ExecutionRecordView] = []
-    for record in records:
-        test_case = db.get(TestCase, record.test_case_id)
-        if test_case is None:
-            continue
-        updater = (
-            db.get(Account, record.updated_by_id) if record.updated_by_id is not None else None
+    account_ids = {
+        account_id
+        for record, _ in rows
+        for account_id in (record.assignee_id, record.updated_by_id)
+        if account_id is not None
+    }
+    names = dict(
+        db.execute(
+            select(Account.id, Account.display_name).where(Account.id == any_(list(account_ids)))
+        ).all()
+    )
+    record_views = [
+        _execution_record_view(
+            record,
+            run,
+            viewer_id,
+            case_view,
+            names.get(record.assignee_id),
+            names.get(record.updated_by_id),
         )
-        assignee = db.get(Account, record.assignee_id) if record.assignee_id is not None else None
-        record_views.append(
-            ExecutionRecordView(
-                id=record.id,
-                test_case=case_to_view(db, test_case, record.revision_id),
-                status=record.status,
-                completed_step_ids=list(record.completed_step_ids),
-                actual_result=record.actual_result,
-                defect_ref=record.defect_ref,
-                assignee_id=record.assignee_id,
-                assignee_name=assignee.display_name if assignee else None,
-                can_edit=bool(
-                    viewer_id is not None
-                    and record.assignee_id == viewer_id
-                    and run.status == "active"
-                ),
-                updated_by_name=updater.display_name if updater else None,
-                updated_at=record.updated_at,
-            )
-        )
-    contributors = execution_run_contributors(db, run)
-    activity_times = [run.created_at, *(record.updated_at for record in records)]
+        for (record, _), case_view in zip(rows, case_views, strict=True)
+    ]
+    contributors = _execution_run_contributors(db, [run.id])[run.id]
+    activity_times = [run.created_at, *(record.updated_at for record in record_views)]
     if run.completed_at is not None:
         activity_times.append(run.completed_at)
     last_activity_at = max(activity_times)
-    assignees = execution_run_assignees(db, run)
+    assignees = _execution_run_assignees(db, [run.id])[run.id]
     return ExecutionRunView(
         id=run.id,
         space_id=run.space_id,
@@ -1848,8 +1906,8 @@ def execution_run_to_view(
         status=run.status,
         creator_name=creator.display_name if creator else "未知成员",
         creator_id=run.executor_id,
-        assignee_ids=[item.id for item in assignees],
-        assignee_names=[item.display_name for item in assignees],
+        assignee_ids=[account_id for account_id, _ in assignees],
+        assignee_names=[name for _, name in assignees],
         can_manage=bool(viewer_id is not None and can_manage_execution_run(db, run, viewer_id)),
         contributor_names=contributors,
         created_at=run.created_at,
@@ -1859,98 +1917,84 @@ def execution_run_to_view(
     )
 
 
-def execution_run_contributors(db: Session, run: ExecutionRun) -> list[str]:
-    record_ids = list(
-        db.scalars(select(ExecutionRecord.id).where(ExecutionRecord.run_id == run.id))
-    )
-    account_ids = {
-        run.executor_id,
-        *[
-            account_id
-            for account_id in db.scalars(
-                select(ExecutionRecord.updated_by_id)
-                .where(
-                    ExecutionRecord.run_id == run.id,
-                    ExecutionRecord.updated_by_id.is_not(None),
-                )
-                .distinct()
-            )
-            if account_id is not None
-        ],
-    }
-    if record_ids:
-        account_ids.update(
-            account_id
-            for account_id in db.scalars(
-                select(AuditEvent.actor_id)
-                .where(
-                    AuditEvent.action == "execution_record.updated",
-                    AuditEvent.resource_id.in_(record_ids),
-                    AuditEvent.actor_id.is_not(None),
-                )
-                .distinct()
-            )
-            if account_id is not None
-        )
-    names: list[str] = []
-    for account_id in account_ids:
-        account = db.get(Account, account_id)
-        if account and account.display_name not in names:
-            names.append(account.display_name)
-    return names
-
-
-def execution_run_to_summary(
+def _list_execution_runs(
     db: Session,
-    run: ExecutionRun,
-    viewer_id: UUID | None = None,
-) -> ExecutionRunSummaryView:
-    collection = db.get(CaseCollection, run.collection_id) if run.collection_id else None
-    creator = db.get(Account, run.executor_id)
-    counts = dict(
-        db.execute(
-            select(ExecutionRecord.status, func.count(ExecutionRecord.id))
-            .where(ExecutionRecord.run_id == run.id)
-            .group_by(ExecutionRecord.status)
-        ).all()
+    space_id: UUID,
+    viewer_id: UUID,
+    *,
+    collection_id: UUID | None = None,
+    limit: int | None,
+    offset: int,
+) -> list[ExecutionRunSummaryView]:
+    query = (
+        select(ExecutionRun, CaseCollection.name, Account.display_name, SpaceMembership.role)
+        .outerjoin(CaseCollection, CaseCollection.id == ExecutionRun.collection_id)
+        .join(Account, Account.id == ExecutionRun.executor_id)
+        .join(
+            SpaceMembership,
+            and_(
+                SpaceMembership.space_id == ExecutionRun.space_id,
+                SpaceMembership.account_id == viewer_id,
+            ),
+        )
+        .where(ExecutionRun.space_id == space_id)
+        .order_by(ExecutionRun.created_at.desc(), ExecutionRun.id.desc())
+        .limit(limit)
+        .offset(offset)
+        .execution_options(populate_existing=True)
     )
-    last_record_update = db.scalar(
-        select(func.max(ExecutionRecord.updated_at)).where(ExecutionRecord.run_id == run.id)
-    )
-    assignees = execution_run_assignees(db, run)
-    return ExecutionRunSummaryView(
-        can_manage=bool(viewer_id is not None and can_manage_execution_run(db, run, viewer_id)),
-        id=run.id,
-        collection_id=run.collection_id,
-        collection_name=collection.name if collection else None,
-        playlist_id=run.playlist_id,
-        source_type=run.source_type,
-        source_name=run.source_name,
-        source_collection_count=run.source_collection_count,
-        description=run.description,
-        status=run.status,
-        creator_name=creator.display_name if creator else "未知成员",
-        assignee_ids=[item.id for item in assignees],
-        assignee_names=[item.display_name for item in assignees],
-        contributor_names=execution_run_contributors(db, run),
-        created_at=run.created_at,
-        last_activity_at=max(
-            timestamp
-            for timestamp in (
-                run.created_at,
-                last_record_update,
-                run.completed_at,
-            )
-            if timestamp is not None
-        ),
-        completed_at=run.completed_at,
-        total_count=sum(counts.values()),
-        not_run_count=counts.get(ExecutionStatus.NOT_RUN, 0),
-        passed_count=counts.get(ExecutionStatus.PASSED, 0),
-        failed_count=counts.get(ExecutionStatus.FAILED, 0),
-        skipped_count=counts.get(ExecutionStatus.SKIPPED, 0),
-        blocked_count=counts.get(ExecutionStatus.BLOCKED, 0),
-    )
+    if collection_id is not None:
+        query = query.where(ExecutionRun.collection_id == collection_id)
+    rows = db.execute(query).all()
+    if not rows:
+        return []
+
+    run_ids = [run.id for run, *_ in rows]
+    assignees = _execution_run_assignees(db, run_ids)
+    contributors = _execution_run_contributors(db, run_ids)
+    counts: dict[UUID, dict[ExecutionStatus, int]] = {run_id: {} for run_id in run_ids}
+    latest = {run.id: max(run.created_at, run.completed_at or run.created_at) for run, *_ in rows}
+    for run_id, status, count, updated_at in db.execute(
+        select(
+            ExecutionRecord.run_id,
+            ExecutionRecord.status,
+            func.count(),
+            func.max(ExecutionRecord.updated_at),
+        )
+        .where(ExecutionRecord.run_id == any_(run_ids))
+        .group_by(ExecutionRecord.run_id, ExecutionRecord.status)
+    ):
+        counts[run_id][status] = count
+        latest[run_id] = max(latest[run_id], updated_at)
+
+    return [
+        ExecutionRunSummaryView(
+            can_manage=run.executor_id == viewer_id or role == "owner",
+            id=run.id,
+            collection_id=run.collection_id,
+            collection_name=collection_name,
+            playlist_id=run.playlist_id,
+            source_type=run.source_type,
+            source_name=run.source_name,
+            source_collection_count=run.source_collection_count,
+            description=run.description,
+            status=run.status,
+            creator_name=creator_name,
+            assignee_ids=[account_id for account_id, _ in assignees[run.id]],
+            assignee_names=[name for _, name in assignees[run.id]],
+            contributor_names=contributors[run.id],
+            created_at=run.created_at,
+            last_activity_at=latest[run.id],
+            completed_at=run.completed_at,
+            total_count=sum(counts[run.id].values()),
+            not_run_count=counts[run.id].get(ExecutionStatus.NOT_RUN, 0),
+            passed_count=counts[run.id].get(ExecutionStatus.PASSED, 0),
+            failed_count=counts[run.id].get(ExecutionStatus.FAILED, 0),
+            skipped_count=counts[run.id].get(ExecutionStatus.SKIPPED, 0),
+            blocked_count=counts[run.id].get(ExecutionStatus.BLOCKED, 0),
+        )
+        for run, collection_name, creator_name, role in rows
+    ]
 
 
 @router.get(
@@ -1961,16 +2005,11 @@ def list_space_execution_runs(
     space_id: UUID,
     account: CurrentAccount,
     db: DbSession,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ExecutionRunSummaryView]:
     require_space_membership(db, account.id, space_id)
-    runs = list(
-        db.scalars(
-            select(ExecutionRun)
-            .where(ExecutionRun.space_id == space_id)
-            .order_by(ExecutionRun.created_at.desc())
-        )
-    )
-    return [execution_run_to_summary(db, run, account.id) for run in runs]
+    return _list_execution_runs(db, space_id, account.id, limit=limit, offset=offset)
 
 
 @router.get(
@@ -1981,19 +2020,18 @@ def list_execution_runs(
     collection_id: UUID,
     account: CurrentAccount,
     db: DbSession,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ExecutionRunSummaryView]:
     collection = ensure_collection(db, account, collection_id)
-    runs = list(
-        db.scalars(
-            select(ExecutionRun)
-            .where(
-                ExecutionRun.collection_id == collection.id,
-                ExecutionRun.space_id == collection.space_id,
-            )
-            .order_by(ExecutionRun.created_at.desc())
-        )
+    return _list_execution_runs(
+        db,
+        collection.space_id,
+        account.id,
+        collection_id=collection.id,
+        limit=limit,
+        offset=offset,
     )
-    return [execution_run_to_summary(db, run, account.id) for run in runs]
 
 
 @router.get(
@@ -2005,7 +2043,7 @@ def get_execution_run(
     account: CurrentAccount,
     db: DbSession,
 ) -> ExecutionRunView:
-    run = db.get(ExecutionRun, run_id)
+    run = db.get(ExecutionRun, run_id, populate_existing=True)
     if run is None:
         raise HTTPException(status_code=404, detail="execution_run_not_found")
     require_space_membership(db, account.id, run.space_id)
@@ -2187,15 +2225,47 @@ def create_playlist_execution_run(
     )
 
 
+def _lock_execution_run(db: Session, run_id: UUID, *, shared: bool = False) -> ExecutionRun:
+    # Lock the run first. Saves can share it, while closing, deleting and changing
+    # assignments need an exclusive lock until the transaction ends.
+    run = db.get(
+        ExecutionRun,
+        run_id,
+        with_for_update={"read": shared},
+        populate_existing=True,
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="execution_run_not_found")
+    return run
+
+
+def _lock_execution_record(
+    db: Session, record_id: UUID, *, reassign: bool = False
+) -> tuple[ExecutionRun, ExecutionRecord]:
+    # Only use the first lookup to locate the parent. The assignee and version
+    # may change while waiting for either lock, even if we have a cached object.
+    initial = db.get(ExecutionRecord, record_id)
+    if initial is None:
+        raise HTTPException(status_code=404, detail="execution_record_not_found")
+    run = _lock_execution_run(db, initial.run_id, shared=not reassign)
+    record = db.scalar(
+        select(ExecutionRecord)
+        .where(ExecutionRecord.id == record_id, ExecutionRecord.run_id == run.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="execution_record_not_found")
+    return run, record
+
+
 @router.delete("/execution-runs/{run_id}", status_code=204)
 def delete_execution_run(
     run_id: UUID,
     account: CurrentAccount,
     db: DbSession,
 ) -> Response:
-    run = db.get(ExecutionRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="execution_run_not_found")
+    run = _lock_execution_run(db, run_id)
     require_space_membership(db, account.id, run.space_id)
     if not can_manage_execution_run(db, run, account.id):
         raise HTTPException(status_code=403, detail="execution_run_manager_required")
@@ -2222,9 +2292,7 @@ def update_execution_run(
     account: CurrentAccount,
     db: DbSession,
 ) -> ExecutionRunView:
-    run = db.get(ExecutionRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="execution_run_not_found")
+    run = _lock_execution_run(db, run_id)
     require_space_membership(db, account.id, run.space_id)
     if not can_manage_execution_run(db, run, account.id):
         raise HTTPException(status_code=403, detail="execution_run_manager_required")
@@ -2249,9 +2317,33 @@ def update_execution_run(
         resource_type="execution_run",
         resource_id=run.id,
     )
+    db.flush()
+    view = execution_run_to_view(db, run, account.id)
     db.commit()
-    db.refresh(run)
-    return execution_run_to_view(db, run, account.id)
+    return view
+
+
+def _commit_execution_record(
+    db: Session, run: ExecutionRun, record: ExecutionRecord, viewer_id: UUID
+) -> ExecutionRecordView:
+    # Capture the saved version while we still hold both locks. Refreshing after
+    # commit could mix another writer's result with this writer's permissions.
+    db.flush()
+    test_case = db.get(TestCase, record.test_case_id)
+    if test_case is None:
+        raise HTTPException(status_code=409, detail="test_case_not_found")
+    assignee = db.get(Account, record.assignee_id) if record.assignee_id else None
+    updater = db.get(Account, record.updated_by_id) if record.updated_by_id else None
+    view = _execution_record_view(
+        record,
+        run,
+        viewer_id,
+        case_to_view(db, test_case, record.revision_id),
+        assignee.display_name if assignee else None,
+        updater.display_name if updater else None,
+    )
+    db.commit()
+    return view
 
 
 @router.patch(
@@ -2264,14 +2356,7 @@ def update_execution_record(
     account: CurrentAccount,
     db: DbSession,
 ) -> ExecutionRecordView:
-    record = db.get(ExecutionRecord, record_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="execution_record_not_found")
-    run = db.get(ExecutionRun, record.run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="execution_run_not_found")
-    # Read the version again under the write lock before checking the client's base.
-    db.refresh(record, with_for_update=True)
+    run, record = _lock_execution_record(db, record_id)
     require_space_membership(db, account.id, run.space_id)
     if record.assignee_id != account.id:
         raise HTTPException(status_code=403, detail="execution_record_assignee_required")
@@ -2300,24 +2385,7 @@ def update_execution_record(
         resource_id=record.id,
         payload={"status": record.status.value},
     )
-    db.commit()
-    db.refresh(record)
-    test_case = db.get(TestCase, record.test_case_id)
-    if test_case is None:
-        raise HTTPException(status_code=409, detail="test_case_not_found")
-    return ExecutionRecordView(
-        id=record.id,
-        test_case=case_to_view(db, test_case, record.revision_id),
-        status=record.status,
-        completed_step_ids=list(record.completed_step_ids),
-        actual_result=record.actual_result,
-        defect_ref=record.defect_ref,
-        assignee_id=record.assignee_id,
-        assignee_name=account.display_name,
-        can_edit=True,
-        updated_by_name=account.display_name,
-        updated_at=record.updated_at,
-    )
+    return _commit_execution_record(db, run, record, account.id)
 
 
 @router.patch(
@@ -2330,12 +2398,7 @@ def reassign_execution_record(
     account: CurrentAccount,
     db: DbSession,
 ) -> ExecutionRecordView:
-    record = db.get(ExecutionRecord, record_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="execution_record_not_found")
-    run = db.get(ExecutionRun, record.run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="execution_run_not_found")
+    run, record = _lock_execution_record(db, record_id, reassign=True)
     require_space_membership(db, account.id, run.space_id)
     if not can_manage_execution_run(db, run, account.id):
         raise HTTPException(status_code=403, detail="execution_run_manager_required")
@@ -2377,23 +2440,4 @@ def reassign_execution_record(
             "result_preserved": True,
         },
     )
-    db.commit()
-    db.refresh(record)
-    assignee = db.get(Account, payload.assignee_id)
-    updater = db.get(Account, record.updated_by_id) if record.updated_by_id else None
-    test_case = db.get(TestCase, record.test_case_id)
-    if test_case is None:
-        raise HTTPException(status_code=409, detail="test_case_not_found")
-    return ExecutionRecordView(
-        id=record.id,
-        test_case=case_to_view(db, test_case, record.revision_id),
-        status=record.status,
-        completed_step_ids=list(record.completed_step_ids),
-        actual_result=record.actual_result,
-        defect_ref=record.defect_ref,
-        assignee_id=record.assignee_id,
-        assignee_name=assignee.display_name if assignee else None,
-        can_edit=record.assignee_id == account.id and run.status == "active",
-        updated_by_name=updater.display_name if updater else None,
-        updated_at=record.updated_at,
-    )
+    return _commit_execution_record(db, run, record, account.id)
