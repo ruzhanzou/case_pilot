@@ -76,6 +76,9 @@ test("maintenance task restores scope across reload, map/list and report navigat
   await page.getByRole("button", { name: /View plan in workspace|在工作区查看计划/ }).click();
   await page.getByRole("region", { name: /^(Case workspace|用例工作区)$/ })
     .getByRole("button", { name: "TC-1", exact: true }).click();
+  const details = page.getByRole("dialog", { name: /Case details|用例详情/ });
+  await expect(details.getByRole("heading", { name: "Scenario 1" })).toBeVisible();
+  await details.getByRole("button", { name: /Locate case|定位用例/ }).click();
   await expect(page.locator('[data-id="case-case1"] .case-map-node')).toHaveClass(/is-selected/);
   await expect.poll(() => locatedCase).toBe("case1");
   expect(savedTargets).toBeUndefined();

@@ -82,6 +82,8 @@ class CodexCaseDrafts:
         self.coverage = CoverageSession(bridge)
         self.reference_rows = {}
         self.pack = None
+        self.pack_version = getattr(getattr(bridge, "payload", None), "context_pack_version", None)
+        self.design = None
         self.gaps = []
         self.mode = "generate"
         self.report = None
@@ -195,11 +197,27 @@ class CodexCaseDrafts:
         return CodexTool(
             "read_attachment_evidence",
             "Read bounded evidence from authorized collection references and conversation files. "
-            "Use an optional literal query for a missing fact. Cite the returned evidence_id "
-            "for expectations actually backed by that excerpt; do not cite REQ-1 for a rule "
-            "found only in a reference. If evidence is missing or conflicting, ask or flag it.",
-            {"type": "object", "properties": {"query": {"type": "string", "maxLength": 100}},
-             "additionalProperties": False},
+            "For a lookup, start with query alone across ALL files, even older uploads. "
+            "Use ONE short exact substring. Spaces are literal. Narrow to a document_id "
+            "only when needed. Check documents and incomplete for coverage. "
+            "Pass next_cursor alone as cursor "
+            "to continue excerpts (next_documents_cursor lists more files without reading). "
+            "After budget exhaustion, pass one resume_positions entry unchanged next turn. "
+            "Cursors and evidence IDs are valid only for the turn that issued them. "
+            "Cite returned evidence_id only for supported expectations. Do not cite REQ-1 "
+            "for a rule found only in a reference. Flag gaps and ask about conflicts.",
+            {"type": "object", "properties": {
+                "query": {
+                    "type": "string", "maxLength": 100,
+                    "description": "One contiguous phrase from the question, never a keyword "
+                                   "list. On a miss, shorten it. No Boolean operators.",
+                },
+                "document_id": {"type": "string", "maxLength": 36},
+                "cursor": {"type": "string", "maxLength": 32},
+                "version": {"type": "integer", "minimum": 1},
+                "parent_offset": {"type": "integer", "minimum": 0},
+                "start": {"type": "integer", "minimum": 0},
+            }, "additionalProperties": False},
             read,
         )
 
@@ -260,14 +278,6 @@ class CodexCaseDrafts:
         if (not isinstance(gaps, list) or not all(isinstance(k, str) for k in gaps)
                 or len(gaps) > 20 or type(reference) is not bool):
             raise HTTPException(422, "invalid_tool_arguments")
-        self.requirement = self.bridge.payload.content
-        if self.pack:
-            answers = [item["answer"] for item in self.pack["answers"]]
-            self.requirement = "\n".join([self.pack["goal"], *answers, self.requirement])
-            if len(self.requirement) > 24000:
-                raise HTTPException(422, "generation_requirement_invalid")
-        if self.requested_count is not None:
-            self.requirement += f"\n本次只新增 {self.requested_count} 条独立用例。"
         self.report = None
         from_excel = action == "reference_excel" or (
             reference and not action and self.excel_refs()
@@ -281,9 +291,23 @@ class CodexCaseDrafts:
                      else "generate")
         if action and self.mode != action:
             raise HTTPException(409, "workbench_action_mismatch")
+        if not action and self.design and self.bridge.conversation.context.get(
+            "context_build_enabled"
+        ):
+            self.pack = self.pack_version = None
+            if self.mode != "fill_gaps":
+                self.pack_version, self.pack = self.design.published_pack(self.mode)
         if (self.mode != "fill_gaps" and not self.pack
                 and self.bridge.conversation.context.get("context_build_enabled")):
             raise HTTPException(409, "context_pack_not_ready")
+        self.requirement = self.bridge.payload.content
+        if self.pack:
+            answers = [item["answer"] for item in self.pack["answers"]]
+            self.requirement = "\n".join([self.pack["goal"], *answers, self.requirement])
+            if len(self.requirement) > 24000:
+                raise HTTPException(422, "generation_requirement_invalid")
+        if self.requested_count is not None:
+            self.requirement += f"\n本次只新增 {self.requested_count} 条独立用例。"
         if self.mode == "reference":
             selected = (selection_state(self.bridge.conversation) or {}).get("items", [])
             if not selected or any(self.reference_rows.get(row["ref"]) != row["version"]
@@ -599,7 +623,7 @@ class CodexCaseDrafts:
                                   else self.bridge.durable_run.root_message_id)
                     if self.pack:
                         message_id = self.pack["origin"]
-                        ref["label"] = f"Context Pack v{self.bridge.payload.context_pack_version}"
+                        ref["label"] = f"Context Pack v{self.pack_version}"
                     ref["locator"] = f"conversation_message:{message_id}"
             # A template can guide structure without substantiating a business rule.
             example = examples[len(snapshots)] if examples else None
@@ -611,7 +635,7 @@ class CodexCaseDrafts:
             TestCaseCreate.model_validate(snapshot)
             snapshots.append({
                 **snapshot,
-                **({"context_pack_version": self.bridge.payload.context_pack_version,
+                **({"context_pack_version": self.pack_version,
                     "context_answer_ids": [a["message_id"] for a in self.pack["answers"]]}
                    if self.pack else {}),
                 **({"reference_excel": True} if self.mode == "reference_excel" else {}),
@@ -626,6 +650,10 @@ class CodexCaseDrafts:
         if self.scope != self._scope():
             raise HTTPException(409, "codex_draft_scope_changed")
         db, conversation, account = self.bridge.db, self.bridge.conversation, self.bridge.account
+        if (self.pack and self.design
+                and self.design.published_pack(self.mode, lock=True)
+                != (self.pack_version, self.pack)):
+            raise HTTPException(409, "context_pack_changed")
         if self.report:
             self.coverage.validate(self.report)
         spans = self.evidence.cited_spans(self.result)
@@ -645,7 +673,7 @@ class CodexCaseDrafts:
                 "reference_binding": self.binding,
                 "requested_case_count": self.requested_count,
                 **({"context_pack": self.pack,
-                    "context_pack_version": self.bridge.payload.context_pack_version}
+                    "context_pack_version": self.pack_version}
                    if self.pack else {}),
                 "codex_evidence_spans": spans,
                 "codex_image_evidence": image_evidence,
@@ -663,7 +691,7 @@ class CodexCaseDrafts:
 
         receipt = {
             "type": "generation", "status": "awaiting_review", "mode": self.mode,
-            **({"context_pack_version": self.bridge.payload.context_pack_version}
+            **({"context_pack_version": self.pack_version}
                if self.pack else {}),
             **({"requested_case_count": self.requested_count} if self.requested_count else {}),
             "requires_human_review": True, "independent_reviewed": self.phase_report is not None,

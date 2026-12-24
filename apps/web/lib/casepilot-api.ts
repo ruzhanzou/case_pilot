@@ -913,7 +913,16 @@ export type ExecutionRunSummaryDto = Omit<
   blocked_count: number;
 };
 
+const codexThreadErrors = {
+  codex_thread_busy: "共享 Thread 正在处理请求，请稍后重试。",
+  codex_thread_version_conflict: "共享 Thread 已更新，请核对后重试。",
+  codex_thread_missing: "当前共享 Thread 不可用，请新建 Thread。",
+  codex_thread_incompatible: "共享 Thread 与当前工作台不兼容，请新建 Thread。",
+  codex_thread_compaction_failed: "共享 Thread 压缩失败，请稍后重试。",
+};
+
 const publicErrors: Record<string, string> = {
+  ...codexThreadErrors,
   candidate_evidence_conflict: "候选引用的资料已变化或无法访问。整批未入库，请核对下列候选的来源，或取消勾选后先采纳其他候选。",
   candidate_source_job_changed: "候选的生成依据、项目或目标集合已变化，请核对最新工作区。",
   candidate_source_operation_changed: "候选生成任务已变化，请核对最新工作区。",
@@ -1051,6 +1060,12 @@ export class CandidateConflict extends Error {
   }
 }
 
+export class CodexThreadError extends Error {
+  constructor(readonly code: keyof typeof codexThreadErrors) {
+    super(publicErrorMessage(code));
+  }
+}
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData;
   const response = await fetch(`${apiBaseUrl}${path}`, {
@@ -1066,6 +1081,9 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
       | { detail?: unknown }
       | null;
     const detail = payload?.detail;
+    if (typeof detail === "string" && Object.hasOwn(codexThreadErrors, detail)) {
+      throw new CodexThreadError(detail as keyof typeof codexThreadErrors);
+    }
     if (detail && typeof detail === "object" && "code" in detail && "candidate_ids" in detail &&
         typeof detail.code === "string" && Array.isArray(detail.candidate_ids)) {
       throw new CandidateConflict(detail.code, detail.candidate_ids);
@@ -1412,6 +1430,14 @@ export function prepareChatPreview(
   });
 }
 
+export type CodexThreadAction = "reset" | "compact";
+
+export function changeCodexThread(id: string, collection: string, version: number, action: CodexThreadAction): Promise<ConversationDto> {
+  return apiRequest(`/api/v1/workspaces/${id}/codex-thread/${action}`, {
+    method: "POST", body: JSON.stringify({ expected_collection_id: collection, base_version: version }),
+  });
+}
+
 export function changeDesign(id: string, collection: string, version: number, change: object): Promise<ConversationDto> {
   return apiRequest("/api/v1/workspaces/" + id + "/design", {
     method: "POST", body: JSON.stringify({ ...change, collection_id: collection, version }),
@@ -1741,6 +1767,7 @@ export function sendConversationMessage(
     targets?: ConversationTarget[];
     sourceOperationId?: string;
     selectionVersion?: number;
+    codexThreadVersion?: number;
     generationStrategy?: GenerationStrategy;
     preferExistingAssets?: boolean;
     internalProjectId?: string;
@@ -1765,6 +1792,7 @@ export function sendConversationMessage(
       source_collection_ids: input.sourceCollectionIds ?? [],
       source_operation_id: input.sourceOperationId,
       selection_version: input.selectionVersion,
+      codex_thread_version: input.codexThreadVersion,
       model_id: input.modelId,
       scope: input.scope,
       target_case_ids: input.targetCaseIds ?? [],

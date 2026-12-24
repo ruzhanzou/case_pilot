@@ -50,11 +50,22 @@ flowchart LR
 |---|---|
 | `context_editions` | 账号、集合、项目、版本组成主键。项目为空时使用空字符串。内容追加保存，发布只写确认时间。保留旧表作为最近发布结果的兼容投影。等待补充的轮次也占用版本号，已发布历史可能跳号。 |
 | `workbench_reservations` | 构建独立记录 `context_calls`，与会话、账号和初始请求绑定。分析、截图识别、复核前单独原子扣减，失败不返还。重建开启新记录。第 13 次起聚焦阻塞项，第 15 次停止，缺少可验证范围时暂停。 |
+| `collection_codex_threads` | 每集合一条当前映射。保存重建版本、原生 Thread 和最近已提交轮次、工作台运行及权限范围。原生会话保存在服务账号的 Codex 状态目录。写入期间先使上轮游标失效，业务事务成功后才能继续复用。 |
 | `workspace_test_briefs` | 会话内版本号递增。规划保存在 `content.planning`，私有 `design` 保存批次、上下文版本、生成输入、验证示例及父版本。普通规划延用原确认接口。结构化 Codex 提议可包含模型准备的步骤示例，确认前没有可采纳候选。 |
 | `workspace_candidates` | 保存生成批次和测试点 ID。原位编辑保留旧快照到 `revisions`，递增版本。采纳在 `adoption` 保留候选版本、ref、批次、正式 ID、正式修订 ID。既有历史无法还原的编辑内容不推造。 |
 | `workspace_case_links` | 设计、测试点、正式用例三元组唯一，引用确认时的修订。同一测试点的多条有效用例按一个点计。历史预览通过生成回执、原始预览、批次和候选 ref 建立独立映射，标记「历史场景推断」。 |
 
 当资料失效时，历史视图只返回失效提示。构建或生成时重新验证权限、项目、证据和版本。对话引用、待采纳勾选和未引用附件的排除不构成需求变更。明确的引用重新校验版本及证据内容，不能确定依赖范围的旧绑定沿用完整快照校验。引用上下文资产版本与当前 对话引用分别校验。
+
+## 原生 Thread 与业务版本
+
+工作台用集合版本加一作为 Thread 编号。手动新建时立即递增版本，首次发送普通消息时启用。自动切换在新一轮成功提交后递增版本。新 Thread 首条成功的用户消息在 `metadata.codex_thread_switch` 中保存编号 `number` 和原因 `reason`，分别用 `manual`、`scope`、`recovery` 表示手动新建、工作区或资料范围变化、中断恢复。旧页面收到版本冲突后刷新状态并保留草稿，由用户核对后重新提交。
+
+生成或修订测试点后，工作流以 `test_design` 标记当前待审设计。之前的覆盖分析保留在操作记录中。补充生成后即使刷新页面，也应先看到新设计，确认所选测试点后才产生候选。
+
+普通对话只用历史理解意图。生成或修改时，模型可按需调用 `read_test_points` 和 `read_context`。测试计划中的当前 Codex 设计可通过 `update_test_points` 修订已读取的点。已开启且完整的就绪 Context 可通过 `update_context` 修订规则。两者均需本轮已读取的版本，用户仍需确认设计或发布 Context。正式用例修改、创建清单、创建执行任务各自沿用原有审批。
+
+原生 Thread 不跨不兼容的项目、模型、工具契约或证据范围恢复。加入可兼容的新资料时可续聊，移除、失效或替换原资料后重建。普通续聊只补入期间独立操作的对话。重建最多使用当前会话最近 20 轮内的用户消息和匹配的回复，每条最多 600 个字符。附件索引优先列出近期上传，最多 5 个，仍可以查询更早的有效附件。每轮重新签发证据。压缩、重建均不代表彻底删除服务存储或备份中的内容。
 
 ## 接口契约
 
@@ -62,6 +73,9 @@ flowchart LR
 
 | 接口 | 输入与输出 |
 |---|---|
+| `GET /conversations/{id}` 中的 `context.codex_thread` | 已绑定集合的 Codex 工作台返回 `version`、`shared`、`active`。客户端在发消息时回传 `codex_thread_version`，初始为 0。未提供版本的旧客户端继续使用临时会话。原生 ID 留在服务端。 |
+| `POST /workspaces/{id}/codex-thread/reset` | 提交 `expected_collection_id` 和 `base_version`。版本加一，解除旧映射，下次普通消息创建新 Thread。返回更新后的工作台。 |
+| `POST /workspaces/{id}/codex-thread/compact` | 同样传集合及版本。仅压缩当前可用 Thread，成功后返回原版本。忙碌、过期或已失效时返回 409。无法确认完成时返回 502，客户端不自动重试。 |
 | `POST /conversations/{id}/messages` | 构建用 `workbench_action=build_context` 和 `context_pack_version`，`context_depth` 取 `quick`、`standard`（默认）或 `deep`，独立于 `context_mode`。补充沿用版本，重建附 `context_restart=true`。部分范围须显式传 `context_confirm_partial=true`，设计范围限定为 `verified_scope`。生成动作返回 `test_design`、版本与点数。局部重新设计附 `redesign={version,point_id}`。 |
 | `POST /spaces/{space_id}/dictation` | 当前空间成员提交音频正文，最多 8 MB。`GET /generation-models` 返回 `dictation_available` 和 `dictation_format`。Qwen3-ASR-1.7B 使用 `wav16`（16 kHz、单声道、16 位 PCM WAV，最多两分钟），其他服务使用 `native`（WebM、MP4、Ogg 或 WAV）。返回可编辑的 `text`，不创建消息或附件。 |
 | `POST /workspaces/{id}/context/{version}/reuse?current_version=N` | 开启 Context 后，可在同一账号、项目和集合内沿用已确认版本。无当前版本时传 0。校验引用和权限，版本冲突返回 409。 |
@@ -79,6 +93,6 @@ flowchart LR
 
 ## 迁移与回归
 
-升级前备份发布目录及数据库。用 Alembic 升级至 `20261223_0046`。旧预览按会话执行 `python scripts/recover_preview_design.py <会话 UUID> --collection <集合 UUID>` 预演。核对后加 `--apply`。脚本检查来源和重复执行，避免改写原消息或候选。对于已经修改或缺少可靠回执的历史数据，先人工核对。回滚应用时保留新增列和历史表。降级迁移会删除新增历史，只在隔离副本中验证。
+升级前备份发布目录及数据库。用 Alembic 升级至 `20261224_0047`。旧预览按会话执行 `python scripts/recover_preview_design.py <会话 UUID> --collection <集合 UUID>` 预演。核对后加 `--apply`。脚本检查来源和重复执行，避免改写原消息或候选。对于已经修改或缺少可靠回执的历史数据，先人工核对。回滚应用时保留新增列和历史表。降级迁移会删除新增历史，只在隔离副本中验证。
 
 回归入口包括 `apps/api/tests/test_design_lifecycle.py`、`test_codex_bound_evidence.py`、`test_codex_context_build.py`、`test_planning_links.py`，以及 Web 的 `workspace-case-tags.spec.ts` 和 `workspace-section-navigation.spec.ts`。真实模型、隔离测试和生产数据回执分开记录。

@@ -218,6 +218,7 @@ export function CaseActions({ onDismiss, readyMode, requestedCaseCount, onCaseCo
         const kind = event.kind.replace(/^prepare_/, "");
         const action = groups.find(item => item.actions.includes(kind))?.label ?? kind;
         const label = event.kind === "preview_points" ? pick("Test points", "测试点") :
+          event.kind === "test_design" ? pick("Test design", "测试设计") :
           event.kind === "regenerate" ? pick("Regenerated", "重新生成") :
           event.kind === "reference" ? pick("From reference", "参考生成") :
           event.kind === "fill_gaps" ? pick("Filled gaps", "补充生成") : action;

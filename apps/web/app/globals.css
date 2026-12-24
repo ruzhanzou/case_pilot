@@ -15366,6 +15366,74 @@ summary[data-review-item]:hover, details[open] > summary[data-review-item] { col
 .workbench-agent-heading .workbench-agent-state { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--cp-muted); }
 .workbench-agent-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #148057; }
 .workbench-agent-state[data-busy=true]::before { background: var(--cp-blue); }
+.workbench-thread { container: thread / inline-size; min-width: 0; display: grid; gap: 2px; }
+.workbench-thread-bar, .workbench-thread-bar > strong, .workbench-thread-actions, .workbench-thread-actions button {
+  display: flex; align-items: center; gap: 5px;
+}
+.workbench-thread-bar { justify-content: space-between; flex-wrap: wrap; }
+.workbench-thread-bar > strong {
+  color: var(--cp-text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.workbench-thread-bar > strong svg { color: var(--cp-muted); }
+.workbench-thread-actions button, .workbench-thread-dialog button {
+  padding: 5px 8px; min-height: 30px; border: none; border-radius: 6px;
+  background: transparent; color: var(--cp-muted); font-size: 12px; font-weight: 500;
+}
+.workbench-thread-actions button:last-child { color: var(--cp-ink); background: var(--cp-tint); }
+.workbench-thread-actions button:enabled:hover, .workbench-thread-dialog button:enabled:hover { background: var(--muted); }
+.workbench-thread-actions button:last-child:enabled:hover { background: #dae8ff; }
+@container thread (max-width: 286px) {
+  .workbench-thread-actions button { padding-inline: 6px; }
+  .workbench-thread-actions svg { display: none; }
+}
+@container thread (max-width: 246px) {
+  .workbench-thread-bar strong svg { display: none; }
+}
+.workbench-thread button:disabled { opacity: .55; cursor: not-allowed; }
+.workbench-thread > small {
+  color: var(--cp-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; text-wrap: balance;
+}
+.workbench-thread > small[role] { display: flex; gap: 5px; align-items: start; margin-top: 3px; color: var(--cp-ink); }
+.workbench-thread > small[role=alert] { color: var(--cp-p0); }
+.workbench-thread > small svg { flex-shrink: 0; margin-top: 2px; }
+.workbench-thread-dialog {
+  width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  margin: auto; padding: 0; border: none; border-radius: 12px;
+  background: var(--card); color: var(--cp-text); box-shadow: 0 16px 50px #0f172a26;
+}
+.workbench-thread-dialog[open] { display: flex; flex-direction: column; }
+.workbench-thread-dialog::backdrop { background: #0f172a66; }
+.workbench-thread-dialog h2 { margin: 0; padding: 20px 22px 12px; font-size: 18px; font-weight: 600; }
+.workbench-thread-dialog > div { overflow-y: auto; overscroll-behavior: contain; padding: 0 22px 18px; }
+.workbench-thread-dialog :is(p,li) { margin: 0; color: var(--cp-muted); font-size: 14px; line-height: 1.55; }
+.workbench-thread-dialog p + p { margin-top: 8px; }
+.workbench-thread-dialog ul { display: grid; gap: 7px; margin: 12px 0; padding: 0; }
+.workbench-thread-dialog li { display: flex; gap: 8px; color: var(--cp-text); }
+.workbench-thread-dialog li svg { flex-shrink: 0; margin-top: 3px; color: var(--cp-brand); }
+.workbench-thread-dialog footer {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  padding: 14px 22px; border-top: 1px solid var(--cp-line);
+}
+.workbench-thread-dialog button { padding: 7px 14px; min-height: 36px; font-size: 14px; }
+.workbench-thread-dialog button:last-child { background: var(--cp-brand); color: var(--primary-foreground); }
+.workbench-thread-dialog button:last-child:enabled:hover { background: var(--cp-ink); }
+.principle-workbench .workbench-thread-dialog button:focus-visible { outline-offset: 2px; }
+@media (max-width: 480px), (max-height: 460px) {
+  .workbench-thread-dialog h2 { padding: 14px 16px 10px; font-size: 17px; }
+  .workbench-thread-dialog > div { padding: 0 16px 12px; }
+  .workbench-thread-dialog footer { padding: 10px 16px; }
+  .workbench-thread-dialog button { padding-inline: 10px; }
+}
+@media (pointer: coarse) {
+  .workbench-thread-actions button { min-height: 36px; }
+  .workbench-thread-dialog button { min-height: 44px; }
+}
+@media (max-height: 360px) {
+  .workbench-thread-dialog :is(p,li) { line-height: 1.4; font-size: 13px; }
+  .workbench-thread-dialog p + p { margin-top: 5px; }
+  .workbench-thread-dialog ul { gap: 5px; margin-block: 8px; }
+}
 .principle-viewbar button.is-active { color: var(--cp-ink); background: var(--cp-tint); }
 .workspace-tabbar [role=tab][aria-selected=true] { color: var(--cp-ink); background: transparent; border-bottom-color: var(--cp-blue); }
 .principle-messages .principle-message > span { color: var(--cp-muted); font-size: 12px; }

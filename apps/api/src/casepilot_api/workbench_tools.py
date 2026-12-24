@@ -322,6 +322,7 @@ class WorkbenchTools:
         self.collection_writes = {}
         self.collection_proposal = None
         self.chat_preview = None
+        self.thread_session = None
         self.previewed_upload_refs = set()
         self.segment_query_receipts = []
         self.consumed_query_receipts = set()
@@ -1619,6 +1620,12 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                                else prepared_state["status"])
         state = refresh_agent_domain_state(db, conversation, state)
     checkpoint_segment(db, durable_run, bridge, result)
+    if bridge.thread_session is not None and (switch := bridge.thread_session.finish(result)):
+        root_message.message_metadata = {
+            **root_message.message_metadata, "codex_thread_switch": switch,
+        }
+        if bridge.prepared_turn:
+            bridge.prepared_turn.user_message.metadata = dict(root_message.message_metadata)
     if initial and not bridge.mutating_intent:
         resolve_question(db, account.id, conversation.id, durable_run.request_id)
         attempted_preparation = any(
@@ -1743,6 +1750,14 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         content = "独立模型审阅发现需要补核的问题，本轮没有保存待审草稿。"
         if blocked.get("review_notes"):
             content += "\n" + "\n".join(f"- {note}" for note in blocked["review_notes"][:4])
+    elif result.status == "failed" and result.error_code in {
+        "codex_thread_missing", "codex_thread_incompatible", "codex_thread_busy",
+    }:
+        content = (
+            "共享 Thread 正在使用中，请稍后再试。"
+            if result.error_code == "codex_thread_busy"
+            else "原 Thread 无法恢复，本轮未提交修改。重新发送后会重建上下文。"
+        )
     elif result.status == "failed" and result.error_code == "agent_output_validation_failed":
         content = "模型返回的内容格式不符合要求，本次未提交修改。请重试，或切换模型后再试。"
     elif result.status == "failed":
@@ -1798,6 +1813,23 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         content = "本轮未保存任何变更。请核对选中范围、当前版本和待确认事项后重试。"
     else:
         content = final["message"] if final else "请补充测试目标或需要修改的范围。"
+    if (result.status == "completed" and codex_action
+            and codex_action.get("type") in {"test_design", "generation", "coverage"}):
+        evidence = next((item["result"] for item in reversed(result.tool_results)
+                         if item["tool"] == "read_attachment_evidence" and item.get("receipt")), {})
+        inspected = {
+            item["result"]["document_id"] for item in result.tool_results
+            if item["tool"] == "inspect_screenshot" and item.get("receipt")
+            and item["result"].get("evidence_id")
+        }
+        if evidence.get("documents") and evidence.get("incomplete"):
+            content += ("\n本轮摘录额度已用完，附件仍有未读内容，可继续分段核对。"
+                        if evidence["budget_exhausted"]
+                        else "\n本轮只核对了部分附件内容，请在确认前检查未覆盖的需求。")
+        elif not evidence.get("documents") and set(
+            map(str, resolved_payload.document_ids)
+        ) - inspected:
+            content += "\n本轮有附件未读取。如需依据附件判断，请先核对原文。"
     query = None
     if not bridge.collection_proposal and not codex_action:
         query = catalog_query_metadata(

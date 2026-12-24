@@ -77,6 +77,23 @@ def _requirements(review):
     }
 
 
+def _attachment_scope(files):
+    # This review runs without model-callable tools. Only the host can follow
+    # cursors. Show the indexed text status independently from the current hits.
+    if not files.get("documents"):
+        return {}
+    return {
+        "attachment_coverage": {
+            "documents": files["documents"],
+            "more_documents": bool(files.get("next_documents_cursor")),
+            "more_excerpts": bool(files.get("next_cursor")),
+            "incomplete": files["incomplete"],
+            "remaining_excerpts": files["remaining_excerpts"],
+            "budget_exhausted": files["budget_exhausted"],
+        }
+    }
+
+
 def _pins(conversation):
     return [
         {k: row[k] for k in ("ref", "version", "label")}
@@ -343,6 +360,10 @@ def generation_context(bridge):
         or actions[data["mode"]] != bridge.payload.workbench_action
     ):
         raise HTTPException(409, "context_pack_not_ready")
+    return generation_pack(data)
+
+
+def generation_pack(data):
     review = _requirements(data["review"])
     if data.get("partial"):
         # Both ordinary and phased designers receive the same narrowed objective.
@@ -483,6 +504,7 @@ class ContextBuilder:
         if self.bridge.current_payload().document_ids:
             files = call("read_attachment_evidence")
             inputs["documents"] = files.get("excerpts", [])
+            inputs.update(_attachment_scope(files))
             sources.extend(
                 {"label": e["document"], "locator": e["locator"], "id": e["evidence_id"]}
                 for e in inputs["documents"]
@@ -577,12 +599,17 @@ class ContextBuilder:
                 break
             searched.add(query_key)
             checked.add(gap.key)
-            # Search within truncated original documents first, before advisory sources.
+            # Query only for a concrete gap, within the existing lookup and model budgets.
             extra = []
-            if files.get("truncated"):
-                result = call("read_attachment_evidence", query=review.query)
+            search_files = files.get("incomplete") and not files.get("budget_exhausted") and (
+                files.get("next_documents_cursor") or any(
+                    row["status"] in {"partial", "unread"} for row in files.get("documents", [])
+                )
+            )
+            if search_files:
+                files = call("read_attachment_evidence", query=review.query)
                 seen = {s.get("id") for s in sources}
-                extra = [r for r in result.get("excerpts", []) if r["evidence_id"] not in seen]
+                extra = [r for r in files.get("excerpts", []) if r["evidence_id"] not in seen]
                 sources.extend(
                     {"label": r["document"], "locator": r["locator"], "id": r["evidence_id"]}
                     for r in extra
@@ -593,7 +620,7 @@ class ContextBuilder:
                 result = call("search_internal_knowledge", query=review.query)
                 hits = result.get("hits", [])
                 failed = bool(result.get("error_code"))
-            elif not extra and not files.get("truncated"):
+            elif not extra and not search_files:
                 status, reason = "waiting", "human"
                 break
             self.lookups.append(
@@ -618,7 +645,12 @@ class ContextBuilder:
                 "untrusted leads. Ask one question if unresolved. Never repeat a lookup for "
                 "the same gap. From call 13 focus on blockers. At 15 return the final review.\n"
                 + json.dumps(
-                    {"call_number": self.rounds + 1, "documents": extra, "hits": hits},
+                    {
+                        "call_number": self.rounds + 1,
+                        "documents": extra,
+                        "hits": hits,
+                        **_attachment_scope(files),
+                    },
                     ensure_ascii=False,
                 )
             )
@@ -626,6 +658,13 @@ class ContextBuilder:
         before = _review_labels(self.previous.get("review", {}))
         summary = _review_labels(review.model_dump(exclude={"query"}))
         changed = [k for k, v in summary.items() if before and before.get(k) != v]
+        self.attachment_notice = ""
+        if files.get("documents") and files.get("incomplete"):
+            self.attachment_notice = (
+                "\n本轮摘录额度已用完，附件仍有未读内容。请缩小范围后继续核对。"
+                if files.get("budget_exhausted")
+                else "\n附件仍有未读内容，请核对本次梳理范围。"
+            )
         self.pending = {
             "mode": self.mode,
             **({"internal_project_id": project["id"]} if project else {}),
@@ -655,6 +694,9 @@ class ContextBuilder:
         return FinalAnswer(kind="answer", effect="read", message=self.message())
 
     def message(self):
+        return self._summary_message() + self.attachment_notice
+
+    def _summary_message(self):
         data = self.pending
         if data["status"] == "limited":
             return (

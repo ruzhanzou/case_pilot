@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from casepilot_api.brief_user_sources import KEY, capture_user_edits
 from casepilot_api.planning_links import inherit_unchanged_links, link_committed_candidate
 
 
@@ -32,6 +33,10 @@ def test_only_choice_edits_inherit_versioned_links(change):
         current.content["business_rules"] = ["验证码10分钟过期"]
     else:
         current.content["planning"]["test_points"][0]["title"] = "正常登录"
+    old.content[KEY] = capture_user_edits(None, old.content, 1)
+    current.content[KEY] = capture_user_edits(old.content, current.content, 2)
+    if change == "choices":
+        assert old.content[KEY] and not current.content[KEY]
     original = deepcopy(current.content)
     db = Mock()
     link = SimpleNamespace(

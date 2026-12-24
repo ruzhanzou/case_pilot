@@ -9,9 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import Protocol
 from uuid import uuid4
 
-from casepilot_agent.codex_app_server import CodexAppServer, CodexAppServerError
+from casepilot_agent.codex_app_server import (
+    CodexAppServer,
+    CodexAppServerError,
+    CodexAppServerTimeout,
+)
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -33,6 +38,7 @@ _SERVER_ARGS = (
     "--disable", "apps", "--disable", "multi_agent", "--disable", "multi_agent_v2",
     "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
 )
+_SHARED_SERVER_ARGS = (*_SERVER_ARGS, "--disable", "memories")
 _FINAL_SCHEMA = {
     "type": "object",
     "properties": {
@@ -65,6 +71,83 @@ def from_workbench_spec(spec) -> CodexTool:
     return CodexTool(spec.name, spec.description, model.model_json_schema(), handle, spec.effect)
 
 
+class CodexThreadSession(Protocol):
+    """CasePilot owns the lease and commits the new cursor with its business result."""
+
+    @property
+    def thread_id(self) -> str | None: ...
+
+    def started(self, thread_id: str) -> None: ...
+
+    def completed(self, thread_id: str, turn_id: str) -> None: ...
+
+
+def delete_codex_thread(
+    *, command: str, thread_id: str, timeout: float = 5.0, make_server=CodexAppServer,
+) -> bool:
+    """Remove a retired thread after its writer has closed. Leave failures for retry."""
+    env = {key: value for key, value in os.environ.items() if key in _SAFE_ENV}
+    try:
+        with TemporaryDirectory(prefix="casepilot-delete-") as directory, make_server(
+            (command, *_SHARED_SERVER_ARGS), cwd=Path(directory), env=env, timeout=timeout,
+        ) as server:
+            server.request("thread/delete", {"threadId": thread_id})
+    except (CodexAppServerError, OSError):
+        return False
+    return True
+
+
+def _resume_error(error: CodexAppServerError) -> str:
+    """Keep native thread IDs, provider details and storage paths out of API responses."""
+    detail = error.remote_error
+    if isinstance(detail, dict):
+        data = detail.get("data")
+        if isinstance(data, dict) and data.get("type") == "modelProviderMismatch":
+            return "codex_thread_incompatible"
+        if detail.get("code") == -32600:
+            message = str(detail.get("message", "")).lower()
+            if "already has an active writer" in message:
+                return "codex_thread_busy"
+            if "no rollout found for thread id" in message or "thread not found" in message:
+                return "codex_thread_missing"
+    return "codex_app_server_turn_failed"
+
+
+def compact_codex_thread(
+    *, command: str, thread_id: str, timeout: float = 180, make_server=CodexAppServer,
+) -> None:
+    """Compact a leased thread once. Never replay an unconfirmed request."""
+    deadline = monotonic() + timeout
+
+    def remaining():
+        available = deadline - monotonic()
+        if available <= 0:
+            raise CodexAppServerTimeout("Codex compaction timed out")
+        return available
+
+    env = {key: value for key, value in os.environ.items() if key in _SAFE_ENV}
+    # thread/compact/start accepts no environments override. Without deferral
+    # Codex can insert a local cwd/shell snapshot into the next turn's history.
+    argv = (command, *_SHARED_SERVER_ARGS, "--enable", "defer_environment_context")
+    try:
+        with TemporaryDirectory(prefix="casepilot-compact-") as directory, make_server(
+            argv, cwd=Path(directory), env=env, timeout=remaining(),
+        ) as server:
+            server.timeout = remaining()
+            server.resume_thread(thread_id)
+            server.timeout = remaining()
+            server.compact_thread(thread_id)
+    except CodexAppServerTimeout:
+        raise AgentProviderError("codex_thread_compact_timeout") from None
+    except CodexAppServerError as error:
+        code = _resume_error(error)
+        if code == "codex_app_server_turn_failed":
+            code = "codex_thread_compact_failed"
+        raise AgentProviderError(code) from None
+    except (OSError, ValueError):
+        raise AgentProviderError("codex_thread_compact_failed") from None
+
+
 def run_codex_workbench(
     *,
     command: str,
@@ -82,7 +165,11 @@ def run_codex_workbench(
     direct_batch=None,
     batch_project=None,
     batch_effort="",
+    thread_session: CodexThreadSession | None = None,
 ) -> AgentResult:
+    if thread_session is not None and (direct_batch or context_builder):
+        raise ValueError("codex_thread_scope_invalid")
+    resume_id = thread_session.thread_id if thread_session is not None else None
     namespace = uuid4().hex
     registry = {tool.name: tool for tool in tools}
     if len(registry) != len(tools):
@@ -108,6 +195,7 @@ def run_codex_workbench(
         "tool_results_utf8_bytes": 0,
     }
     reported_usage = {}
+    usage_base = {}
     batch_stats = []
 
     def event(kind, **payload):
@@ -237,8 +325,19 @@ def run_codex_workbench(
         if isinstance(total, dict):
             for field in ("inputTokens", "cachedInputTokens", "outputTokens", "totalTokens"):
                 value = total.get(field)
-                if type(value) is int and value >= 0:
-                    reported_usage[field] = value
+                if type(value) is not int or value < 0:
+                    continue
+                if resume_id is not None and field not in usage_base:
+                    # The first notification includes the restored thread's lifetime totals.
+                    # Infer the baseline once, counting tool follow-ups and repairs exactly once.
+                    last = usage.get("last")
+                    current = last.get(field) if isinstance(last, dict) else None
+                    if type(current) is not int or not 0 <= current <= value:
+                        continue
+                    usage_base[field] = value - current
+                delta = value - usage_base.get(field, 0)
+                if delta >= 0:
+                    reported_usage[field] = delta
 
     def metrics():
         # Local byte counts are not additive provider tokens. No prompt content is recorded.
@@ -266,16 +365,29 @@ def run_codex_workbench(
                     stats=batch_stats, effort=batch_effort,
                 )
             else:
+                args = _SHARED_SERVER_ARGS if thread_session is not None else _SERVER_ARGS
                 with make_server(
-                    (command, *_SERVER_ARGS), cwd=Path(directory), env=env, timeout=timeout,
+                    (command, *args), cwd=Path(directory), env=env, timeout=timeout,
                 ) as server:
-                    thread_id = server.start_thread(
-                        developer_instructions=instructions,
-                        model=model or None,
-                        ephemeral=True,
-                        disable_environment=True,
-                        dynamic_tools=[] if context_builder else dynamic_tools,
-                    )
+                    if resume_id is not None:
+                        try:
+                            thread_id = server.resume_thread(
+                                resume_id, developer_instructions=instructions, model=model or None,
+                            )
+                        except CodexAppServerError as error:
+                            # Never retry a possibly active writer, or fork its prior history.
+                            raise AgentProviderError(_resume_error(error)) from None
+                    else:
+                        thread_id = server.start_thread(
+                            developer_instructions=instructions,
+                            model=model or None,
+                            ephemeral=thread_session is None,
+                            disable_environment=True,
+                            dynamic_tools=[] if context_builder else dynamic_tools,
+                        )
+                        if thread_session is not None:
+                            thread_session.started(thread_id)
+                    check_cancelled()
                     if context_builder:
                         final = context_builder.run(
                             server, thread_id, invoke, event, observe, check_cancelled, tool_limit,
@@ -289,6 +401,7 @@ def run_codex_workbench(
                             on_tool=invoke,
                             on_event=observe,
                             output_schema=_FINAL_SCHEMA,
+                            disable_environment=True,
                         )
                         try:
                             final = FinalAnswer.model_validate_json(turn.text)
@@ -311,6 +424,7 @@ def run_codex_workbench(
                                 on_tool=lambda _: {"error_code": "tool_not_allowed"},
                                 on_event=observe,
                                 output_schema=_FINAL_SCHEMA,
+                                disable_environment=True,
                             )
                             final = FinalAnswer.model_validate_json(turn.text)
         check_cancelled()
@@ -319,6 +433,12 @@ def run_codex_workbench(
         # Model output is dialogue, not authority; drop superseded or invented receipts.
         ids = list(dict.fromkeys(item for item in final.receipt_ids if item in receipts))
         final = final.model_copy(update={"receipt_ids": ids})
+        if thread_session is not None:
+            turn_id = getattr(turn, "turn_id", None)
+            if (getattr(turn, "thread_id", None) != thread_id
+                    or not isinstance(turn_id, str) or not turn_id):
+                raise CodexAppServerError("Missing terminal Codex thread cursor")
+            thread_session.completed(thread_id, turn_id)
         return AgentResult(
             "completed", final.message, events, rows, final=final, receipt_namespace=namespace,
             completion_diagnostic=metrics(),

@@ -170,6 +170,53 @@ async def test_context_distinguishes_dense_screenshot_from_unread_files(
 
 
 @pytest.mark.asyncio
+async def test_context_shows_remaining_attachment_scope_without_extra_model_rounds(
+    sandbox, monkeypatch, tmp_path,  # noqa: F811
+):
+    from casepilot_api import codex_evidence
+
+    client, post, _, _, wid = sandbox
+    monkeypatch.setattr(get_settings(), "knowledge_storage_path", str(tmp_path))
+    monkeypatch.setattr(tasks.settings, "knowledge_storage_path", str(tmp_path))
+    monkeypatch.setattr(codex_evidence, "_MAX_PER_TURN", 7)
+    path = f"/conversations/{wid}"
+    book = Workbook()
+    book.active.append(["会议主题"])
+    for i in range(6):
+        book.create_sheet().append([f"示例 {i}"])
+    book.create_sheet().append(["静音规则：不提醒"])
+    buf = BytesIO()
+    book.save(buf)
+    upload = await client.post(
+        path + "/attachments",
+        files=[("files", ("rules.xlsx", buf.getvalue(), "application/octet-stream"))],
+    )
+    assert upload.status_code == 202
+    assert tasks.index_knowledge_source.run(upload.json()["source"]["id"])["status"] == "ready"
+    calls = []
+
+    def respond(text, _):
+        calls.append(json.loads(text.split("\n")[-1]))
+        return review("静音时提醒吗？", "静音规则") if len(calls) == 1 else review()
+
+    attach_server(monkeypatch, respond)
+    result = await post(path + "/messages", context_req("梳理会议提醒"))
+    first, second = calls
+    assert result["action"]["rounds"] == 2
+    assert len(first["documents"]) == 6 and len(second["documents"]) == 1
+    assert "静音规则" in second["documents"][0]["content"]
+    for i, payload in enumerate(calls):
+        coverage = payload["attachment_coverage"]
+        assert coverage["incomplete"]
+        assert coverage["documents"][0]["document"] == "rules.xlsx"
+        assert coverage["documents"][0]["status"] == "partial"
+        assert coverage["remaining_excerpts"] == 1 - i
+        assert coverage["budget_exhausted"] is bool(i)
+        assert "next_cursor" not in coverage
+    assert "未读" in result["assistant_message"]["content"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("template_only", [True, False])
 async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path, template_only):  # noqa: F811
     c, post, collection, other, wid = sandbox

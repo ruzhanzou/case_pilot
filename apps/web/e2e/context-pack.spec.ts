@@ -271,6 +271,121 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
   expect(conflicts).toEqual([]);
 });
 
+test("chat revises the current test point and only its confirmed version becomes a draft", async ({ page }) => {
+  const { api, url, textarea } = await setupContext(page);
+  const state = async () => (await page.request.get(api + url)).json();
+  const design = page.getByRole("region", { name: "测试设计" });
+  await textarea.fill("为录音回放生成一条用例。重放录音时不出现提醒。");
+  await textarea.press("Enter");
+  await expect(design).toContainText("测试设计 V1");
+  const before = await state();
+  const expected = "重放结束后 30 秒内不出现提醒";
+  await textarea.fill(`将第一个测试点升为 P0，预期改为“${expected}”。`);
+  await textarea.press("Enter");
+  await expect(design).toContainText("测试设计 V2");
+  const revised = await state();
+  expect(revised.context.designs[0]).toEqual(before.context.designs[0]);
+  expect(revised.context.designs[1]).toMatchObject({
+    version: 2, status: "draft", points: [{ id: before.context.designs[0].points[0].id, risk: "P0", expected }],
+  });
+  expect(revised.candidates).toHaveLength(0);
+  await page.reload();
+  await expect(design).toContainText("测试设计 V2");
+  await design.getByRole("button", { name: /^确认并生成候选 \(1\)/ }).click();
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  expect((await state()).candidates).toMatchObject([{
+    snapshot: { design_version: 2, priority: "P0", steps: [{ action: "重放录音", expected }] },
+  }]);
+});
+
+test("direct generation keeps one draft across compaction, a Thread switch and two chat edits", async ({ page }, info) => {
+  test.setTimeout(180_000);
+  const { api, url, collection, textarea } = await setupContext(page);
+  const state = async () => (await page.request.get(api + url)).json();
+  const control = page.locator(".workbench-thread");
+  const send = async (text: string, version: number) => {
+    await textarea.fill(text);
+    const reply = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith(url + "/messages"));
+    await textarea.press("Enter");
+    const response = await reply;
+    expect(response.ok(), await response.text()).toBeTruthy();
+    expect(response.request().postDataJSON()).toMatchObject({ content: text, codex_thread_version: version });
+  };
+  await send("生成一条回放用例，重放录音时不触发提醒。", 0);
+  const confirm = page.getByRole("button", { name: /^确认并生成候选 \(1\)/ });
+  await expect(confirm).toBeEnabled();
+  expect((await state()).candidates).toHaveLength(0);
+  await confirm.click();
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  await openCaseView(page, "list", "drafts");
+  const [original] = (await state()).candidates;
+  const choice = page.locator(".draft-choice").getByLabel(/加入对话/);
+  await choice.check();
+  await control.getByRole("button", { name: "压缩 Thread" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认压缩" }).click();
+  await expect(control.getByRole("status")).toContainText("已压缩", { timeout: 60_000 });
+  await expect(control).toContainText("共享 Thread #1");
+  await send("只修改所选草稿的标题，注明第2版回放，保留其他字段。", 0);
+  await expect(choice).toHaveAccessibleName(/第2版回放/);
+  await control.getByRole("button", { name: "新建 Thread" }).click();
+  const dialog = page.getByRole("dialog", { name: "切换到新 Thread？" });
+  await expect(dialog).toContainText("所有成员");
+  await page.screenshot({ path: info.outputPath("switch-confirmation.png") });
+  await dialog.getByRole("button", { name: "新建并切换" }).click();
+  await expect(control.getByRole("status")).toContainText("已切换到 Thread #2");
+  await expect(choice).toBeChecked();
+  await send("将所选草稿标题改为短句“第3版回放”，其他字段保持不变。", 1);
+  await expect(choice).toHaveAccessibleName(/第3版回放/);
+  const marker = page.getByText("已切换到 Thread #2 · 手动新建", { exact: true });
+  await expect(page.locator(".principle-messages").getByText(/已切换到 Thread #2 · 手动新建/)).toHaveCount(1);
+  await page.reload();
+  await expect(marker).toBeVisible();
+  await expect(control).toContainText("共享 Thread #2");
+  await expect(choice).toHaveAccessibleName(/第3版回放/);
+  const latest = await state();
+  expect(latest.context.codex_thread).toMatchObject({ version: 1, active: true });
+  expect(latest.candidates).toMatchObject([{
+    id: original.id, ref: original.ref, version: 3, snapshot: { title: "第3版回放", steps: original.snapshot.steps },
+  }]);
+  expect(await (await page.request.get(api + "/collections/" + collection.id + "/test-cases")).json()).toHaveLength(0);
+  await marker.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("continued-review.png") });
+});
+
+test("a second tab keeps its unsent draft when another tab replaces the shared Thread", async ({ page }, info) => {
+  const { url, api, textarea } = await setupContext(page);
+  const state = async () => (await page.request.get(api + url)).json();
+  await textarea.fill("这是一个同步检查，请回复已收到，不必调用工具。");
+  await textarea.press("Enter");
+  await expect(page.getByRole("button", { name: "压缩 Thread" })).toBeEnabled();
+  const initial = await state();
+  const old = await page.context().newPage();
+  await old.goto("/workbench" + url);
+  const previous = old.locator(".workbench-thread");
+  await expect(previous).toContainText("共享 Thread #1");
+  await page.getByRole("button", { name: "新建 Thread" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "新建并切换" }).click();
+  await expect(page.locator(".workbench-thread")).toContainText("共享 Thread #2");
+  const input = old.getByRole("textbox", { name: "对话消息", exact: true });
+  const draft = "请确认收到这条补充，不必调用工具。";
+  await input.fill(draft);
+  const responses: number[] = [];
+  old.on("response", r => {
+    if (r.request().method() === "POST" && r.url().endsWith(url + "/messages")) responses.push(r.status());
+  });
+  await input.press("Enter");
+  await expect(previous.getByRole("alert")).toContainText("共享 Thread 已更新为 #2");
+  await expect(input).toHaveValue(draft);
+  expect(responses).toEqual([409]);
+  expect((await state()).messages).toHaveLength(initial.messages.length);
+  await old.screenshot({ path: info.outputPath("stale-tab.png") });
+  await input.press("Enter");
+  await expect(old.locator(".principle-messages").getByText(draft, { exact: true })).toHaveCount(1);
+  await expect(previous.getByRole("button", { name: "压缩 Thread" })).toBeEnabled();
+  expect(responses).toEqual([409, 202]);
+  expect((await state()).messages).toHaveLength(initial.messages.length + 2);
+});
+
 test("both composers record editable drafts, cancel and preserve text on failure", async ({page}) => {
   let calls = 0;
   await page.addInitScript(() => {

@@ -4,6 +4,8 @@ import type { WorkbenchScope } from "@/extensions/sdk";
 import { extensionSelection } from "@/extensions/scope";
 import { queryReceipt, WorkspaceQueryMatches } from "@/components/workspace-query-matches";
 import { CaseActionReceipts, CaseActions, CoveragePlan, currentPreviewPlan, PreviewPointPlan, workspaceFlow } from "@/components/codex-workflow";
+import { CodexThreadControl, sharedThread, type ThreadFeedback } from "@/components/codex-thread-control";
+import switchStyles from "./thread-switch.module.css";
 import { useConversationProject } from "@/components/conversation-project";
 import { ExecutionProposalConfirmation, parseExecutionProposal } from "@/components/execution-proposal-confirmation";
 import { WorkbenchPlaylistComposer } from "@/components/workbench-playlist-composer";
@@ -37,7 +39,7 @@ import { nanoid } from "nanoid/non-secure";
 import { DesignReview, type Design } from "@/components/design-review";
 import { Dictation } from "./dictation";
 import { ContextQuestion, DepthPicker } from "./context-summary";
-import { changeDesign, publishContext, reuseContext } from "@/lib/casepilot-api";
+import { changeCodexThread, changeDesign, CodexThreadError, publishContext, reuseContext, type CodexThreadAction } from "@/lib/casepilot-api";
 import { ContextSwitch, WorkspaceContext } from "@/components/workspace-context";
 import { WorkspaceFiles } from "@/components/workspace-files";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
@@ -163,6 +165,7 @@ import {
 } from "lucide-react";
 import {
   Activity,
+  Fragment,
   type CSSProperties,
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
@@ -376,6 +379,18 @@ function messageLabel(
     return briefLabel;
   }
   return intent ? labels[intent] : "CasePilot";
+}
+
+function threadSwitchLabel(value: unknown, pick: (en: string, zh: string) => string) {
+  if (!value || typeof value !== "object") return;
+  const { number, reason } = value as Record<string, unknown>;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 2) return;
+  const label = pick(`Switched to Thread #${number}`, `已切换到 Thread #${number}`);
+  switch (reason) {
+    case "manual": return label + pick(" · Started manually", " · 手动新建");
+    case "scope": return label + pick(" · Workspace or access changed", " · 工作区设置或可用资料已变化");
+    case "recovery": return label + pick(" · Previous Thread interrupted", " · 原线程中断后自动恢复");
+  }
 }
 
 export function CaseWorkbench({
@@ -649,6 +664,8 @@ export function CaseWorkbench({
   const visibleIncluded = includedCandidates.filter(row => visibleIds.has(row.id));
   const hiddenIncluded = viewMode === "list" ? includedCandidates.length - visibleIncluded.length : 0;
   const acknowledgedSelection = canonicalSelection(workspace?.context.workbench_selection);
+  const selectedDraftPins = acknowledgedSelection?.items.filter(item => item.kind === "candidate") ?? [];
+  const mixedReferences = selectedDraftPins.length > 0 && acknowledgedSelection?.items.some(item => item.kind === "asset");
   const playlistCases = workbenchPlaylistCases(acknowledgedSelection, selectedCollection?.id ?? "", cases);
   const playlistScope = JSON.stringify([workspace?.id, workspace?.collection_id,
     acknowledgedSelection?.version, playlistCases.map(row => row.current_revision_id)]);
@@ -1026,6 +1043,9 @@ export function CaseWorkbench({
     !visibleCases.length;
 
   const selectedCollectionId = selectedCollection?.id ?? "";
+  const codexThread = sharedThread(workspace, selectedCollectionId,
+    codexEnabled && (!conversationId || workspace?.id === conversationId));
+  const [threadFeedback, setThreadFeedback] = useState<ThreadFeedback>();
   const refreshNavigation = useRef({ conversationId, selectedCollectionId, epoch: 0, active: false });
   const [selectionSync] = useState(() => createSelectionQueue(
     (version: number, { id, ...selection }: SelectionEdit) => updateWorkbenchSelection(id, {
@@ -1436,6 +1456,7 @@ export function CaseWorkbench({
         if (ignored || !result) return;
         setError("");
         setNotice("");
+        setThreadFeedback(undefined);
       })
       .catch((caught) => {
         if (ignored) return;
@@ -1906,6 +1927,32 @@ export function CaseWorkbench({
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally { setSavingContext(false); }
   };
+  const reportThreadError = async (failure: CodexThreadError) => {
+    if (!workspace || knownWorkspaceId.current !== workspace.id || scopeRecovery.current) return;
+    if (failure.code === "codex_thread_busy" || failure.code === "codex_thread_compaction_failed") {
+      const message = failure.code === "codex_thread_busy"
+        ? "The shared Thread is busy. Try again shortly."
+        : "Could not compact the shared Thread. Try again shortly.";
+      setThreadFeedback({ error: true, text: pick(message, failure.message) });
+      return;
+    }
+    // Read only the new snapshot. Never replay a draft into another member's new Thread.
+    const navigation = refreshNavigation.current;
+    const updated = await readWorkspaceSnapshot(() => getConversation(workspace.id)).catch(() => null);
+    if (!navigation.active || scopeRecovery.current) return;
+    if (failure.code === "codex_thread_missing" || failure.code === "codex_thread_incompatible") {
+      const message = failure.code === "codex_thread_missing"
+        ? "The shared Thread is unavailable. Start a new Thread."
+        : "The shared Thread is incompatible with this workspace. Start a new Thread.";
+      setThreadFeedback({ error: true, text: pick(message, failure.message) });
+      return;
+    }
+    const latest = sharedThread(updated, selectedCollectionId, codexEnabled);
+    setThreadFeedback({ error: true, text: latest
+      ? pick(`Shared Thread changed to #${latest.version + 1}. Review your draft before retrying.`,
+          `共享 Thread 已更新为 #${latest.version + 1}，请核对草稿后重试。`)
+      : pick("The shared Thread changed. Reload before retrying.", "共享 Thread 已更新，请刷新页面后重试。") });
+  };
   const workflowAction = async (operation: () => Promise<void>) => {
     if (!workspace || workspace.collection_id !== selectedCollectionId || conversationRunning ||
         scopeRecovery.current || reviewActionLock.current || candidateSaving) return;
@@ -1920,12 +1967,39 @@ export function CaseWorkbench({
       await ensureTargetSelectionSaved();
       if (!scopeRecovery.current && knownWorkspaceId.current === workspace.id) await operation();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : pick("Action failed", "操作失败"));
+      if (caught instanceof CodexThreadError) await reportThreadError(caught);
+      else setError(caught instanceof Error ? caught.message : pick("Action failed", "操作失败"));
     } finally {
       reviewActionLock.current = false;
       setBusy(false);
     }
   };
+
+  const manageThread = (action: CodexThreadAction) => workflowAction(async () => {
+    if (!workspace || !codexThread || (action === "compact" && !codexThread.active)) return;
+    const navigation = refreshNavigation.current;
+    setThreadFeedback(undefined);
+    try {
+      const updated = await readWorkspaceSnapshot(() =>
+        changeCodexThread(workspace.id, selectedCollectionId, codexThread.version, action));
+      if (!navigation.active || scopeRecovery.current) return;
+      const current = sharedThread(updated, selectedCollectionId, codexEnabled);
+      if (!current || (action === "reset" ? current.version <= codexThread.version
+        : current.version !== codexThread.version || !current.active)) {
+        throw new CodexThreadError("codex_thread_version_conflict");
+      }
+      setThreadFeedback({ error: false, text: action === "compact"
+        ? pick("Shared Thread compacted.", "共享 Thread 已压缩。")
+        : pick(`Switched to Thread #${current.version + 1}. Recent context will be restored with your next chat message.`,
+            `已切换到 Thread #${current.version + 1}。下次对话将恢复近期上下文。`) });
+    } catch (caught) {
+      if (!navigation.active) return;
+      if (caught instanceof CodexThreadError) throw caught;
+      setThreadFeedback({ error: true, text: pick(
+        "Could not confirm the change. Reload to check the Thread.", "未能确认操作结果，请刷新页面查看 Thread 状态。",
+      ) });
+    }
+  });
 
   const previewWarning = !previewPlan ? ""
     : previewPlan.selection_version !== (acknowledgedSelection?.version ?? 0) || acknowledgedSelection?.items.length
@@ -1982,8 +2056,10 @@ export function CaseWorkbench({
     const revision = saved?.workspaceId === workspace.id && saved.from === base ? saved.to : base;
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
     setPendingMessage(content);
+    setThreadFeedback(undefined);
     const turn = await sendConversationMessage(workspace.id, {
       enabledToolNames,
+      codexThreadVersion: codexThread?.version,
       internalProjectId: project.choice,
       content, workbenchAction, contextOptions, requestedCaseCount, modelId: effectiveModelId, scope: "current",
       coverageReportId: workbenchAction === "fill_gaps" ? flow?.coverage?.id : undefined,
@@ -2208,6 +2284,7 @@ export function CaseWorkbench({
     let resolvedCaseId = selectedCaseId;
     let resolvedSelections = selectedTargets;
     setBusy(true);
+    setThreadFeedback(undefined);
     setPendingMessage(content);
     setRunningSeconds(0);
     setCurrentJobId("");
@@ -2236,6 +2313,7 @@ export function CaseWorkbench({
           })
         : await sendConversationMessage(workspace.id, {
             enabledToolNames,
+            codexThreadVersion: codexThread?.version,
             preferExistingAssets: currentCapabilities?.agent && toolPreferences.reuse.enabled,
             internalProjectId: project.choice,
             content,
@@ -2250,6 +2328,8 @@ export function CaseWorkbench({
           }, requestObserver);
       if (requestObserver.isCurrent?.() === false) return;
       messageAccepted = true;
+      const switchLabel = threadSwitchLabel(turn.user_message.metadata.codex_thread_switch, pick);
+      if (switchLabel) setThreadFeedback({ error: false, text: switchLabel });
       snapshotClock.current.invalidatePending();
       // Replace the optimistic echo with the server's messages before any
       // follow-up requests, so slow state saves do not hide the accepted turn.
@@ -2368,6 +2448,7 @@ export function CaseWorkbench({
       if (!messageAccepted) editPrompt(content);
       else await refreshWorkspace().catch(() => undefined);
       if (requestObserver.isCurrent?.() === false) return;
+      if (caught instanceof CodexThreadError) return await reportThreadError(caught);
       setError(caught instanceof Error ? caught.message : pick("Failed to process message", "消息处理失败"));
     } finally {
       if (requestObserver.isCurrent?.() !== false) {
@@ -3073,7 +3154,7 @@ export function CaseWorkbench({
     if (workspaceTab === "plan" && (!planMessageId || taskFocus.tab === "plan")) {
       if (previewPlan) return <PreviewPointPlan plan={previewPlan} warning={previewWarning}
         disabled={previewDisabled} onConfirm={numbers => void confirmPreviewPoints(numbers)} />;
-      if (coveragePlan) return <CoveragePlan report={coveragePlan} selectionVersion={acknowledgedSelection?.version ?? 0}
+      if (coveragePlan && !taskFocus.design) return <CoveragePlan report={coveragePlan} selectionVersion={acknowledgedSelection?.version ?? 0}
         disabled={workflowDisabled} onGenerate={instruction => void runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"))} />;
     }
     if (workspaceTab === "plan" && workspace && latestDesign && latestDesign.origin !== "native" && !previewPlan) {
@@ -3181,6 +3262,9 @@ export function CaseWorkbench({
           </div>
           <div className="workbench-context-scope"><span>{pick("Collection", "当前集合")}</span><strong>{selectedCollection.name}</strong></div>
           <div className="workbench-space">{spaceName}{accountName && accountName !== spaceName && <span>{accountName}</span>}</div>
+          {codexThread && <CodexThreadControl thread={codexThread} feedback={threadFeedback}
+            disabled={loading || contextBusy || savingContext || selectionPending || candidateHasUnsavedChanges}
+            onAction={action => void manageThread(action)} />}
         </div>
 
         <div
@@ -3261,9 +3345,11 @@ export function CaseWorkbench({
                     : Number(message.metadata.task_revision ?? 1) > 1
                       ? pick(`Updated ${message.target_case_ids?.length ?? 0} cases this round. This task contains ${message.metadata.task_case_count ?? message.target_case_ids?.length ?? 0} cases for review.`, `本轮调整 ${message.target_case_ids?.length ?? 0} 条用例，本任务共 ${message.metadata.task_case_count ?? message.target_case_ids?.length ?? 0} 条用例待审阅，请在工作区确认。`)
                     : pick(`Prepared changes for ${message.target_case_ids?.length ?? 0} cases. Review and confirm them in the workspace.`, `已准备 ${message.target_case_ids?.length ?? 0} 条用例的变更，请在工作区审阅确认。`);
+            const switchLabel = message.role === "user" && threadSwitchLabel(message.metadata.codex_thread_switch, pick);
             return (
+              <Fragment key={message.id}>
+              {switchLabel && <div className={switchStyles.boundary}>{switchLabel}</div>}
               <article
-                key={message.id}
                 id={`case-message-${message.id}`}
                 className={`principle-message is-${message.role}`}
                 tabIndex={-1}
@@ -3559,6 +3645,7 @@ export function CaseWorkbench({
                   </small>
                 )}
               </article>
+              </Fragment>
             );
             })}
             <ConversationTaskFlow tasks={tasks.filter(task => !messages.some(message => message.id === task.message.id))} labels={localizedIntentLabels} statusLabels={localizedOperationStatusLabels} busy={conversationRunning} onResume={(task) => void resumeTask(task)} onResult={navigateToReview} />
@@ -3743,6 +3830,8 @@ export function CaseWorkbench({
           {workspace?.collection_id === selectedCollection.id && !scopeTransition && !loading &&
             (!conversationId || workspace.id === conversationId) && <ChatReferences targets={selectedTargets} cases={cases} candidates={candidates} draftNumbers={draftNumbers}
               pending={selectionSync.pending} disabled={conversationRunning || candidateSaving}
+              onKeepDrafts={codexThread && mixedReferences && !selectionPending && !savingContext
+                ? () => void selectPins(selectedDraftPins) : undefined}
               onRemove={toggleTarget} onClear={clearTargetSelection} />}
           <textarea
             onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); void handleFiles(files); } }}

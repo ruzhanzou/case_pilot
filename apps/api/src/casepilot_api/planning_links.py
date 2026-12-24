@@ -3,6 +3,7 @@
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from casepilot_api.brief_user_sources import KEY as USER_SOURCE_HASHES
 from casepilot_api.models import (
     CollectionCaseMembership,
     TestCase,
@@ -167,6 +168,8 @@ def inherit_unchanged_links(db, previous, current):
         return
     before, after = deepcopy(previous.content), deepcopy(current.content)
     for content in (before, after):
+        # Per-version edit provenance changes even when the actual requirements do not.
+        content.pop(USER_SOURCE_HASHES, None)
         planning = content.get("planning") or {}
         planning.pop("reuse", None)
         planning.pop("brief_version", None)

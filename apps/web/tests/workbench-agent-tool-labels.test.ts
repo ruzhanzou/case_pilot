@@ -4,6 +4,23 @@ import { agentToolLabels } from "../lib/workbench-agent-tool-labels";
 import { parseAgentActivity } from "../lib/workbench-agent-activity";
 import { parseAgentStreamEvent } from "../lib/workbench-agent-stream";
 
+test("the live and saved activity distinguish reading from preparing test point and Context edits", () => {
+  const english = agentToolLabels(en => en);
+  const chinese = agentToolLabels((_en, zh) => zh);
+  for (const [tool, en, zh] of [
+    ["read_test_points", "Read test points", "读取测试点"],
+    ["update_test_points", "Prepare test point edits", "准备修改测试点"],
+    ["read_context", "Read Context", "读取上下文"],
+    ["update_context", "Prepare Context edits", "准备修改上下文"],
+  ]) {
+    const event = { sequence: 1, type: "tool_started", tool };
+    assert.equal(english[tool], en);
+    assert.equal(chinese[tool], zh);
+    assert.equal(parseAgentStreamEvent(JSON.stringify(event))?.tool, tool);
+    assert.equal(parseAgentActivity({ status: "running", events: [event] })?.events[0].tool, tool);
+  }
+});
+
 test("historical table tools have honest bilingual query and draft-preview labels", () => {
   const english = agentToolLabels(en => en);
   const chinese = agentToolLabels((_en, zh) => zh);

@@ -1,0 +1,19 @@
+.boundary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.boundary::before,
+.boundary::after {
+  content: "";
+  flex: 1 0 12px;
+  height: 1px;
+  background: var(--border);
+}

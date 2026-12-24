@@ -100,6 +100,12 @@ def scenario(prompt):
     request = re.split(r'"role"\s*:\s*"user"', prompt)[-1]
     if "规划验证" in request:
         return "plan"
+    if "将第一个测试点升为 P0" in request:
+        return "revise_point"
+    if "select_collection" in request and "「" in request:
+        return "switch"
+    if "不必调用工具" in request:
+        return "acknowledge"
     actions = re.findall(r'"requested_action"\s*:\s*"(\w+)"', prompt)
     if actions:
         return actions[-1]
@@ -117,23 +123,34 @@ def scenario(prompt):
 
 
 def response_item(items):
-    prompt = [i["content"] for i in items if i.get("role") == "user"][-1]
+    # Native thread resume includes earlier calls and receipts. Only count
+    # tool interactions following the current user request.
+    start = max(index for index, item in enumerate(items) if item.get("role") == "user")
+    items = items[start:]
+    prompt = items[0]["content"]
     if isinstance(prompt, list):
         prompt = prompt[-1]["text"]
+    if prompt.startswith("You are performing a CONTEXT CHECKPOINT COMPACTION"):
+        return message(summary="工作台已处理前序请求，下轮请重新核对当前集合、候选版本和引用。")
     if "Context builder" in prompt:
         return review(json.loads(prompt.split("Input data:")[-1]))
 
     action = scenario(prompt)
     count = sum(i["type"] == "function_call" for i in items)
     outputs = [i["output"] for i in items if i["type"] == "function_call_output"]
-    output = outputs[-1] if outputs else "{}"
-    data = json.loads(output[0]["text"] if isinstance(output, list) else output)
+
+    def decoded(output):
+        return json.loads(output[0]["text"] if isinstance(output, list) else output)
+
+    data = decoded(outputs[-1]) if outputs else {}
     effect = "read" if action in {"search", "coverage", "plan"} else "prepare"
     final = message(
         kind="action", effect=effect, message="已完成本轮请求", receipt_ids=[]
     )
     if data.get("error_code"):
         return final
+    if action == "acknowledge":
+        return message(kind="answer", effect="none", message="已收到", receipt_ids=[])
 
     # Keep intermediate steps on screen long enough for the live timeline assertions.
     if action == "plan":
@@ -163,7 +180,26 @@ def response_item(items):
         "preconditions": [],
         "steps": [step],
     }
+    if action == "switch":
+        target = re.findall(r"「([^」]+)」", prompt)[-1]
+        if count == 0:
+            return call("query_collections", search=target)
+        if count == 1:
+            return call("get_workspace_context")
+        if count == 2:
+            collection, = decoded(outputs[0])["collections"]
+            return call(
+                "select_collection", collection_id=collection["id"],
+                base_version=data["selection_version"], selection_policy="clear",
+            )
+        if count == 3 and "调用 stage_case_drafts" in prompt:
+            draft["title"] = "外置音箱重放不触发主题提醒"
+            step["action"] = "仅通过外置音箱重放录音"
+            return call("stage_case_drafts", cases=[draft], review_notes=[])
+        return final
     if count == 0:
+        if action == "revise_point":
+            return call("read_test_points", limit=1)
         if action in {"regenerate", "rewrite"}:
             return call("query_candidates", scope="selection")
         if action == "reference_excel":
@@ -176,6 +212,15 @@ def response_item(items):
         return call("query_assets", scope="current_collection")
     if count != 1:
         return final
+    if action == "revise_point":
+        return call(
+            "update_test_points",
+            base_version=data["version"],
+            edits=[{
+                "id": data["points"][0]["id"], "risk": "P0",
+                "expected": "重放结束后 30 秒内不出现提醒",
+            }],
+        )
     if action == "reference_excel":
         cases = examples(data["excerpts"][0]["evidence_id"])
         return call("stage_case_drafts", cases=cases, review_notes=[])

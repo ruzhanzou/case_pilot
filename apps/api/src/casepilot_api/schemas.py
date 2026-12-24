@@ -525,6 +525,7 @@ class PointRedesign(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
+    codex_thread_version: int | None = Field(default=None, ge=0, strict=True)
     redesign: PointRedesign | None = None
     # Omission keeps the conversation choice. "auto" and "off" are explicit resets.
     internal_project_id: str | None = Field(default=None, min_length=1, max_length=80)

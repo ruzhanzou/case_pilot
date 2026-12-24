@@ -35,6 +35,10 @@ class CodexAppServerError(RuntimeError):
         self.remote_error = remote_error
 
 
+class CodexAppServerTimeout(CodexAppServerError):
+    """The transport deadline elapsed without a confirmed result."""
+
+
 @dataclass(frozen=True, slots=True)
 class CodexTurnResult:
     thread_id: str
@@ -182,6 +186,39 @@ class CodexAppServer:
             raise CodexAppServerError("Codex resumed a different thread")
         return actual
 
+    def compact_thread(self, thread_id: str) -> None:
+        """Wait for the native compaction item and its successful terminal turn."""
+        if self._active is not None:
+            raise CodexAppServerError("A Codex turn is already active")
+
+        def observe(method: str, params: JsonObject) -> None:
+            if method == "error" and params.get("willRetry") is not True:
+                raise CodexAppServerError("Codex compaction stream failed")
+
+        deadline = time.monotonic() + self.timeout
+        active = _ActiveTurn(thread_id, None, observe, deadline)
+        self._active = active
+        try:
+            # The RPC only acknowledges the request. Events may precede the
+            # acknowledgement, and turn/completed can omit the completed items.
+            self._request("thread/compact/start", {"threadId": thread_id}, deadline)
+            while active.terminal is None:
+                self._incoming(self._read(deadline))
+            if (
+                not active.turn_id
+                or active.terminal.get("status") != "completed"
+                or active.terminal.get("error") is not None
+                or not any(
+                    item.get("type") == "contextCompaction" for item in active.items.values()
+                )
+            ):
+                raise CodexAppServerError("Codex compaction did not complete")
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            self._active = None
+
     def run_turn(
         self,
         thread_id: str,
@@ -192,6 +229,7 @@ class CodexAppServer:
         output_schema: JsonObject | None = None,
         skills: Sequence[tuple[str, str]] = (),
         local_images: Sequence[Path] = (),
+        disable_environment: bool = False,
     ) -> CodexTurnResult:
         """Wait for a terminal turn, invoking authorized tool callbacks synchronously."""
         if self._active is not None:
@@ -204,6 +242,9 @@ class CodexAppServer:
             inputs.extend({"type": "skill", "name": name, "path": path} for name, path in skills)
             inputs.extend({"type": "localImage", "path": str(path)} for path in local_images)
             params: JsonObject = {"threadId": thread_id, "input": inputs}
+            if disable_environment:
+                # thread/resume does not accept thread/start's environment override.
+                params["environments"] = []
             if output_schema is not None:
                 params["outputSchema"] = output_schema
             started = self._request("turn/start", params, deadline).get("turn")
@@ -378,7 +419,7 @@ class CodexAppServer:
             while pending:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not self._write_selector.select(remaining):
-                    raise CodexAppServerError("Codex App Server timed out during write")
+                    raise CodexAppServerTimeout("Codex App Server timed out during write")
                 try:
                     written = os.write(self._process.stdin.fileno(), pending)
                 except BlockingIOError:
@@ -395,7 +436,7 @@ class CodexAppServer:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise CodexAppServerError("Codex App Server timed out")
+                raise CodexAppServerTimeout("Codex App Server timed out")
             boundary = self._input.find(b"\n")
             if boundary >= 0:
                 if boundary > _MAX_LINE:
@@ -414,7 +455,7 @@ class CodexAppServer:
             if len(self._input) > _MAX_LINE:
                 raise CodexAppServerError("Codex server message exceeds size limit")
             if not self._selector.select(remaining):
-                raise CodexAppServerError("Codex App Server timed out")
+                raise CodexAppServerTimeout("Codex App Server timed out")
             chunk = os.read(self._process.stdout.fileno(), 65536)
             if not chunk:
                 raise CodexAppServerError("Codex App Server closed unexpectedly")

@@ -60,6 +60,11 @@ test("Codex calls are visible while running and saved with the generated draft",
   await expect(activity).toBeVisible({ timeout: 180_000 });
   await activity.locator("summary").click();
   await expect(activity.getByText(/准备待审草稿|生成待审用例/).first()).toBeVisible();
+  const design = page.getByRole("region", { name: "测试设计" });
+  await expect(design).toContainText("测试设计 V1");
+  expect((await get(`/conversations/${conversation.id}`)).candidates).toHaveLength(0);
+  await design.getByRole("button", { name: /^确认并生成候选 \(1\)/ }).click();
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect.poll(async () => (await get(`/conversations/${conversation.id}`)).candidates.length)
     .toBe(1);
   expect(await get(`/collections/${collection.id}/test-cases`)).toHaveLength(0);

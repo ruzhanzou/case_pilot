@@ -32,7 +32,8 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
     result: { candidate_ids: candidates.map(item => item.id) } };
   const workspace = {
     id: "workspace", space_id: "space", collection_id: "alpha", status: "active", title: collection.name,
-    context: { phase: candidates.length ? "candidate_review" : "maintenance", active_view: mode === "list" ? "list" : "plan" },
+    context: { phase: candidates.length ? "candidate_review" : "maintenance",
+      active_view: mode === "list" ? "list" : "plan", draft_text: "", draft_revision: 0 },
     test_briefs: [], candidates, candidate_history: candidates, workflow_runs: [],
     messages: mode === "list" ? [] : [{ id: "answer", role: "assistant", intent, status: "awaiting_confirmation", content: "待审阅",
       metadata: { operation_id: "op", change_set_id: operation.related_change_set_id, analysis_report: report }, citations: [], target_case_ids: [] }],
@@ -42,6 +43,14 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
   await page.addInitScript(value => localStorage.setItem("casepilot.locale.v1", value), locale);
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/workspaces/workspace") && route.request().method() === "PATCH") {
+      const edit = route.request().postDataJSON();
+      if (edit.draft_text !== undefined) {
+        expect(edit.draft_base_revision).toBe(workspace.context.draft_revision);
+        workspace.context.draft_text = edit.draft_text;
+        workspace.context.draft_revision++;
+      }
+    }
     if (route.request().method() !== "GET" && !path.endsWith("/state") && !path.endsWith("/workspace")) writes.push(path);
     let data: unknown = [];
     if (path.endsWith("/auth/me")) data = { id: "user", display_name: "QA", spaces: [{ id: "space", name: "测试空间", role: "owner" }] };

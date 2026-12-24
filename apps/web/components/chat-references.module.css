@@ -50,6 +50,16 @@
 .items b { flex: none; max-width: 42%; font-weight: 600; }
 .items span { color: #384567; }
 .items button { width: 24px; }
+.mixed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 4px;
+  color: var(--cp-muted);
+  line-height: 1.5;
+}
+.mixed button { color: var(--cp-brand); font-weight: 600; padding-inline: 4px; }
 @media (max-height: 650px) { .items { max-height: 61px; } }
 .references button:hover:enabled { color: #4c319c; background: #e7e1fb; }
 .references button:focus-visible { outline: 2px solid #795ad8; outline-offset: -2px; }

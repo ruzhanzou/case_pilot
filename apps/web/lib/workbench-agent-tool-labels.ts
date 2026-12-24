@@ -24,6 +24,8 @@ export function agentToolLabels(pick: (english: string, chinese: string) => stri
     query_candidates: pick("Query candidates", "查询候选"), select_assets: pick("Update selected assets", "更新资产选择"),
     update_selection: pick("Update selection", "更新选择范围"), plan_work: pick("Plan requested actions", "规划请求操作"),
     plan_test_points: pick("Plan test points", "规划测试点"), prepare_generation: pick("Prepare generation plan", "准备生成规划"),
+    read_test_points: pick("Read test points", "读取测试点"), update_test_points: pick("Prepare test point edits", "准备修改测试点"),
+    read_context: pick("Read Context", "读取上下文"), update_context: pick("Prepare Context edits", "准备修改上下文"),
     prepare_rewrite: pick("Prepare rewrite preview", "准备改写预览"), prepare_delete: pick("Prepare deletion review", "准备删除审阅"),
     prepare_reuse: pick("Prepare reuse review", "准备复用审阅"), prepare_review: pick("Prepare case review", "准备用例评审"),
     prepare_dedup: pick("Prepare duplicate analysis", "准备冗余分析"), prepare_coverage: pick("Prepare coverage analysis", "准备覆盖分析"),

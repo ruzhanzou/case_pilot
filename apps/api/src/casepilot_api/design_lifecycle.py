@@ -105,6 +105,14 @@ def _points(brief):
     return (brief.content.get("planning") or {}).get("test_points") or []
 
 
+def mark_design_review(conv, brief):
+    from casepilot_api.codex_workflow import record_step
+
+    # Retain the source coverage report, but make the new design the active plan.
+    record_step(conv, "test_design", count=len(_points(brief)))
+    conv.context = {**conv.context, "active_view": "plan", "phase": "design_review"}
+
+
 def _input(point):
     return {k: point[k] for k in Point.model_fields}
 
@@ -133,9 +141,7 @@ def _design(snapshots, report, historical=False, *, from_context=False):
         ids = []
         for objective in targets or [snapshot.get("test_point")]:
             if not objective or objective.strip() == snapshot.get("title"):
-                objective = f"验证{module}在{trigger[:100]}时的结果符合预期（{expected[:150]}）"[
-                    :400
-                ]
+                objective = f"{module[:100]} · {trigger.strip()[:100]} → {expected.strip()[:150]}"
             key = (module, objective, len(points) if historical else None)
             pid = identities.setdefault(key, f"TP-{len(points) + 1:02}")
             ids.append(pid)
@@ -227,7 +233,7 @@ def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, 
         _inherit(db, parent, brief, provenance["inherited"])
     if approved_preview:
         return _materialize(db, conv, brief, [p["id"] for p in points])
-    conv.context = {**conv.context, "active_view": "plan", "phase": "design_review"}
+    mark_design_review(conv, brief)
     return {
         "type": "test_design",
         "status": "awaiting_confirmation",
@@ -382,7 +388,7 @@ def _revise(db, conv, previous, items):
         previous.reference_binding,
     )
     _inherit(db, previous, updated, same)
-    conv.context = {**conv.context, "phase": "design_review", "active_view": "plan"}
+    mark_design_review(conv, updated)
 
 
 def _inherit(db, previous, updated, same):

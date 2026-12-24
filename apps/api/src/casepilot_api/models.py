@@ -833,6 +833,28 @@ class Conversation(TimestampMixin, Base):
     )
 
 
+class CollectionCodexThread(Base):
+    """Only a committed last_turn_id authorizes another native turn."""
+
+    __tablename__ = "collection_codex_threads"
+
+    collection_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("case_collections.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    thread_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    last_turn_id: Mapped[str | None] = mapped_column(Text)
+    last_run_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("workbench_runs.id", ondelete="SET NULL")
+    )
+    scope_hash: Mapped[str | None] = mapped_column(String(64))
+    state_hash: Mapped[str | None] = mapped_column(String(64))
+    # No SET NULL on deletion. Losing the owner must never make a private thread public.
+    private_conversation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
+
+
 class WorkspaceTestBrief(TimestampMixin, Base):
     __tablename__ = "workspace_test_briefs"
     design: Mapped[dict | None] = mapped_column(JSONB)

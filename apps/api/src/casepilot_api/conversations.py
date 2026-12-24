@@ -54,6 +54,7 @@ from casepilot_api.case_scope import (
     resolve_scope,
     unsupported_mutation_condition,
 )
+from casepilot_api.codex_threads import ThreadControl
 from casepilot_api.config import get_settings
 from casepilot_api.database import get_db_session
 from casepilot_api.design_lifecycle import DesignRequest
@@ -1276,7 +1277,9 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
     if (settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
             and conversation.collection_id and conversation.account_id):
         from casepilot_api.codex_context_build import history, pack_view
+        from casepilot_api.codex_threads import thread_view
 
+        projected_context["codex_thread"] = thread_view(db, conversation)
         projected_context["context_history"] = history(db, conversation)
 
         projected_context["context_pack"] = pack_view(
@@ -6818,7 +6821,8 @@ def send_message(
         excluded.add("context_confirm_partial")
     if payload.context_depth == "standard":
         excluded.add("context_depth")
-    for field in ("enabled_tool_names", "context_build_enabled", "internal_project_id"):
+    for field in ("enabled_tool_names", "context_build_enabled", "internal_project_id",
+                  "codex_thread_version"):
         if getattr(payload, field) is None:
             excluded.add(field)
     fingerprint = sha256(
@@ -7020,6 +7024,11 @@ def _send_message(
         settings.workbench_agent_enabled and settings.workbench_agent_runtime == "codex_app_server"
         and not _workbench_dispatch and not payload.intent_override
     )
+    if codex_freeform and payload.codex_thread_version is not None and conversation.collection_id:
+        from casepilot_api.codex_threads import guard_version
+
+        guard_version(db, conversation.collection_id, payload.codex_thread_version,
+                      writer=not payload.workbench_action)
     if payload.context_build_enabled and not codex_freeform:
         raise HTTPException(422, "context_requires_codex")
     # A clear inventory lookup takes precedence over the mock provider's
@@ -10170,3 +10179,49 @@ def design_history(conversation_id: UUID, account: CurrentAccount, db: DbSession
     conv = _ensure_conversation(db, account.id, conversation_id)
     context = _conversation_view(db, conv).context
     return {k: context.get(k, []) for k in ("designs", "context_history")}
+
+
+def _thread_workspace(db, account, conversation_id, payload):
+    from casepilot_api.codex_threads import guard_version
+
+    conv = _ensure_conversation(db, account.id, conversation_id)
+    if (not settings.workbench_agent_enabled
+            or settings.workbench_agent_runtime != "codex_app_server"):
+        raise HTTPException(409, "context_requires_codex")
+    if conv.collection_id != payload.expected_collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
+    row = guard_version(db, conv.collection_id, payload.base_version)
+    _require_idle_conversation(db, conv)
+    if (conv.collection_id != payload.expected_collection_id or conv.status != "active"
+            or ensure_collection(db, account, conv.collection_id).space_id != conv.space_id):
+        raise HTTPException(409, "workbench_destination_changed")
+    return conv, row
+
+
+@router.post("/workspaces/{conversation_id}/codex-thread/reset", response_model=ConversationView)
+def reset_codex_thread(
+    conversation_id: UUID, payload: ThreadControl, account: CurrentAccount, db: DbSession,
+):
+    from casepilot_api.codex_threads import reset, retire
+
+    conv, row = _thread_workspace(db, account, conversation_id, payload)
+    old_id = reset(db, conv, row)
+    db.commit()
+    retire(settings.codex_app_server_command, old_id)
+    return _stable_conversation_view(
+        db, conv, expected_collection_id=payload.expected_collection_id,
+    )
+
+
+@router.post("/workspaces/{conversation_id}/codex-thread/compact", response_model=ConversationView)
+def compact_codex_thread(
+    conversation_id: UUID, payload: ThreadControl, account: CurrentAccount, db: DbSession,
+):
+    from casepilot_api.codex_threads import compact
+
+    conv, row = _thread_workspace(db, account, conversation_id, payload)
+    compact(db, account, conv, row, settings)
+    db.commit()
+    return _stable_conversation_view(
+        db, conv, expected_collection_id=payload.expected_collection_id,
+    )

@@ -5,9 +5,21 @@ from test_codex_candidate_sync import keys, sandbox  # noqa: F401
 from test_codex_context_build import attach_server, context_req, review
 from test_codex_workbench_acceptance import REQUIREMENT
 
-from casepilot_api.design_lifecycle import Point
+from casepilot_api.design_lifecycle import Point, _design
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_fallback_objective_preserves_action_and_result():
+    action = "在取件柜输入过期取件码并点击确认"
+    sample = {
+        "module": "取件", "priority": "P1", "case_type": "功能",
+        "steps": [{"action": action, "expected": "柜门保持关闭"}],
+    }
+    points, _ = _design([sample], {})
+    assert points[0]["objective"] == f"取件 · {action} → 柜门保持关闭"
+    points, _ = _design([{**sample, "test_point": "过期凭证不可取件"}], {})
+    assert points[0]["objective"] == "过期凭证不可取件"
 
 
 async def test_review_revision_and_formal_lifecycle(sandbox):  # noqa: F811
@@ -23,6 +35,8 @@ async def test_review_revision_and_formal_lifecycle(sandbox):  # noqa: F811
     assert design["version"] == 1 and not design["covered"]
     points = [{k: item[k] for k in Point.model_fields} for item in design["points"]]
     assert len(points) >= 2
+    event = state["context"]["codex_flows"][collection]["events"][-1]
+    assert event["kind"] == "test_design" and event["count"] == len(points)
     one = points[0]
     confirm = dict(action="confirm", version=1, collection_id=collection, selected=[one["id"]])
     for change in ({"collection_id": other}, {"selected": ["missing"]}, {"selected": []}):
@@ -35,6 +49,7 @@ async def test_review_revision_and_formal_lifecycle(sandbox):  # noqa: F811
         endpoint, dict(version=1, collection_id=collection, action="revise", points=points)
     )
     assert v2["context"]["designs"][0] == design
+    assert v2["context"]["codex_flows"][collection]["events"][-1]["kind"] == "test_design"
     assert not v2["candidates"]
     assert (await client.post(endpoint, json=confirm)).status_code == 409
     approved = await post(endpoint, {**confirm, "version": 2})

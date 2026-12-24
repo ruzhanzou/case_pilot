@@ -38,7 +38,7 @@ test("Codex collection switch keeps the same conversation and updates both panel
   await expect(heading).toHaveText("同步审查乙集合");
 });
 
-test("fresh Codex conversation opens its workspace after staging a draft", async ({ page }) => {
+test("fresh Codex conversation switches collections and confirms its design before drafting", async ({ page }) => {
   test.setTimeout(180_000);
   const api = process.env.CASEPILOT_E2E_API_URL;
   const post = async (path: string, data: object) => {
@@ -62,14 +62,20 @@ test("fresh Codex conversation opens its workspace after staging a draft", async
   ]);
   expect(response.ok(), await response.text()).toBeTruthy();
   const turn = await response.json();
-  expect(turn.action.type, JSON.stringify(turn.assistant_message.content)).toBe("generation");
+  expect(turn.action.type, JSON.stringify(turn.assistant_message.content)).toBe("test_design");
   const path = `${api}/api/v1/conversations/${turn.conversation_id}`;
   const result = await (await page.request.get(path)).json();
   expect(result.collection_id).toBe(a.id);
-  expect(result.candidates).toHaveLength(1);
+  expect(result.candidates).toHaveLength(0);
   await expect(page.locator(".principle-composer")).toBeVisible();
   await expect(page.getByRole("heading", { name: "入口同步验收集合", exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/workbench/conversations/${turn.conversation_id}$`));
+  const design = page.getByRole("region", { name: "设计版本" });
+  await design.getByRole("button", { name: /^确认并生成候选/ }).click();
+  await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
+  expect((await (await page.request.get(path)).json()).candidates).toHaveLength(1);
+  const official = await page.request.get(`${api}/api/v1/collections/${a.id}/test-cases`);
+  expect(await official.json()).toHaveLength(0);
   await page.reload();
   await expect(page.locator(".principle-composer")).toBeVisible();
 });

@@ -24,21 +24,41 @@ for (const status of ['ready', 'applied', 'rejected'] as const) {
     await page.getByRole('button', { name: 'Case workspace', exact: true }).click();
     const review = page.locator('.collection-changes__review');
     await expect(review).toBeVisible();
-    for (const summary of await review.locator('summary').all()) await summary.click();
+    const rows = review.locator('summary[data-review-item]');
+    await expect(rows).toHaveCount(2);
+    const selectedCount = review.getByRole('status').filter({ hasText: 'Selected' });
+    const apply = review.getByRole('button', { name: 'Apply selected changes', exact: true });
     if (status === 'ready') {
-      await expect(review.getByRole('status')).toHaveText('Selected 2 of 2 cases · 4 changes');
-      for (const box of await review.getByRole('checkbox').all()) await box.uncheck();
-      await expect(review.getByRole('status')).toHaveText('Selected 0 of 2 cases · 0 changes');
-      await expect(review.getByRole('button', { name: 'Apply selected changes', exact: true })).toBeDisabled();
-      await review.getByRole('checkbox').first().check();
-      await expect(review.getByRole('status')).toHaveText('Selected 1 of 2 cases · 1 changes');
-      await expect(review.getByRole('button', { name: 'Apply selected changes', exact: true })).toBeEnabled();
+      await expect(selectedCount).toHaveText('Selected 2 of 2 cases · 4 changes');
+      for (const row of await rows.all()) {
+        await row.click();
+        const fields = review.getByRole('checkbox');
+        await expect(fields).toHaveCount(2);
+        for (const box of await fields.all()) await box.uncheck();
+        await page.keyboard.press('Escape');
+      }
+      await expect(selectedCount).toHaveText('Selected 0 of 2 cases · 0 changes');
+      await expect(apply).toBeDisabled();
+      await rows.first().click();
+      await review.getByRole('checkbox', { name: 'Title', exact: true }).check();
+      await page.keyboard.press('Escape');
+      await expect(selectedCount).toHaveText('Selected 1 of 2 cases · 1 changes');
+      await expect(apply).toBeEnabled();
     } else {
-      await expect(review.getByText('Applied result', { exact: true })).toHaveCount(status === 'applied' ? 1 : 0);
-      await expect(review.getByText('Unapplied suggestion', { exact: true })).toHaveCount(status === 'applied' ? 3 : 4);
-      for (const box of await review.getByRole('checkbox').all()) await expect(box).toBeDisabled();
-      await expect(review.getByRole('button', { name: 'Apply selected changes', exact: true })).toHaveCount(0);
+      for (const [index, row] of (await rows.all()).entries()) {
+        await row.click();
+        const applied = status === 'applied' && index === 0;
+        const drawer = review.locator('.collection-changes__items > details[open]');
+        await expect(drawer.getByText('Applied result', { exact: true })).toHaveCount(applied ? 1 : 0);
+        await expect(drawer.getByText('Unapplied suggestion', { exact: true })).toHaveCount(applied ? 1 : 2);
+        await expect(drawer.getByRole('checkbox')).toHaveCount(2);
+        for (const box of await drawer.getByRole('checkbox').all()) await expect(box).toBeDisabled();
+        await expect(drawer.getByRole('checkbox', { name: 'Title', exact: true })).toBeChecked({ checked: applied });
+        await page.keyboard.press('Escape');
+      }
+      await expect(apply).toHaveCount(0);
     }
+    await rows.first().click();
     await page.screenshot({ path: info.outputPath(`${status}.png`), fullPage: true });
     await page.setViewportSize({ width: 1024, height: 768 });
     await expect(review).toBeVisible();

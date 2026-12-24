@@ -8,7 +8,7 @@ import styles from "./chat-references.module.css";
 
 type Reference = { key: string; code: string; title: string; target: ConversationTarget };
 
-export function ChatReferences({ targets, cases, candidates, draftNumbers, disabled, pending, onRemove, onClear }: {
+export function ChatReferences({ targets, cases, candidates, draftNumbers, disabled, pending, onRemove, onClear, onKeepDrafts }: {
   targets: RewriteSelection[];
   cases: TestCaseDto[];
   candidates: WorkspaceCandidateDto[];
@@ -17,6 +17,7 @@ export function ChatReferences({ targets, cases, candidates, draftNumbers, disab
   pending: boolean;
   onRemove: (target: ConversationTarget, label: string) => void;
   onClear: () => void;
+  onKeepDrafts?: () => void;
 }) {
   const { pick } = useI18n();
   if (!targets.length) return null;
@@ -72,5 +73,11 @@ export function ChatReferences({ targets, cases, candidates, draftNumbers, disab
         </li>;
       })}
     </ul>
+    {onKeepDrafts && <div className={styles.mixed}>
+      <span>{pick("To edit drafts, remove the saved cases first.", "修改候选前，请先移除正式用例引用。")}</span>
+      <button type="button" disabled={disabled || pending} onClick={onKeepDrafts}>
+        {pick("Keep drafts only", "仅引用候选")}
+      </button>
+    </div>}
   </section>;
 }
