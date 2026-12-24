@@ -58,8 +58,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
 }) {
   const { pick } = useI18n();
   const latest = designs[designs.length - 1];
-  const [version, setVersion] = useState(designs.find(d => d.version === initial?.version)?.version ?? latest.version);
-  const design = designs.find(row => row.version === version) ?? latest;
+  const [version, setVersion] = useState(initial?.version ?? latest.version);
   const [mode, setMode] = useState(0);
   const [map, setMap] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -73,6 +72,8 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
     latest.points.filter(eligible).map(p => p.id), busy || !!edit,
     latest.points.filter(p => !p.candidates.length && p.status !== "covered").map(p => p.id));
   const [merge, setMerge] = useState<string[]>([]);
+  const design = designs.find(row => row.version === version);
+  if (!design) return <p role="status">{pick("This design version is unavailable.", "此设计版本已不可用。")}</p>;
   const chosen = latest.status === "draft" ? [...scope.selected] : merge;
   const writable = design === latest && design.origin !== "legacy";
   const draft = writable && design.status === "draft";

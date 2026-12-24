@@ -99,6 +99,120 @@ async def reset(member, cid, version):
     })
 
 
+@pytest.fixture
+def projects(monkeypatch):
+    monkeypatch.setattr("casepilot_api.conversation_projects.list_projects", lambda *_: [
+        {"id": "alpha", "name": "Alpha app", "aliases": []},
+        {"id": "beta", "name": "Beta app", "aliases": []},
+    ])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["generate", "search"])
+async def test_shortcuts_keep_only_current_project_dialogue(pair, projects, action):
+    probe, _, alice, _ = pair
+    assert (await send(alice, "alpha-only-rule", internal_project_id="alpha")).is_success
+    assert (await send(alice, "beta-only-rule", internal_project_id="beta",
+                       workbench_action=action)).is_success
+    assert "Beta app" in probe.requests[-1]
+    assert "alpha-only-rule" not in probe.requests[-1] and "synthetic" not in probe.requests[-1]
+    assert (await send(alice, "continue", workbench_action=action)).is_success
+    assert "beta-only-rule" in probe.requests[-1] and "synthetic" in probe.requests[-1]
+    assert "alpha-only-rule" not in probe.requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_shortcut_does_not_replay_detached_material(pair):
+    from test_codex_bound_evidence import _source
+
+    from casepilot_api.models import Conversation
+
+    probe, _, alice, _ = pair
+    client, view = alice
+    with get_session_factory()() as db:
+        conv = db.get(Conversation, UUID(view["id"]))
+        doc = _source(str(conv.space_id), str(conv.account_id))[1][0]
+    assert (await send(alice, "with-file", document_ids=[doc])).is_success
+    assert (await client.delete(f"/conversations/{view['id']}/attachments/{doc}")).is_success
+    assert (await send(alice, "new requirement", workbench_action="generate")).is_success
+    assert "with-file" not in probe.requests[-1] and "synthetic" not in probe.requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_another_member_cannot_advance_my_shortcut_history(pair):
+    probe, _, alice, bob = pair
+    assert (await send(alice, "ordinary-turn")).is_success
+
+    def search(on_tool):
+        assert on_tool({"tool": "query_assets", "callId": "q",
+                        "arguments": {"search": "luggage"}}).get("_receipt")
+
+    probe.inspect = search
+    assert (await send(alice, "find-luggage", workbench_action="search")).is_success
+    probe.inspect = None
+    assert (await send(bob, "other-member")).is_success
+    assert "find-luggage" not in probe.requests[-1]
+    assert (await send(alice, "explain my results")).is_success
+    assert probe.requests[-1].count("find-luggage") == 1
+    assert "ordinary-turn" not in probe.requests[-1]
+    assert (await send(alice, "continue")).is_success
+    assert "find-luggage" not in probe.requests[-1]
+    assert [kind for kind, _ in probe.opened] == ["start", "isolated", "resume", "resume", "resume"]
+
+
+@pytest.fixture
+async def alpha_coverage(pair, projects):
+    probe, _, alice, _ = pair
+
+    def analyze(on_tool):
+        assert on_tool({"tool": "query_assets", "callId": "q", "arguments": {}}).get("_receipt")
+        result = on_tool({"tool": "analyze_coverage", "callId": "coverage", "arguments": {
+            "points": [{"point": "alpha-only-gap", "reason": "missing", "status": "missing",
+                        "refs": []}],
+        }})
+        assert result["gaps"] == ["G1"]
+
+    probe.inspect = analyze
+    response = await send(alice, "录音回放无提醒", internal_project_id="alpha",
+                          workbench_action="coverage")
+    probe.inspect = None
+    assert response.is_success, response.text
+    return response.json()["action"]["report"]
+
+
+@pytest.mark.asyncio
+async def test_project_change_hides_old_gaps_from_chat_and_workspace(pair, alpha_coverage):
+    probe, cid, alice, _ = pair
+    client, view = alice
+    assert (await send(alice, "new project", internal_project_id="beta")).is_success
+    assert "alpha-only-gap" not in probe.requests[-1]
+    state = (await client.get(f"/conversations/{view['id']}")).json()
+    assert not state["context"]["codex_flows"][cid].get("coverage")
+    assert (await send(alice, "back", internal_project_id="alpha")).is_success
+    assert "alpha-only-gap" in probe.requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_project_change_cannot_turn_old_gap_into_a_new_design(pair, alpha_coverage):
+    from test_codex_workflow import draft
+
+    probe, _, alice, _ = pair
+    client, view = alice
+
+    def fill(on_tool):
+        on_tool({"tool": "stage_case_drafts", "callId": "fill", "arguments": {
+            "cases": [draft("录音回放")], "gap_ids": ["G1"], "review_notes": [],
+        }})
+
+    probe.inspect = fill
+    reply = await send(alice, "只为报告中的缺口补充生成用例", internal_project_id="beta",
+                       workbench_action="fill_gaps", coverage_report_id=alpha_coverage["id"])
+    assert reply.status_code == 409 and reply.json()["detail"] == "coverage_scope_changed"
+    assert len(probe.requests) == 1
+    state = (await client.get(f"/conversations/{view['id']}")).json()
+    assert not state["context"]["designs"] and not state["candidates"]
+
+
 @pytest.mark.asyncio
 async def test_cross_member_resume_reset_stale_tabs_and_replay(pair):
     probe, cid, alice, bob = pair

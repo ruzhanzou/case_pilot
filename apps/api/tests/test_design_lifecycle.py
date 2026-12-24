@@ -119,24 +119,171 @@ async def test_context_publication_is_explicit_and_scoped(sandbox, monkeypatch):
     await post(path + "/messages", context_req("第一版"))
     second = await post("/conversations", {"collection_id": cid})
     assert not second["context"]["context_pack"]
-    result = await post(workspace + "/context/1/publish", {})
+    scope = {"expected_collection_id": cid, "expected_project_id": None}
+    result = await post(workspace + "/context/1/publish", scope)
     assert result["context"]["context_pack"]["published"]
     second_path = "/conversations/" + second["id"]
     assert not (await client.get(second_path)).json()["context"]["context_pack"]
     url = "/workspaces/" + second["id"]
     assert (await client.patch(url, json=patch)).is_success
-    reused = await post(url + "/context/1/reuse?current_version=0", {})
+    reuse = url + "/context/1/reuse?current_version=0"
+    for stale in (dict(scope, expected_collection_id=other), dict(scope, expected_project_id="p")):
+        assert (await client.post(reuse, json=stale)).status_code == 409
+        assert not (await client.get(second_path)).json()["context"]["context_pack"]
+    reused = await post(reuse, scope)
     assert reused["context"]["context_pack"]["goal"] == "第一版"
-    assert (await client.post(url + "/context/1/reuse?current_version=0")).status_code == 409
+    assert (await client.post(reuse, json=scope)).status_code == 409
     await post(path + "/messages", context_req("第二版", 1, context_restart=True))
     assert (await client.get(second_path)).json()["context"]["context_pack"]["version"] == 1
-    await post(workspace + "/context/2/publish", {})
+    await post(workspace + "/context/2/publish", scope)
     assert (await client.get(second_path)).json()["context"]["context_pack"]["version"] == 1
     history = (await client.get(second_path)).json()["context"]["context_history"]
     assert [r["goal"] for r in history] == ["第二版", "第一版"]
     assert not (await post("/conversations", {"collection_id": other}))["context"][
         "context_history"
     ]
+
+
+async def _switch(client, wid, version, destination):
+    result = await client.patch(f"/workspaces/{wid}/selection", json={
+        "base_version": version, "action": "clear", "active_collection_id": destination,
+    })
+    assert result.is_success, result.text
+    return result.json()
+
+
+async def test_stale_publish_cannot_confirm_another_collections_v1(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    client, post, a, b, wid = sandbox
+    attach_server(monkeypatch, lambda *_: review())
+    path = f"/conversations/{wid}"
+    workspace = f"/workspaces/{wid}"
+    patch = {"context_build_enabled": True, "expected_collection_id": a}
+    assert (await client.patch(workspace, json=patch)).is_success
+    await post(path + "/messages", context_req("会议 A"))
+    await _switch(client, wid, 0, b)
+    await post(path + "/messages", context_req("会议 B", selection_version=1))
+    publish = workspace + "/context/1/publish"
+    scope = {"expected_collection_id": b, "expected_project_id": None}
+    for stale in (dict(scope, expected_collection_id=a), dict(scope, expected_project_id="p")):
+        assert (await client.post(publish, json=stale)).status_code == 409
+    assert (await client.post(publish, json={"expected_collection_id": b})).status_code == 422
+    state = (await client.get(path)).json()["context"]
+    assert state["context_pack"]["goal"] == "会议 B"
+    assert not state["context_pack"]["published"] and not state["context_history"]
+    assert (await post(publish, scope))["context"]["context_pack"]["published"]
+
+
+@pytest.mark.parametrize("action", ["confirm", "revise", "redesign", "read"])
+async def test_returning_to_a_collection_uses_its_latest_design(
+    sandbox, monkeypatch, action,  # noqa: F811
+):
+    client, post, a, b, wid = sandbox
+    send = f"/conversations/{wid}/messages"
+    endpoint = f"/workspaces/{wid}/design"
+    for selection, destination in enumerate((b, a)):
+        result = await client.post(send, json={"content": REQUIREMENT})
+        assert result.json()["action"]["type"] == "test_design", result.text
+        state = await _switch(client, wid, selection, destination)
+    (draft,) = state["context"]["designs"]
+    assert draft["version"] == 1 and draft["status"] == "draft"
+    if action == "confirm":
+        result = await post(endpoint, {
+            "action": "confirm", "version": 1, "collection_id": a, "selected": ["TP-01"],
+        })
+        assert result["candidates"][0]["snapshot"]["design_version"] == 1
+    elif action == "revise":
+        points = [{k: row[k] for k in Point.model_fields} for row in draft["points"]]
+        points[0]["risk"] = "P0"
+        result = await post(endpoint, {
+            "action": "revise", "version": 1, "collection_id": a, "points": points,
+        })
+        assert result["context"]["designs"][-1]["version"] == 3
+        assert result["messages"][-1]["metadata"]["codex_work"]["version"] == 3
+    elif action == "redesign":
+        result = await client.post(send, json={
+            "content": REQUIREMENT, "workbench_action": "generate",
+            "redesign": {"version": 1, "point_id": "TP-01"},
+        })
+        assert result.is_success, result.text
+        assert result.json()["action"].get("version") == 3, result.text
+    else:
+        observed = []
+
+        def read(text, call):
+            observed.append(call({"tool": "read_test_points", "callId": "r", "arguments": {}}))
+            return dict(kind="answer", message="已查看", effect="read", receipt_ids=[])
+
+        attach_server(monkeypatch, read)
+        await post(send, {"content": "查看最新测试点"})
+        assert observed[0].get("version") == 1, observed
+    returned = await _switch(client, wid, 2, b)
+    (unmodified,) = returned["context"]["designs"]
+    assert unmodified["version"] == 2 and unmodified["status"] == "draft"
+    assert not returned["candidates"]
+
+
+async def test_returning_to_an_unbound_project_restores_its_design(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    client, post, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    monkeypatch.setattr("casepilot_api.conversation_projects.list_projects", lambda *_: [
+        {"id": "example", "name": "Example", "aliases": []},
+    ])
+    for project in ("off", "example"):
+        turn = await client.post(path + "/messages", json={
+            "content": REQUIREMENT, "internal_project_id": project,
+        })
+        assert turn.is_success, turn.text
+        assert turn.json()["action"]["type"] == "test_design"
+    attach_server(monkeypatch, lambda *_: {
+        "kind": "answer", "effect": "none", "message": "已查看", "receipt_ids": [],
+    })
+    await post(path + "/messages", {"content": "继续讨论", "internal_project_id": "off"})
+    state = (await client.get(path)).json()
+    assert [item["version"] for item in state["context"]["designs"]] == [1]
+    result = await post(f"/workspaces/{wid}/design", {
+        "action": "confirm", "version": 1, "collection_id": cid, "selected": ["TP-01"],
+    })
+    assert result["candidates"][0]["snapshot"]["design_version"] == 1
+
+
+@pytest.mark.parametrize("adopt_first", [False, True])
+async def test_adoption_reaches_only_unchanged_descendants(sandbox, adopt_first):  # noqa: F811
+    client, post, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    workspace = f"/workspaces/{wid}"
+    await post(path + "/messages", {"content": REQUIREMENT})
+    state = (await client.get(path)).json()
+    design = state["context"]["designs"][-1]
+    points = [{k: row[k] for k in Point.model_fields} for row in design["points"]]
+    commit = workspace + "/candidates/commit"
+    payload = {**keys(state["candidates"]), "expected_collection_id": cid}
+    if adopt_first:
+        await post(commit, payload)
+    # V2 changes TP-02. V3 inherits both points from V2, but TP-02 must
+    # never regain the V1 link just because its ID is unchanged.
+    points[1]["objective"] = "已更新目标"
+    for version in (1, 2):
+        if version == 2:
+            points.append({**points[1], "id": "TP-extra", "objective": "新增目标"})
+        await post(workspace + "/design", {
+            "action": "revise", "version": version, "collection_id": cid, "points": points,
+        })
+    if not adopt_first:
+        await post(commit, payload)
+    state = (await client.get(path)).json()
+    original, second, third = state["context"]["designs"]
+    assert original["covered"] == 2
+    source_link = original["points"][0]["formal"][0]
+    for row in (second, third):
+        retained, changed = row["points"][:2]
+        assert row["covered"] == 1 and retained["status"] == "covered"
+        assert retained["formal"] == [{**source_link, "brief_version": row["version"]}]
+        assert changed["status"] == "missing" and not changed["formal"]
+    assert len(state["planning_case_links"]) == 4
 
 
 async def test_partial_redesign_keeps_unaffected_point(sandbox):  # noqa: F811

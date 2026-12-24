@@ -938,6 +938,7 @@ const publicErrors: Record<string, string> = {
   workbench_selection_changed: "用例选择已变化，请核对当前勾选范围后重试。",
   workbench_source_changed: "所选用例已更新或移除，请重新选择。",
   internal_project_unavailable: "项目已不可用，请重新选择项目或取消绑定。",
+  coverage_scope_changed: "覆盖报告已失效，请重新分析覆盖缺口。",
   context_pack_changed: "集合上下文或参考资料已变化，请刷新后重新构建。",
   context_pack_not_ready: "请先完成当前生成方式的上下文构建。",
   context_pack_not_waiting: "此轮上下文构建已结束，请刷新后查看。",
@@ -1450,12 +1451,21 @@ export function transcribeAudio(space: string, audio: Blob, signal: AbortSignal)
   });
 }
 
-export function reuseContext(id: string, version: number, current: number): Promise<ConversationDto> {
-  return apiRequest(`/api/v1/workspaces/${id}/context/${version}/reuse?current_version=${current}`, { method: "POST" });
+export type ContextEditionScope = {
+  expected_collection_id: string;
+  expected_project_id: string | null;
+};
+
+export function reuseContext(id: string, version: number, current: number, scope: ContextEditionScope): Promise<ConversationDto> {
+  return apiRequest(`/api/v1/workspaces/${id}/context/${version}/reuse?current_version=${current}`, {
+    method: "POST", body: JSON.stringify(scope),
+  });
 }
 
-export function publishContext(id: string, version: number): Promise<ConversationDto> {
-  return apiRequest("/api/v1/workspaces/" + id + "/context/" + version + "/publish", { method: "POST" });
+export function publishContext(id: string, version: number, scope: ContextEditionScope): Promise<ConversationDto> {
+  return apiRequest("/api/v1/workspaces/" + id + "/context/" + version + "/publish", {
+    method: "POST", body: JSON.stringify(scope),
+  });
 }
 
 export function confirmChatPreview(

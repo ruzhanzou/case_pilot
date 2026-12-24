@@ -106,6 +106,7 @@ from casepilot_api.schemas import (
     ChangeSetApplyRequest,
     ChatPreviewConfirmation,
     ChatPreviewDestination,
+    ContextEditionScope,
     ConversationBindingUpdate,
     ConversationCreate,
     ConversationHistoryPage,
@@ -1256,6 +1257,13 @@ def _conversation_view(db: Session, conversation: Conversation) -> ConversationV
         for key, value in dict(conversation.context).items()
         if key != "_workbench_collection_delete_impact"
     }
+    flows = projected_context.get("codex_flows", {})
+    if str(conversation.collection_id) in flows:
+        from casepilot_api.codex_workflow import workflow
+
+        projected_context["codex_flows"] = {
+            **flows, str(conversation.collection_id): workflow(conversation),
+        }
     if "codex_execution_proposal" in projected_context:
         from casepilot_api.codex_execution_tools import project_execution_proposal
 
@@ -7108,6 +7116,12 @@ def _send_message(
 
         previous_project = conversation.context.get("internal_project")
         bind_project(db, account.id, conversation, payload)
+        if payload.workbench_action == "fill_gaps" and codex_freeform:
+            from casepilot_api.codex_workflow import workflow
+
+            # Validate after resolving this message's project, before reserving an agent run.
+            if not workflow(conversation).get("coverage"):
+                raise HTTPException(409, "coverage_scope_changed")
         if (payload.workbench_action == "build_context" and payload.context_restart
                 and previous_project != conversation.context.get("internal_project")):
             # The visible version belongs to the old project. Pin the target project's
@@ -10135,18 +10149,33 @@ def review_design(
     return result
 
 
-@router.post(
-    "/workspaces/{conversation_id}/context/{version}/publish", response_model=ConversationView,
-)
-def publish_context(conversation_id: UUID, version: int, account: CurrentAccount, db: DbSession):
-    from casepilot_api.codex_context_build import publish
+def _context_workspace(db, account, conversation_id, scope: ContextEditionScope):
+    from casepilot_api.workbench_scope import project_binding
 
     conv = _ensure_conversation(db, account.id, conversation_id)
     db.refresh(conv, with_for_update=True)
     _require_idle_conversation(db, conv)
-    if not conv.collection_id or not conv.context.get("context_build_enabled"):
+    if conv.collection_id != scope.expected_collection_id:
+        raise HTTPException(409, "workbench_destination_changed")
+    if (
+        not conv.context.get("context_build_enabled")
+        or project_binding(conv).get("id") != scope.expected_project_id
+    ):
         raise HTTPException(409, "context_pack_changed")
     ensure_collection(db, account, conv.collection_id)
+    return conv
+
+
+@router.post(
+    "/workspaces/{conversation_id}/context/{version}/publish", response_model=ConversationView,
+)
+def publish_context(
+    conversation_id: UUID, version: int, scope: ContextEditionScope,
+    account: CurrentAccount, db: DbSession,
+):
+    from casepilot_api.codex_context_build import publish
+
+    conv = _context_workspace(db, account, conversation_id, scope)
     publish(db, conv, account, version)
     result = _conversation_view(db, conv)
     db.commit()
@@ -10157,17 +10186,12 @@ def publish_context(conversation_id: UUID, version: int, account: CurrentAccount
     "/workspaces/{conversation_id}/context/{version}/reuse", response_model=ConversationView,
 )
 def reuse_context(
-    conversation_id: UUID, version: int, current_version: int,
+    conversation_id: UUID, version: int, current_version: int, scope: ContextEditionScope,
     account: CurrentAccount, db: DbSession,
 ):
     from casepilot_api.codex_context_build import reuse
 
-    conv = _ensure_conversation(db, account.id, conversation_id)
-    db.refresh(conv, with_for_update=True)
-    _require_idle_conversation(db, conv)
-    if not conv.collection_id or not conv.context.get("context_build_enabled"):
-        raise HTTPException(409, "context_pack_changed")
-    ensure_collection(db, account, conv.collection_id)
+    conv = _context_workspace(db, account, conversation_id, scope)
     reuse(db, conv, account, version, current_version)
     result = _conversation_view(db, conv)
     db.commit()

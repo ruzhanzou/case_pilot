@@ -598,6 +598,14 @@ class ConversationBindingUpdate(BaseModel):
     collection_id: UUID
 
 
+class ContextEditionScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_collection_id: UUID
+    # A null project pins an unbound workspace. Omitting the field is ambiguous.
+    expected_project_id: str | None = Field(min_length=1, max_length=80)
+
+
 class ChatPreviewDestination(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

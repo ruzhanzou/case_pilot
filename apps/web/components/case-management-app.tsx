@@ -159,11 +159,22 @@ export function CaseManagementApp({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [executionDirty, setExecutionDirty] = useState(false);
+  const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
   const [pendingLandingMessage, setPendingLandingMessage] = useState<string | null>(null);
   const [landingConversation, setLandingConversation] =
     useState<(ConversationDto & { workspaceEntry?: WorkspaceEntry }) | null>(null);
+  // Creating the first conversation ID belongs to the same composer. Explicit
+  // navigation (even back to the same ID) starts a new one.
+  const [composerEpoch, setComposerEpoch] = useState(0);
+  const attachmentRequest = useRef<object | null>(null);
+  useLayoutEffect(() => () => {
+    if (attachmentRequest.current) {
+      attachmentRequest.current = null;
+      setSaving(false);
+    }
+  }, [page, workbenchMode, activeSpaceId, composerEpoch]);
   const [caseEditor, setCaseEditor] = useState<
     | { mode: "create"; module?: string }
     | { mode: "edit"; testCase: TestCaseDto }
@@ -185,11 +196,20 @@ export function CaseManagementApp({
   const selectedCase =
     cases.find((item) => item.id === selectedCaseId) ?? null;
   const confirmDiscardPageChanges = () => {
-    const dirty = page === "execution" && executionDirty;
+    const dirty = (page === "execution" && executionDirty) || (page === "workbench" && workbenchDirty);
     return (
       !dirty ||
       window.confirm(t("common.unsaved"))
     );
+  };
+  const startNewConversation = () => {
+    if (!confirmDiscardPageChanges()) return;
+    setComposerEpoch(current => current + 1);
+    setLandingConversation(null);
+    setPendingLandingMessage(null);
+    setSaving(false);
+    setWorkbenchMode("create");
+    setPage("workbench");
   };
 
   const extension = typeof page === "object" ? extensions.pages.get(page.slug) : undefined;
@@ -267,6 +287,7 @@ export function CaseManagementApp({
     setCases(scopedCases);
     setSelectedCaseId("");
     setLandingConversation(entry ? { ...conversation, workspaceEntry: entry } : conversation);
+    setComposerEpoch(current => current + 1);
     setPendingLandingMessage(null);
     setSaving(false);
     setWorkbenchMode(id ? "workspace" : "create");
@@ -403,17 +424,18 @@ export function CaseManagementApp({
     setSaving(true);
     setError("");
     try {
-      let conversation = landingConversation;
-      if (!conversation) {
-        conversation = await createConversation({
-          spaceId: space.id,
-          title: pick("New conversation", "新对话"),
-        });
-        if (!requestIsCurrent()) return;
+      const conversation = landingConversation ?? await createConversation({
+        spaceId: space.id,
+        title: pick("New conversation", "新对话"),
+      });
+      if (!requestIsCurrent()) return;
+      if (conversation.space_id !== space.id) {
+        throw new Error(pick("The conversation space changed. Reopen the conversation.", "对话所属空间已变化，请重新打开对话。"));
+      }
+      if (!landingConversation) {
         toolPreferences.bindDraft(conversation.id);
         setLandingConversation(conversation);
       }
-
       const turn = await sendConversationMessage(conversation.id, {
         content: input.content,
         modelId: input.modelId,
@@ -502,31 +524,67 @@ export function CaseManagementApp({
     }
   };
 
-  const uploadNewConversationFiles = async (files: File[], onProgress?: (percent: number) => void) => {
-    if (!space) return;
+  const beginLandingAttachment = () => {
+    const request = {};
+    attachmentRequest.current = request;
+    const current = () => attachmentRequest.current === request;
     setSaving(true);
     setError("");
+    return {
+      current,
+      finish() {
+        if (!current()) return;
+        attachmentRequest.current = null;
+        setSaving(false);
+      },
+    };
+  };
+  const uploadNewConversationFiles = async (files: File[], onProgress?: (percent: number) => void) => {
+    if (!space || saving) return;
+    const { current, finish } = beginLandingAttachment();
     try {
-      let conversation = landingConversation;
-      if (!conversation) {
-        conversation = await createConversation({
-          spaceId: space.id,
-          title: pick("New conversation", "新对话"),
-        });
+      const conversation = landingConversation ?? await createConversation({
+        spaceId: space.id,
+        title: pick("New conversation", "新对话"),
+      });
+      if (!current() || conversation.space_id !== space.id) return;
+      if (!landingConversation) {
         toolPreferences.bindDraft(conversation.id);
+        setLandingConversation(conversation);
       }
-      setLandingConversation(conversation);
-      const uploaded = await uploadConversationAttachments(conversation.id, files, onProgress);
-      setLandingConversation(await getConversation(conversation.id));
+      const refresh = async () => {
+        if (!current()) return false;
+        const snapshot = await getConversation(conversation.id);
+        if (!current() || snapshot.id !== conversation.id || snapshot.space_id !== space.id) return false;
+        setLandingConversation(snapshot);
+        return true;
+      };
+      const uploaded = await uploadConversationAttachments(conversation.id, files, percent => {
+        if (current()) onProgress?.(percent);
+      });
+      if (!await refresh()) return;
       await waitForKnowledgeSource(space.id, uploaded.source.id);
-      const refreshed = await getConversation(conversation.id);
-      setLandingConversation(refreshed);
-      setHistoryRevision((current) => current + 1);
+      if (await refresh()) setHistoryRevision(revision => revision + 1);
     } catch (caught) {
+      if (!current()) return;
       setError(caught instanceof Error ? caught.message : pick("Attachment upload failed", "附件上传失败"));
       throw caught;
     } finally {
-      setSaving(false);
+      finish();
+    }
+  };
+
+  const removeLandingAttachment = async (id: string) => {
+    if (!landingConversation || landingConversation.space_id !== activeSpaceId || saving) return;
+    const { current, finish } = beginLandingAttachment();
+    try {
+      const updated = await detachConversationAttachment(landingConversation.id, id);
+      if (!current() || updated.id !== landingConversation.id || updated.space_id !== activeSpaceId) return;
+      setLandingConversation(updated);
+    } catch (caught) {
+      if (current()) setError(caught instanceof Error ? caught.message : pick("Failed to remove attachment", "附件移除失败"));
+    } finally {
+      finish();
     }
   };
 
@@ -609,6 +667,7 @@ export function CaseManagementApp({
     operationId: string,
     collectionId: string,
   ) => {
+    if (!confirmDiscardPageChanges()) return;
     setSaving(true);
     setError("");
     try {
@@ -767,6 +826,7 @@ export function CaseManagementApp({
           setHistoryOpen(false);
           setPendingLandingMessage(null);
           setSaving(false);
+          setComposerEpoch(current => current + 1);
           const openPlan = conversation.collection_id && new URLSearchParams(window.location.search).get("tab") === "plan";
           setLandingConversation(openPlan ? {
             ...conversation, workspaceEntry: { view: "plan", id: "", tab: "plan" },
@@ -1071,8 +1131,9 @@ export function CaseManagementApp({
   };
 
   const openHistoryConversation = async (
-    conversation: ConversationSummaryDto,
+    conversation: Pick<ConversationSummaryDto, "id">,
   ) => {
+    if (!confirmDiscardPageChanges()) return;
     const navigation = collectionDecisionNavigation.current;
     const request = ++historyRequest.current;
     const current = () => navigation.active && navigation === collectionDecisionNavigation.current &&
@@ -1086,6 +1147,7 @@ export function CaseManagementApp({
   };
 
   const openCollection = (collectionId: string) => {
+    if (!confirmDiscardPageChanges()) return;
     if (extension?.libraryHome && typeof page === "object") lastLibraryView.current = page.segments;
     router.push(casePilotPath({ page: "library", collectionId }), { scroll: false });
   };
@@ -1315,6 +1377,16 @@ export function CaseManagementApp({
             type="button"
             className={page === "workbench" ? "is-active" : ""}
             onClick={() => {
+              if (page === "workbench") {
+                setHistoryOpen(false);
+                return;
+              }
+              if (landingConversation?.collection_id) {
+                void openHistoryConversation(landingConversation).catch(caught => {
+                  setError(caught instanceof Error ? caught.message : pick("Failed to restore workspace", "工作区恢复失败"));
+                });
+                return;
+              }
               if (!confirmDiscardPageChanges()) return;
               setHistoryOpen(false);
               setWorkbenchMode("create");
@@ -1470,18 +1542,13 @@ export function CaseManagementApp({
         )}
 
         <ConversationHistoryDrawer
+          key={activeSpaceId}
           spaceId={space?.id ?? ""}
           open={historyOpen && page === "workbench"}
           revision={historyRevision}
           currentConversationId={landingConversation?.id}
           onClose={() => setHistoryOpen(false)}
-          onNewConversation={() => {
-            setLandingConversation(null);
-            setPendingLandingMessage(null);
-            setSaving(false);
-            setWorkbenchMode("create");
-            setPage("workbench");
-          }}
+          onNewConversation={startNewConversation}
           onOpenConversation={openHistoryConversation}
         />
 
@@ -1502,6 +1569,7 @@ export function CaseManagementApp({
           </div>
         ) : page === "workbench" && workbenchMode === "create" ? (
           <NewConversation
+            key={`${activeSpaceId}:${composerEpoch}`}
             toolPreferences={toolPreferences}
             spaceId={space?.id}
             pendingMessage={pendingLandingMessage}
@@ -1519,16 +1587,7 @@ export function CaseManagementApp({
             onCollectionProposalResolved={async () => {
               if (landingConversation) await refreshCollectionDecision(landingConversation.id);
             }}
-            onRemoveAttachment={async (id) => {
-              if (!landingConversation || saving) return;
-              setSaving(true);
-              try {
-                setLandingConversation(await detachConversationAttachment(landingConversation.id, id));
-                setError("");
-              } catch (caught) {
-                setError(caught instanceof Error ? caught.message : pick("Failed to remove attachment", "附件移除失败"));
-              } finally { setSaving(false); }
-            }}
+            onRemoveAttachment={removeLandingAttachment}
             onImportExcel={openCaseImport}
             onUploadFiles={uploadNewConversationFiles}
             onOpenLibrary={() => openLibrary()}
@@ -1577,12 +1636,8 @@ export function CaseManagementApp({
             onWorkspaceScopeChanged={adoptConversationScope}
             onImportExcel={openCaseImport}
             onOpenLibrary={() => selectedCollectionId ? openCollection(selectedCollectionId) : openLibrary()}
-            onNewConversation={() => {
-              setLandingConversation(null);
-              setPendingLandingMessage(null);
-              setSaving(false);
-              setWorkbenchMode("create");
-            }}
+            onDirtyChange={setWorkbenchDirty}
+            onNewConversation={startNewConversation}
             onContinueInNewConversation={continueLandingInNewConversation}
             onCancelOperation={cancelLandingOperation}
             onOpenHistory={() => setHistoryOpen(true)}

@@ -59,7 +59,11 @@ test('real uploads → previews → exact downloads → persistence → sent fil
   const source = await (await page.request.get(`${api}/knowledge-sources/${uploaded.source.id}`)).json();
   for (let i = 0; i < fixtures.length; i++) {
     await fileList(page).getByRole('button', { name: new RegExp('^' + fixtures[i].name.replace('.', '\\.') + ' ') }).click();
-    await expect(preview(page).locator('pre')).toContainText(['FILE-TXT-42', 'FILE-PDF-42', 'FILE-XLSX-42', 'FILE-XLSX-42'][i]);
+    if (/\.xlsx?$/.test(fixtures[i].name)) {
+      await expect(preview(page).getByRole('table', { name: '登录规则' })).toContainText('FILE-XLSX-42');
+    } else {
+      await expect(preview(page).locator('pre')).toContainText(['FILE-TXT-42', 'FILE-PDF-42'][i]);
+    }
     const downloading = page.waitForEvent('download');
     await preview(page).getByRole('button', { name: '下载原文件' }).click();
     const downloaded = await downloading;
@@ -91,13 +95,20 @@ test('real uploads → previews → exact downloads → persistence → sent fil
   const docId = source.documents[0].id;
   for (const action of ['preview', 'download']) expect((await stranger.get(`${api}/knowledge-documents/${docId}/${action}`)).status()).toBe(401);
   expect((await stranger.post(`${api}/auth/register`, { data: { email: `stranger-${Date.now()}@casepilot.test`, password: 'CasePilot123!', display_name: '独立空间' } })).status()).toBe(201);
-  for (const action of ['preview', 'download']) expect((await stranger.get(`${api}/knowledge-documents/${docId}/${action}`)).status()).toBe(403);
+  // Temporary conversation files are private. Other accounts cannot learn whether the file exists.
+  for (const action of ['preview', 'download']) {
+    const denied = await stranger.get(`${api}/knowledge-documents/${docId}/${action}`);
+    expect(denied.status()).toBe(404);
+    expect(await denied.json()).toEqual({ detail: 'knowledge_document_not_found' });
+  }
   await stranger.dispose();
   for (const width of [1280, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    const results = page.getByRole('button', { name: '结果与审阅', exact: true });
+    if (await results.isVisible()) await results.click();
     await expect(filesTab(page)).toBeVisible();
     await fileList(page).getByRole('button', { name: /^登录规则.xlsx / }).click();
-    await expect(preview(page).locator('pre')).toContainText('FILE-XLSX-42');
+    await expect(preview(page).getByRole('table', { name: '登录规则' })).toContainText('FILE-XLSX-42');
     await expect(preview(page).getByRole('button', { name: '下载原文件' })).toBeVisible();
     await page.screenshot({ path: `${output}/responsive-${width}.png`, fullPage: true });
   }

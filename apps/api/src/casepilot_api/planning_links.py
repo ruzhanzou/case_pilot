@@ -97,6 +97,39 @@ def link_existing_case(db, conversation, brief, point_id, case_id, revision_id, 
         )
 
 
+def _link_targets(db, conversation, brief, cache):
+    """Carry late adoptions along exactly the same unchanged edges as design revisions."""
+    points = (brief.content.get("planning") or {}).get("test_points", [])
+    targets = {point["id"]: [brief.id] for point in points}
+    if not getattr(brief, "design", None):
+        return targets
+
+    from casepilot_api.design_lifecycle import design_scope_filter
+
+    # Load only lineage fields once per commit, even for a mixed batch.
+    if "lineage" not in cache:
+        lineage = (
+            select(
+                WorkspaceTestBrief.id, WorkspaceTestBrief.version,
+                WorkspaceTestBrief.design["parent"], WorkspaceTestBrief.design["inherited"],
+            )
+            .where(
+                WorkspaceTestBrief.conversation_id == conversation.id,
+                design_scope_filter(conversation),
+                WorkspaceTestBrief.design.op("?")("parent"),
+            )
+            .order_by(WorkspaceTestBrief.version)
+        )
+        cache["lineage"] = db.execute(lineage).all()
+    retained = {brief.version: set(targets)}
+    for child_id, version, parent, inherited in cache["lineage"]:
+        if parent in retained:
+            retained[version] = retained[parent].intersection(inherited or [])
+            for point_id in retained[version]:
+                targets[point_id].append(child_id)
+    return targets
+
+
 def link_committed_candidate(db, conversation, candidate, case, cache):
     if not candidate.snapshot.get("test_point_ids") and not getattr(
         candidate, "generation_job_id", None
@@ -109,31 +142,36 @@ def link_committed_candidate(db, conversation, candidate, case, cache):
         cache[candidate.generation_job_id] = brief
     if brief is None:
         return
-    allowed = {p["id"] for p in (brief.content.get("planning") or {}).get("test_points", [])}
-    existing_key = ("links", brief.id)
-    if existing_key not in cache:
-        cache[existing_key] = {
-            (link.test_point_id, link.test_case_id): link
+    target_key = ("targets", brief.id)
+    existing = cache.setdefault("links", {})
+    if target_key not in cache:
+        cache[target_key] = _link_targets(db, conversation, brief, cache)
+        loaded = cache.setdefault("loaded_briefs", set())
+        unseen = {bid for ids in cache[target_key].values() for bid in ids} - loaded
+        if unseen:
             for link in db.scalars(
-                select(WorkspaceCaseLink).where(WorkspaceCaseLink.brief_id == brief.id)
-            )
-        }
+                select(WorkspaceCaseLink).where(WorkspaceCaseLink.brief_id.in_(unseen))
+            ):
+                existing[link.brief_id, link.test_point_id, link.test_case_id] = link
+            loaded.update(unseen)
+    targets = cache[target_key]
     mapping = (getattr(brief, "design", None) or {}).get("mapping", {})
     point_ids = mapping.get(candidate.ref) if mapping else None
-    for point_id in set(point_ids or candidate.snapshot.get("test_point_ids") or []) & allowed:
-        key = (point_id, case.id)
-        if key in cache[existing_key]:
-            cache[existing_key][key].revision_id = case.current_revision_id
-            continue
-        link = WorkspaceCaseLink(
-            brief_id=brief.id,
-            test_point_id=point_id,
-            test_case_id=case.id,
-            revision_id=case.current_revision_id,
-            origin="generated",
-        )
-        db.add(link)
-        cache[existing_key][key] = link
+    for point_id in set(point_ids or candidate.snapshot.get("test_point_ids") or []):
+        for brief_id in targets.get(point_id, []):
+            key = (brief_id, point_id, case.id)
+            if key in existing:
+                existing[key].revision_id = case.current_revision_id
+                continue
+            link = WorkspaceCaseLink(
+                brief_id=brief_id,
+                test_point_id=point_id,
+                test_case_id=case.id,
+                revision_id=case.current_revision_id,
+                origin="generated",
+            )
+            db.add(link)
+            existing[key] = link
 
 
 def _candidate_brief(db, conversation, candidate):

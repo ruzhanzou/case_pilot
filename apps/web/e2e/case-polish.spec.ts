@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCaseView } from "./open-case-view";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -32,6 +33,7 @@ for (const candidateMode of [false, true]) {
       await route.fulfill({ json: data });
     });
     await page.goto("/workbench/collections/alpha");
+    if (candidateMode) await openCaseView(page, "list", "drafts");
     const inspector = page.locator(".principle-inspector");
     await page.getByRole("button", { name: "Show case details", exact: true }).click();
     await inspector.getByRole("button", { name: "Close case details", exact: true }).click();

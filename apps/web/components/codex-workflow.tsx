@@ -65,22 +65,24 @@ export function PreviewPointPlan({ plan, warning, disabled, onConfirm }: {
 
 type Report = NonNullable<Flow["coverage"]>;
 
-function useCoverage(report: Flow["coverage"], selectionVersion: number) {
+function useCoverage(report: Flow["coverage"], selectionVersion: number, projectChanged: boolean) {
   const { pick } = useI18n();
   const names = { covered: pick("Covered", "已覆盖"), partial: pick("Partial", "部分覆盖"),
     missing: pick("Missing", "缺失"), unknown: pick("Clarify", "待确认") };
   const count = report?.points.filter(p => p.status === "partial" || p.status === "missing").length ?? 0;
   const stale = report && report.selection_version !== selectionVersion;
-  const warning = stale ? pick("Selection changed. Reanalyze coverage first.", "选择范围已变化，请先重新分析覆盖缺口。") : "";
+  const warning = report && projectChanged
+    ? pick("Project changed. Reanalyze coverage first.", "项目已变化，请先重新分析覆盖缺口。")
+    : stale ? pick("Selection changed. Reanalyze coverage first.", "选择范围已变化，请先重新分析覆盖缺口。") : "";
   const instruction = pick("Generate only for uncovered points", "只为报告中的缺口补充生成用例");
   return { names, count, warning, instruction };
 }
 
-export function CoveragePlan({ report, selectionVersion, disabled, onGenerate }: {
-  report: Report; selectionVersion: number; disabled: boolean; onGenerate: (instruction: string) => void;
+export function CoveragePlan({ report, selectionVersion, projectChanged, disabled, onGenerate }: {
+  report: Report; selectionVersion: number; projectChanged: boolean; disabled: boolean; onGenerate: (instruction: string) => void;
 }) {
   const { pick } = useI18n();
-  const { names, count, warning, instruction } = useCoverage(report, selectionVersion);
+  const { names, count, warning, instruction } = useCoverage(report, selectionVersion, projectChanged);
   const label = pick("Test points", "测试点");
   return <section className="workspace-test-plan coverage-plan" aria-label={label}>
     <header>
@@ -104,10 +106,10 @@ export function CoveragePlan({ report, selectionVersion, disabled, onGenerate }:
 }
 
 export function CaseActions({ onDismiss, readyMode, requestedCaseCount, onCaseCount, instructions, workspace, disabled, selected, included, onAction,
-  onCommit, onPlaylist, onTask, pending, onMatches, selectionVersion, hasExcel }: {
+  onCommit, onPlaylist, onTask, pending, onMatches, selectionVersion, projectChanged, hasExcel }: {
   onDismiss: () => void; readyMode?: ContextMode; hasExcel: boolean;
   requestedCaseCount?: number; onCaseCount?: (count?: number) => void;
-  instructions: string; workspace: ConversationDto; selectionVersion: number; disabled: boolean; selected: number; included: number;
+  instructions: string; workspace: ConversationDto; selectionVersion: number; projectChanged: boolean; disabled: boolean; selected: number; included: number;
   onAction: (action: WorkbenchAction, content: string) => void;
   onCommit: () => void; onPlaylist: () => void;
   onTask: (id: string, description: string) => void; pending: boolean; onMatches: () => void;
@@ -117,7 +119,7 @@ export function CaseActions({ onDismiss, readyMode, requestedCaseCount, onCaseCo
   const events = flow.events ?? [];
   const report = flow.coverage;
   const last = events.at(-1)?.kind;
-  const { names, count, warning, instruction } = useCoverage(report, selectionVersion);
+  const { names, count, warning, instruction } = useCoverage(report, selectionVersion, projectChanged);
   const fields: Record<string, string> = { title: "标题", steps: "步骤", priority: "优先级",
     module: "模块", case_type: "类型", preconditions: "前置条件", tags: "标签" };
   // These are independent actions. Derive the active group from the last saved receipt.

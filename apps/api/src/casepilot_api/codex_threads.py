@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, select, text, update
 
 from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.database import get_session_factory
@@ -122,7 +122,7 @@ def _digest(value):
                              default=str).encode()).hexdigest()
 
 
-def _authorized_history(bridge, payload, *, after=None):
+def _authorized_history(bridge, payload, *, after=None, content_limit=600):
     """Pair by user boundaries, with at most one final reply per historical turn."""
     conv = bridge.conversation
     message = ConversationMessage
@@ -134,7 +134,7 @@ def _authorized_history(bridge, payload, *, after=None):
     ).limit(HISTORY_ROUNDS).subquery()
 
     query = select(
-        message.role, func.left(message.content, 601), message.status,
+        message.role, func.left(message.content, content_limit + 1), message.status,
         message.message_metadata["workbench_agent"]["agent_turn_status"].astext,
         WorkbenchRun.binding["destination_collection_id"].astext,
         WorkbenchRun.checkpoint["authorized_project_id"].astext,
@@ -143,7 +143,9 @@ def _authorized_history(bridge, payload, *, after=None):
         func.coalesce(WorkbenchRun.checkpoint["codex_documents"],
                       message.message_metadata["request"]["document_ids"]),
         WorkbenchRun.request_id, message.message_metadata["workbench_agent"]["run_id"].astext,
-    ).outerjoin(WorkbenchRun, WorkbenchRun.root_message_id == message.id).where(
+    ).outerjoin(WorkbenchRun, and_(
+        WorkbenchRun.conversation_id == conv.id, WorkbenchRun.root_message_id == message.id,
+    )).where(
         *base, message.role.in_(("user", "assistant")),
         message.created_at >= select(func.min(recent.c.created_at)).scalar_subquery(),
     ).order_by(message.created_at, message.id)
@@ -156,7 +158,7 @@ def _authorized_history(bridge, payload, *, after=None):
     for row in bridge.db.execute(query):
         (role, content, status, outcome, cid, pid, binding, run_status, shared,
          uploads, request_id, reply_id) = row
-        snippet = content if len(content) <= 600 else content[:599] + "…"
+        snippet = content if len(content) <= content_limit else content[:content_limit - 1] + "…"
         if role == "user":
             current = None
             # Detached or superseded material must not re-enter through an old answer.
@@ -176,6 +178,15 @@ def _authorized_history(bridge, payload, *, after=None):
               and (outcome == "completed" or (not current_run and not outcome))):
             current["assistant"] = snippet
     return turns[-HISTORY_ROUNDS:], private
+
+
+def isolated_history(bridge, payload, *, content_limit, message_limit):
+    """Apply the same scope checks before packing standalone Codex messages."""
+    turns, _ = _authorized_history(bridge, payload, content_limit=content_limit)
+    return [
+        {"role": role, "content": text.strip()}
+        for turn in turns for role, text in turn.items() if text.strip()
+    ][-message_limit:]
 
 
 def _file_index(bridge, payload):
@@ -258,7 +269,7 @@ class CollectionThread:
         prior = db.execute(select(
             WorkbenchRun.checkpoint["reference_binding"],
             WorkbenchRun.checkpoint["codex_documents"],
-            WorkbenchRun.created_at,
+            WorkbenchRun.created_at, WorkbenchRun.conversation_id,
         ).where(WorkbenchRun.id == row.last_run_id)).one_or_none()
         if not prior or not prior[0] or prior[1] is None:
             return False
@@ -267,7 +278,16 @@ class CollectionThread:
             sources.get(s["source_id"]) != s for s in prior[0]["sources"]
         ):
             return False
-        self.after = prior.created_at
+        # The native cursor is collection-wide, but each conversation's independent
+        # work is visible only to that conversation until its next successful turn.
+        if prior.conversation_id == self.bridge.conversation.id:
+            self.after = prior.created_at
+        else:
+            self.after = db.scalar(select(func.max(WorkbenchRun.created_at)).where(
+                WorkbenchRun.conversation_id == self.bridge.conversation.id,
+                WorkbenchRun.binding["destination_collection_id"].astext == str(self.collection_id),
+                WorkbenchRun.checkpoint["codex_thread_version"].as_integer() == row.version,
+            ))
         return True
 
     def enrich(self, messages, payload, lifecycle):
@@ -323,14 +343,15 @@ class CollectionThread:
         assert_reference_binding(bridge.db, bridge.account, conv, bridge.reference_binding,
                                  lock=False)
         self.private |= any(item["tool"] not in _SHARED_TOOLS for item in result.tool_results)
+        # Manual reset already reserved a new version. Automatic replacements must
+        # also invalidate every old tab, but only once the native turn is committed.
+        version = self.version + int(self.switch_reason in {"scope", "recovery"})
         bridge.durable_run.checkpoint = {
             **bridge.durable_run.checkpoint,
             "codex_shared": not self.private,
             "codex_documents": sorted(self.documents),
+            "codex_thread_version": version,
         }
-        # Manual reset already reserved a new version. Automatic replacements must
-        # also invalidate every old tab, but only once the native turn is committed.
-        version = self.version + int(self.switch_reason in {"scope", "recovery"})
         changed = bridge.db.execute(update(CollectionCodexThread).where(
             CollectionCodexThread.collection_id == self.collection_id,
             CollectionCodexThread.version == self.version,

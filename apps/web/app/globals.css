@@ -14307,6 +14307,9 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .principle-composer:focus-within { border-color: #8ba99a; box-shadow: 0 0 0 2px #e7efea; }
 .principle-composer > div:last-child { flex-wrap: wrap; gap: 6px; }
 .principle-composer > div:last-child > button[type="submit"] { background: #315f4e; }
+.workbench-draft-conflict summary { cursor: pointer; font-weight: 600; }
+.workbench-draft-conflict p { max-height: min(10rem, 20vh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.principle-composer .workbench-draft-conflict button { max-width: 100%; height: auto; white-space: normal; }
 .principle-composer .workbench-composer-hint { margin: 3px 3px 8px; color: #64748b; font-size: 11px; line-height: 1.5; }
 .workbench-reference-files { margin-bottom: 8px; font-size: 11px; color: #6a7b70; }
 .workbench-reference-files > summary { cursor: pointer; padding: 4px 0; }

@@ -80,7 +80,8 @@ async def test_edit_context_drafts_new_edition_and_preserves_published(sandbox, 
     assert (await client.patch(workspace, json=patch)).is_success
     attach_server(monkeypatch, lambda text, tools: review())
     await post(path + "/messages", context_req("第一版"))
-    await post(workspace + "/context/1/publish", {})
+    scope = {"expected_collection_id": cid, "expected_project_id": None}
+    await post(workspace + "/context/1/publish", scope)
     new_fact = "开启语音提醒"
     detail = "振动两次"
 
@@ -125,7 +126,7 @@ async def test_edit_context_drafts_new_edition_and_preserves_published(sandbox, 
     assert draft["review"]["fact_sources"] == ["answer:1"]
     assert draft["review"]["details"][1] == dict(field="expected", text=detail, source="answer:1")
     assert draft["review"]["details"][0]["source"] == "goal"
-    published = await post(workspace + "/context/2/publish", {})
+    published = await post(workspace + "/context/2/publish", scope)
     assert published["context"]["context_pack"]["published"]
 
 
@@ -242,7 +243,8 @@ async def test_freeform_reuses_only_a_published_pack_read_this_turn(sandbox, mon
     attach_server(monkeypatch, handler)
     await post(send, {"content": "基于当前需求补充用例"})
     assert not (await client.get(f"/conversations/{wid}")).json()["context"]["designs"]
-    await post(workspace + "/context/1/publish", {})
+    scope = {"expected_collection_id": cid, "expected_project_id": None}
+    await post(workspace + "/context/1/publish", scope)
     generated = await post(send, {"content": "基于刚确认的需求补充用例"})
     assert generated["action"]["context_pack_version"] == 1
     assert not (await client.get(f"/collections/{cid}/test-cases")).json()

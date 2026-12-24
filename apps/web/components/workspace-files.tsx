@@ -65,7 +65,8 @@ function FilePreview({ file }: { file: Attachment }) {
     }
   };
   useEffect(() => {
-    if (media || file.status !== "ready") return;
+    // A failed parse can still have a downloadable original. Recheck whether it still exists.
+    if (media || (file.status !== "ready" && file.status !== "failed")) return;
     const controller = new AbortController();
     previewKnowledgeDocument(file.id, controller.signal).then(result => {
       if (!controller.signal.aborted) setPreview(result);

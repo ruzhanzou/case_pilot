@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from casepilot_api.candidate_scope import current_candidates
 from casepilot_api.models import (
@@ -55,6 +55,26 @@ def scope(conv):
 
 def belongs(brief, conv):
     return brief.design and all(brief.design.get(k) == v for k, v in scope(conv).items())
+
+
+def design_scope_filter(conv):
+    return and_(*(WorkspaceTestBrief.design[k].astext == v for k, v in scope(conv).items()))
+
+
+def latest_brief(db, conv, *, lock=False):
+    # Numbering is conversation-wide. Only the active collection/project can
+    # supersede its own design. Native briefs have no design scope.
+    query = (
+        select(WorkspaceTestBrief)
+        .where(
+            WorkspaceTestBrief.conversation_id == conv.id,
+            or_(WorkspaceTestBrief.design.is_(None), design_scope_filter(conv)),
+        )
+        .order_by(WorkspaceTestBrief.version.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return db.scalar(query.with_for_update() if lock else query)
 
 
 def _content(points):
@@ -185,12 +205,7 @@ def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, 
     points, specifications = _design(snapshots, plan, from_context=bool(review))
     provenance = {}
     if redesign:
-        parent = db.scalar(
-            select(WorkspaceTestBrief)
-            .where(WorkspaceTestBrief.conversation_id == conv.id)
-            .order_by(WorkspaceTestBrief.version.desc())
-            .with_for_update()
-        )
+        parent = latest_brief(db, conv, lock=True)
         if (
             not parent
             or not belongs(parent, conv)
@@ -389,6 +404,7 @@ def _revise(db, conv, previous, items):
     )
     _inherit(db, previous, updated, same)
     mark_design_review(conv, updated)
+    return updated
 
 
 def _inherit(db, previous, updated, same):
@@ -412,12 +428,7 @@ def apply_design(db, conv, account, request):
     from casepilot_api.conversations import _new_assistant_message
     from casepilot_api.design_evidence import validate_job
 
-    brief = db.scalar(
-        select(WorkspaceTestBrief)
-        .where(WorkspaceTestBrief.conversation_id == conv.id)
-        .order_by(WorkspaceTestBrief.version.desc())
-        .with_for_update()
-    )
+    brief = latest_brief(db, conv, lock=True)
     if (
         not brief
         or not belongs(brief, conv)
@@ -427,7 +438,7 @@ def apply_design(db, conv, account, request):
     ):
         raise HTTPException(409, "test_brief_version_changed")
     if request.action == "revise":
-        _revise(db, conv, brief, request.points)
+        updated = _revise(db, conv, brief, request.points)
         db.add(
             _new_assistant_message(
                 conv.id,
@@ -438,13 +449,13 @@ def apply_design(db, conv, account, request):
                 metadata={
                     "codex_work": {
                         "type": "test_design",
-                        "version": brief.version + 1,
+                        "version": updated.version,
                         "point_count": len(request.points),
                         "status": "awaiting_confirmation",
                     }
                 },
                 content=(
-                    f"测试设计已更新至 V{brief.version + 1}，"
+                    f"测试设计已更新至 V{updated.version}，"
                     f"共 {len(request.points)} 个测试点，等待确认。"
                 ),
             )
@@ -703,13 +714,7 @@ def observation(db, conv):
             )
         )
     )
-    design = db.scalar(
-        select(WorkspaceTestBrief)
-        .where(
-            WorkspaceTestBrief.conversation_id == conv.id,
-        )
-        .order_by(WorkspaceTestBrief.version.desc())
-    )
+    design = latest_brief(db, conv)
     context = _row(db, conv) if conv.context.get("context_build_enabled") else None
     from casepilot_api.codex_workflow import workflow
 

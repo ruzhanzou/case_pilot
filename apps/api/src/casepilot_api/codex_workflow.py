@@ -20,13 +20,24 @@ from casepilot_api.models import (
     TestCaseRevision,
     WorkspaceCandidate,
 )
+from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
 
 
+def _coverage_in_project(conversation, report):
+    # A legacy report without a project stamp has no verifiable origin, even
+    # when the current conversation has explicitly switched to "no project".
+    project_id = project_binding(conversation).get("id")
+    return "project_id" in report and report["project_id"] == project_id
+
+
 def workflow(conversation):
-    return (
+    flow = (
         (conversation.context or {}).get("codex_flows", {}).get(str(conversation.collection_id), {})
     )
+    if (report := flow.get("coverage")) and not _coverage_in_project(conversation, report):
+        return {key: value for key, value in flow.items() if key != "coverage"}
+    return flow
 
 
 def pending_preview_plan(flow):
@@ -287,6 +298,7 @@ class CoverageSession:
             "observed_count": len(self.observed),
             "partial_search": self.partial or any(not pin["details"] for pin in pins),
             "collection_id": str(conv.collection_id),
+            "project_id": project_binding(conv).get("id"),
             "selection_version": (selection_state(conv) or {}).get("version", 0),
         }
         self.validate(self.report)
@@ -298,9 +310,9 @@ class CoverageSession:
 
     def validate(self, report):
         conv = self.bridge.conversation
-        if report["collection_id"] != str(conv.collection_id) or report["selection_version"] != (
-            selection_state(conv) or {}
-        ).get("version", 0):
+        if (not _coverage_in_project(conv, report)
+                or report["collection_id"] != str(conv.collection_id)
+                or report["selection_version"] != (selection_state(conv) or {}).get("version", 0)):
             raise HTTPException(409, "coverage_scope_changed")
         self.bridge.authorize()
         if report["sources"]:

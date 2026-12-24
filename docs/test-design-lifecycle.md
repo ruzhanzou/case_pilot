@@ -61,11 +61,15 @@ flowchart LR
 
 工作台用集合版本加一作为 Thread 编号。手动新建时立即递增版本，首次发送普通消息时启用。自动切换在新一轮成功提交后递增版本。新 Thread 首条成功的用户消息在 `metadata.codex_thread_switch` 中保存编号 `number` 和原因 `reason`，分别用 `manual`、`scope`、`recovery` 表示手动新建、工作区或资料范围变化、中断恢复。旧页面收到版本冲突后刷新状态并保留草稿，由用户核对后重新提交。
 
+设计版本号在同一会话中连续递增。读取、修订和确认以当前集合和项目范围内的最新设计为准。返回原范围可以继续审阅原设计，其他范围内的设计保留各自的状态。聊天中的旧设计回执只链接到可见的同一版本。
+
+覆盖报告记录分析时的集合、项目、选择版本与用例修订。切换项目后，历史消息保留，当前工作区隐藏其他项目的报告。缺少项目字段的旧报告需要重新分析。若使用失效报告补缺，服务端返回 `409 coverage_scope_changed`。
+
 生成或修订测试点后，工作流以 `test_design` 标记当前待审设计。之前的覆盖分析保留在操作记录中。补充生成后即使刷新页面，也应先看到新设计，确认所选测试点后才产生候选。
 
 普通对话只用历史理解意图。生成或修改时，模型可按需调用 `read_test_points` 和 `read_context`。测试计划中的当前 Codex 设计可通过 `update_test_points` 修订已读取的点。已开启且完整的就绪 Context 可通过 `update_context` 修订规则。两者均需本轮已读取的版本，用户仍需确认设计或发布 Context。正式用例修改、创建清单、创建执行任务各自沿用原有审批。
 
-原生 Thread 不跨不兼容的项目、模型、工具契约或证据范围恢复。加入可兼容的新资料时可续聊，移除、失效或替换原资料后重建。普通续聊只补入期间独立操作的对话。重建最多使用当前会话最近 20 轮内的用户消息和匹配的回复，每条最多 600 个字符。附件索引优先列出近期上传，最多 5 个，仍可以查询更早的有效附件。每轮重新签发证据。压缩、重建均不代表彻底删除服务存储或备份中的内容。
+原生 Thread 不跨不兼容的项目、模型、工具契约或证据范围恢复。加入可兼容的新资料时可续聊，移除、失效或替换原资料后重建。快捷生成与检索也按当前集合、项目、附件和资料权限筛选历史。普通续聊按当前会话在该集合和 Thread 版本上最后一次成功提交的位置补入独立操作。其他会话的发言不推进该位置。重建最多使用当前会话最近 20 轮内的用户消息和匹配的回复，每条最多 600 个字符。附件索引优先列出近期上传，最多 5 个，仍可以查询更早的有效附件。每轮重新签发证据。压缩、重建均不代表彻底删除服务存储或备份中的内容。
 
 ## 接口契约
 
@@ -78,8 +82,8 @@ flowchart LR
 | `POST /workspaces/{id}/codex-thread/compact` | 同样传集合及版本。仅压缩当前可用 Thread，成功后返回原版本。忙碌、过期或已失效时返回 409。无法确认完成时返回 502，客户端不自动重试。 |
 | `POST /conversations/{id}/messages` | 构建用 `workbench_action=build_context` 和 `context_pack_version`，`context_depth` 取 `quick`、`standard`（默认）或 `deep`，独立于 `context_mode`。补充沿用版本，重建附 `context_restart=true`。部分范围须显式传 `context_confirm_partial=true`，设计范围限定为 `verified_scope`。生成动作返回 `test_design`、版本与点数。局部重新设计附 `redesign={version,point_id}`。 |
 | `POST /spaces/{space_id}/dictation` | 当前空间成员提交音频正文，最多 8 MB。`GET /generation-models` 返回 `dictation_available` 和 `dictation_format`。Qwen3-ASR-1.7B 使用 `wav16`（16 kHz、单声道、16 位 PCM WAV，最多两分钟），其他服务使用 `native`（WebM、MP4、Ogg 或 WAV）。返回可编辑的 `text`，不创建消息或附件。 |
-| `POST /workspaces/{id}/context/{version}/reuse?current_version=N` | 开启 Context 后，可在同一账号、项目和集合内沿用已确认版本。无当前版本时传 0。校验引用和权限，版本冲突返回 409。 |
-| `POST /workspaces/{id}/context/{version}/publish` | 发起会话确认 ready 版本。未完成、过期、项目不符或已有更新时拒绝。 |
+| `POST /workspaces/{id}/context/{version}/reuse?current_version=N` | 在请求体中传预期集合和项目，沿用同一账号在此范围内的已确认版本。无当前版本时传 0。校验引用和权限，版本冲突返回 409。 |
+| `POST /workspaces/{id}/context/{version}/publish` | 在请求体中传预期集合和项目，由发起会话确认 ready 版本。未完成、过期或已有更新时拒绝。 |
 | `GET /conversations/{id}` | `context.context_pack` 为可见版本，`context.context_history` 为已发布版本，`context.designs` 含设计历史、测试点、候选与正式覆盖。 |
 | `GET /workspaces/{id}/designs` | 只读投影返回 `designs` 和 `context_history`。客户端逐项比较相邻版本的规则和限制，按每个点固定的 Context 版本列出可能受影响的设计、待采纳候选和有效集合成员。局部重做后仍检查继承点的原始依据。点击测试点可以定位对应设计版本。 |
 | `POST /workspaces/{id}/design` | 传 `collection_id`、`version`。修改用 `action=revise` 与完整 `points`，确认用 `action=confirm` 与非空的 `selected` ID 列表。未知或不可执行的点返回 422，旧设计返回 409。成功返回更新后的会话。 |
@@ -87,7 +91,11 @@ flowchart LR
 | `PATCH /workspace-candidates/{id}` | `base_version` 与 `snapshot` 编辑候选，限制可编辑字段。只改勾选不递增内容版本。 |
 | `POST /workspaces/{id}/candidates/commit` | 工作台传 `expected_collection_id` 锁定目标集合，`candidate_ids` 和 `candidate_versions` 精确对应。重复请求返回既有结果或冲突，不重复入库。版本或引用冲突时 `detail` 返回 `code` 和需核对的 `candidate_ids`。共享依据失效或单批超过 20 条时，保守提示首个冲突批次的已选范围。旧调用方未传集合 ID 时沿用原校验和字符串错误。 |
 
+发布和沿用 Context 时，JSON 请求体必须包含 `expected_collection_id` 和 `expected_project_id`。前者为集合 UUID，后者为页面显示该版本时绑定的项目 ID，未绑定时显式传 `null`。缺字段返回 422。服务端锁定会话后核对范围，集合或项目不符返回 409，保留当前引用和发布历史。
+
 ## 覆盖判定
+
+采纳候选时，正式关联沿后续设计中未变更的测试点逐版传递。某个测试点一旦变更，后续版本沿用同一编号也不会恢复此前的关联。先采纳再修订和先修订再采纳采用相同口径。历史缺失的关联不自动补写，以免恢复已手动解除的关联。
 
 分母为设计内可执行且没有待澄清问题的测试点数，分子为其中至少关联一条有效正式用例的不同测试点数。分母为零显示横线。任一有效关联即「已覆盖」。仅剩核心内容变化的关联为「待复核」，仅剩失效成员为「已失效」，其他点按是否已有候选显示「待采纳」或「未生成」。核心内容由前置条件、有序操作与预期组成，修改标题、优先级、标签可继承。需求版本变更提示可能影响的范围，历史设计保持原依据。
 

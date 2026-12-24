@@ -21,6 +21,7 @@ from casepilot_api.codex_formal_cases import (
     with_asset_batches,
 )
 from casepilot_api.codex_knowledge_mcp import knowledge_mcp_tool
+from casepilot_api.codex_threads import isolated_history
 from casepilot_api.codex_workbench_drafts import CodexCaseDrafts
 from casepilot_api.codex_workbench_runtime import (
     CodexTool,
@@ -287,9 +288,9 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         or (not action and spec.effect == "read" and spec.name.startswith("enterprise_"))
     ]
     shared = design is not None and not action and payload.codex_thread_version is not None
-    history = [] if shared else service._agent_conversation_memory(
-        bridge.db, bridge.conversation.id, limit=MAX_HISTORY_MESSAGES,
-        exclude_message_id=bridge.durable_run.root_message_id,
+    history = [] if shared else isolated_history(
+        bridge, payload, content_limit=service.AGENT_MEMORY_CONTENT_LIMIT,
+        message_limit=MAX_HISTORY_MESSAGES,
     )
     workspace = bridge.initial_observation(compact=True)
     messages = [*compact_history(history), workspace]

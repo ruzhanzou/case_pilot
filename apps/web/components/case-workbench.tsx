@@ -185,6 +185,32 @@ const draftViewKey = (workspace: ConversationDto) => `casepilot.draftView.v1:${w
 const emptyCaseSearch = { collection: "", query: "", priority: "", filters: emptyCaseFilters, tag: "all" as CaseTagFilter };
 const defaultChatWidth = 360;
 
+type DraftEdit = { workspaceId: string; text: string; base: number };
+
+function removeLocalDraft(id: string, text: string, base: number) {
+  try {
+    const key = `casepilot.draft.v2:${id}`;
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (stored && (stored.workspaceId !== id || stored.text !== text || stored.base !== base)) return false;
+    if (stored) sessionStorage.removeItem(key);
+    if (stored || sessionStorage.getItem(`casepilot.draft.v1:${id}`) === text) {
+      sessionStorage.removeItem(`casepilot.draft.v1:${id}`);
+    }
+  } catch { /* Browser storage may be unavailable. */ }
+  return true;
+}
+
+function acknowledgeDraft(workspace: ConversationDto, text: string, base: number, revision: number, active: boolean) {
+  if (!removeLocalDraft(workspace.id, text, base) || active) return;
+  // The response outlived this view. Clear only the submitted revision in its original
+  // collection, without writing the old panel state or refreshing the new conversation.
+  if (workspace.context.draft_text || revision !== base) {
+    void updateWorkspaceState(workspace.id, {
+      expected_collection_id: workspace.collection_id, draft_text: "", draft_base_revision: revision,
+    }).catch(() => { /* Keep the saved draft if its scope or revision changed. */ });
+  }
+}
+
 type SelectionEdit = { id: string } & (
   { targets: ConversationTarget[] } | { sources: { ref: string; version: string }[] }
 );
@@ -432,13 +458,13 @@ export function CaseWorkbench({
   const { transition: scopeTransition, current: scopeRecovery, clear: clearScopeRecovery, run: recoverScope } = useWorkspaceScopeRecovery();
   const [dictating, setDictating] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const pendingDraftEdit = useRef<{ workspaceId: string; text: string; base: number } | null>(null);
+  // A workspace refresh can advance the remote revision without changing the text in this tab.
+  const [promptRevision, setPromptRevision] = useState(0);
+  const pendingDraftEdit = useRef<DraftEdit | null>(null);
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
   const lastDraftWrite = useRef<{ workspaceId: string; from: number; to: number } | null>(null);
-  const editPrompt = (text: string) => {
+  const editPrompt = (text: string, base = promptRevision) => {
     if (workspace && !scopeRecovery.current) {
-      const previous = pendingDraftEdit.current;
-      const base = previous?.workspaceId === workspace.id ? previous.base : Number(workspace.context.draft_revision ?? 0);
       const edit = { workspaceId: workspace.id, text, base };
       pendingDraftEdit.current = edit;
       try { sessionStorage.setItem(`casepilot.draft.v2:${workspace.id}`, JSON.stringify(edit)); } catch { /* Server autosave does not require browser storage. */ }
@@ -486,8 +512,7 @@ export function CaseWorkbench({
   const [editingCandidateId, setEditingCandidateId] = useState("");
   const [editingCase, setEditingCase] = useState<TestCaseDto | null>(null);
   const editingCaseId = editingCase?.id;
-  const formalDirty = useRef(false);
-  const trackFormalEdit = useCallback((dirty: boolean) => { formalDirty.current = dirty; }, []);
+  const [formalDirty, setFormalDirty] = useState(false);
   const [draftViewScope, setDraftViewScope] = useState<string | null>(null);
   const [savingInWorkspace, setSavingInWorkspace] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<
@@ -850,6 +875,9 @@ export function CaseWorkbench({
   const latestPlan = coveragePlan || (previewPlan && flow?.events?.at(-1)?.kind === "preview_points");
   const designs = (workspace?.context.designs as Design[] | undefined) ?? [];
   const latestDesign = designs.at(-1);
+  const reviewableDesigns = designs.filter(row => row.origin !== "native");
+  const designAvailable = (version: number) => latestDesign?.origin !== "native" && reviewableDesigns.some(row => row.version === version);
+  const unavailableDesign = pick("This design is unavailable in the current collection or project.", "当前集合或项目中无法查看此设计。");
   const workspaceTab = taskFocus.tab ?? ((latestPlan || latestDesign?.status === "draft") && !planMessageId ? "plan" : resultVersion ? taskTab : "query");
   const selectedChangeSetId = String(resultVersion?.message.metadata.change_set_id ?? "");
   const loadedTaskChangeSet = activeChangeSet?.id === selectedChangeSetId ? activeChangeSet
@@ -989,10 +1017,10 @@ export function CaseWorkbench({
   const openCaseView = (view: "list" | "map", drafts = reviewingDrafts) => {
     if (drafts !== reviewingDrafts) {
       if (candidateSaving || savingInWorkspace) return;
-      if ((editedCandidate || formalDirty.current) &&
+      if ((editedCandidate || formalDirty) &&
         !window.confirm(pick("Discard unsaved changes?", "放弃当前用例未保存的修改？"))) return;
       setEditingCase(null);
-      formalDirty.current = false;
+      setFormalDirty(false);
       setEditedCandidate(null);
       setEditingCandidateId("");
       setCandidateSaveMessage("");
@@ -1069,18 +1097,21 @@ export function CaseWorkbench({
     }));
     setSelectedTargets(targets);
   }, [pick]);
-  const persistTargetSelection = useCallback((next: typeof selectedTargets) => {
-    if (!workspace) return;
-    const id = workspace.id;
+  // Selection is committed by the PATCH, even if the operation using it later fails.
+  const submitTargetSelection = useCallback(async (edit: SelectionEdit) => {
+    const { id } = edit;
     const navigation = refreshNavigation.current;
     const currentScope = () => navigation.active && navigation === refreshNavigation.current;
-    void selectionSync.submit({ id, targets: next.map(item => item.target) }).then(result => {
-      if (currentScope() && !selectionSync.pending) {
-        setWorkspace(current => current?.id === id ? { ...current, context: { ...current.context, workbench_selection: result.context.workbench_selection } } : current);
-        restoreCanonicalTargets(result);
-      }
-    }).catch(async caught => {
-      if (!currentScope()) return;
+    try {
+      const result = await selectionSync.submit(edit);
+      if (!currentScope() || selectionSync.pending) return null;
+      setWorkspace(current => current?.id === id ? { ...current, context: {
+        ...current.context, workbench_selection: result.context.workbench_selection,
+      } } : current);
+      restoreCanonicalTargets(result);
+      return result;
+    } catch (caught) {
+      if (!currentScope()) return null;
       setError(caught instanceof Error ? caught.message : pick("Selection changed. Review the latest selection.", "选择范围已变化，请检查最新范围。"));
       const current = await getConversation(id).catch(() => null);
       const saved = canonicalSelection(current?.context.workbench_selection);
@@ -1098,8 +1129,14 @@ export function CaseWorkbench({
           selected_targets: current.context.selected_targets,
         } } : previous);
       }
-    });
-  }, [workspace, restoreCanonicalTargets, pick, selectionSync]);
+      throw caught;
+    }
+  }, [restoreCanonicalTargets, pick, selectionSync]);
+  const persistTargetSelection = useCallback((next: typeof selectedTargets) => {
+    if (!workspace) return;
+    void submitTargetSelection({ id: workspace.id, targets: next.map(item => item.target) })
+      .catch(() => { /* The failed edit has already been reported and reconciled. */ });
+  }, [workspace, submitTargetSelection]);
 
   const ensureTargetSelectionSaved = async () => { await selectionSync.wait(); };
 
@@ -1141,21 +1178,27 @@ export function CaseWorkbench({
     setWorkspace(result);
     if (restoredDraftConversationRef.current !== result.id) {
       restoredDraftConversationRef.current = result.id;
-      let localDraft: string | null = null;
-      const draftRevision = Number(result.context.draft_revision ?? 0);
+      const serverText = String(result.context.draft_text ?? "");
+      const revision = Number(result.context.draft_revision ?? 0);
+      let local: DraftEdit | null = null;
       try {
         const stored = JSON.parse(sessionStorage.getItem(`casepilot.draft.v2:${result.id}`) ?? "null");
-        if (typeof stored?.text === "string" && Number.isSafeInteger(stored.base)) {
-          localDraft = stored.text;
-          if (localDraft !== null && stored.base === draftRevision && localDraft !== String(result.context.draft_text ?? "")) {
-            pendingDraftEdit.current = { workspaceId: result.id, text: localDraft, base: stored.base };
-          }
+        if (stored?.workspaceId === result.id && typeof stored.text === "string" &&
+            Number.isSafeInteger(stored.base) && stored.base >= 0) {
+          local = stored;
         } else {
-          localDraft = sessionStorage.getItem(`casepilot.draft.v1:${result.id}`);
+          const legacy = sessionStorage.getItem(`casepilot.draft.v1:${result.id}`);
+          if (legacy !== null) local = { workspaceId: result.id, text: legacy, base: 0 };
         }
       } catch { /* Fall back to the saved server draft. */ }
-      const draft = localDraft ?? String(result.context.draft_text ?? "");
-      setPrompt(draft);
+      if (local?.text === serverText) {
+        removeLocalDraft(result.id, local.text, local.base);
+        local = null;
+      }
+      pendingDraftEdit.current = local;
+      lastDraftWrite.current = null;
+      setPromptRevision(local?.base ?? revision);
+      setPrompt(local?.text ?? serverText);
     }
     const restoredModelId = String(result.context.model_id ?? "");
     if (restoredModelId) setModelId(restoredModelId);
@@ -1497,9 +1540,9 @@ export function CaseWorkbench({
   }, [activeWorkspaceJobId, phase, pick, waitAndRefresh, workspace]);
 
   useEffect(() => {
-    onDirtyChange?.(false);
-    return () => onDirtyChange?.(false);
-  }, [onDirtyChange]);
+    onDirtyChange?.(candidateHasUnsavedChanges || formalDirty);
+  }, [candidateHasUnsavedChanges, formalDirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   useEffect(() => {
     // Opening the playlist composer or sending a message scrolls to the end. The resize
@@ -1534,7 +1577,7 @@ export function CaseWorkbench({
   useEffect(() => {
     const edit = pendingDraftEdit.current;
     if (!workspace || !edit || scopeTransition || edit.workspaceId !== workspace.id || edit.text !== prompt ||
-        prompt === String(workspace.context.draft_text ?? "")) {
+        edit.base !== Number(workspace.context.draft_revision ?? 0) || prompt === String(workspace.context.draft_text ?? "")) {
       return;
     }
     if (promptSaveTimer.current) clearTimeout(promptSaveTimer.current);
@@ -1556,19 +1599,19 @@ export function CaseWorkbench({
           }
           const revision = Number(saved.context.draft_revision ?? 0);
           const ownRevision = edit.base + 1;
-          lastDraftWrite.current = { workspaceId: edit.workspaceId, from: edit.base, to: ownRevision };
           const pending = pendingDraftEdit.current;
           if (revision !== ownRevision || saved.context.draft_text !== edit.text) {
             if (pending?.workspaceId === edit.workspaceId) setError(publicErrorMessage("workspace_draft_changed"));
-          } else if (pending === edit) {
-            pendingDraftEdit.current = null;
-            try {
-              sessionStorage.removeItem(`casepilot.draft.v1:${saved.id}`);
-              sessionStorage.removeItem(`casepilot.draft.v2:${saved.id}`);
-            } catch { /* Keep live state authoritative. */ }
-          } else if (pending?.workspaceId === saved.id && pending.base === edit.base) {
-            pending.base = revision;
-            try { sessionStorage.setItem(`casepilot.draft.v2:${saved.id}`, JSON.stringify(pending)); } catch { /* Keep the unsaved draft in memory. */ }
+          } else {
+            lastDraftWrite.current = { workspaceId: edit.workspaceId, from: edit.base, to: revision };
+            setPromptRevision(revision);
+            if (pending === edit) {
+              pendingDraftEdit.current = null;
+              removeLocalDraft(saved.id, edit.text, edit.base);
+            } else if (pending?.workspaceId === saved.id && pending.base === edit.base) {
+              pending.base = revision;
+              try { sessionStorage.setItem(`casepilot.draft.v2:${saved.id}`, JSON.stringify(pending)); } catch { /* Keep the unsaved draft in memory. */ }
+            }
           }
           setWorkspace(current => current?.id === saved.id && revision >= Number(current.context.draft_revision ?? 0)
             ? { ...current, context: { ...current.context, draft_text: saved.context.draft_text, draft_revision: revision } }
@@ -1702,7 +1745,7 @@ export function CaseWorkbench({
     try {
       const targets: ConversationTarget[] = selectedIds.length ? Array.from({ length: Math.ceil(selectedIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: selectedIds.slice(index * 100, (index + 1) * 100) }))
         : selectedTask.operation ? [{ kind: "previous_result", source_operation_id: selectedTask.operation.id }] : [];
-      await selectionSync.submit({ id: workspace.id, targets });
+      if (!await submitTargetSelection({ id: workspace.id, targets })) return;
       const turn = await sendConversationMessage(workspace.id, {
         enabledToolNames,
         content,
@@ -1735,7 +1778,7 @@ export function CaseWorkbench({
     setEditingCandidateId(edit && candidate ? candidate.id : "");
     setEditedCandidate(null);
     setEditingCase(edit && !candidate ? testCase : null);
-    formalDirty.current = false;
+    setFormalDirty(false);
     setCandidateSaveMessage("");
     onSelectCase(testCase.id);
     if (workspace) {
@@ -1765,7 +1808,7 @@ export function CaseWorkbench({
       if (!keepMapFocus) setInspectorHidden(false);
       return true;
     }
-    if (editedCandidate || (editingCase && formalDirty.current)) {
+    if (editedCandidate || (editingCase && formalDirty)) {
       if (keyboard || keepMapFocus) {
         setCandidateSaveMessage(pick("Save your changes before switching cases.", "请先保存候选修改，再切换用例。"));
         setInspectorHidden(false);
@@ -1808,14 +1851,13 @@ export function CaseWorkbench({
       if (candidateDraft && candidateHasUnsavedChanges) {
         await persistCandidate(candidateDraft);
       }
-      await selectionSync.submit({ id: workspace.id, targets: [target] });
+      if (!await submitTargetSelection({ id: workspace.id, targets: [target] })) return;
       const turn = await sendConversationMessage(workspace.id, {
         enabledToolNames,
         content, modelId: effectiveModelId, scope: "current", intentOverride: "CASE_MODIFY", targetScope: "selected", selectionVersion: selectionSync.version,
         targets: [target], knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       });
       setPolishOpen(false);
-      setSelectedTargets([{ key: JSON.stringify(target), label: selectedCase.title, target }]);
       openReviewPlan(turn.operation_plan?.current_operation_id ?? turn.operation_plan?.operations[0]?.id);
       await refreshWorkspace();
       if (turn.action.job_id) await waitAndRefresh(turn.action.job_id);
@@ -1874,6 +1916,10 @@ export function CaseWorkbench({
     collectionName: selectedCollection?.name,
     disabled: conversationRunning || !workspace || !!effectivePendingOperationId,
   });
+  const editionScope = {
+    expected_collection_id: selectedCollectionId,
+    expected_project_id: (workspace?.context.internal_project as { id?: string } | undefined)?.id ?? null,
+  };
   const savedPack = workspace?.context.context_pack as ContextPack | undefined;
   // New files invalidate the source binding even while the model is awaiting an answer.
   // A different project also invalidates the goal, including any previous rebuild input.
@@ -1910,7 +1956,7 @@ export function CaseWorkbench({
       pendingFiles.length + activeAttachments.length > 0)));
   const contextBusy = dictating || conversationRunning || candidateSaving || uploading;
   const [savingContext, setSavingContext] = useState(false);
-  const workflowDisabled = contextBusy || savingContext || imageBlocked || waitingForFiles;
+  const workflowDisabled = contextBusy || savingContext || selectionPending || imageBlocked || waitingForFiles;
 
   const toggleContext = async () => {
     if (!workspace || savingContext || conversationRunning) return;
@@ -2025,20 +2071,28 @@ export function CaseWorkbench({
     navigateToReview(receipt.id);
   });
 
-  const clearSentDraft = (
+  const clearSentDraft = async (
     id: string, revision: number, presentation: Parameters<typeof updateWorkspaceState>[1],
     isCurrent: () => boolean,
-  ) => readWorkspaceSnapshot(async () => {
-    try {
-      return await updateWorkspaceState(id, {
-        ...presentation, draft_text: "", draft_base_revision: revision,
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || !["workspace_draft_changed", "workbench_destination_changed"]
-        .some(code => error.message === publicErrorMessage(code)) || !isCurrent()) throw error;
-      return getConversation(id);
+  ) => {
+    const saved = await readWorkspaceSnapshot(async () => {
+      try {
+        return await updateWorkspaceState(id, {
+          ...presentation, draft_text: "", draft_base_revision: revision,
+        });
+      } catch (error) {
+        if (!(error instanceof Error) || !["workspace_draft_changed", "workbench_destination_changed"]
+          .some(code => error.message === publicErrorMessage(code)) || !isCurrent()) throw error;
+        return getConversation(id);
+      }
+    }, isCurrent);
+    if (saved && isCurrent() && !pendingDraftEdit.current) {
+      // A conflict leaves the other tab's newer draft intact. Show it after sending ours.
+      setPromptRevision(Number(saved.context.draft_revision ?? 0));
+      setPrompt(String(saved.context.draft_text ?? ""));
     }
-  }, isCurrent);
+    return saved;
+  };
 
   const runShortcut = (workbenchAction: WorkbenchAction, content: string, contextOptions?: ContextOptions) => workflowAction(async () => {
     if (!workspace || imageBlocked) return;
@@ -2050,8 +2104,7 @@ export function CaseWorkbench({
     const consumesDraft = !!prompt.trim();
     if (consumesDraft) pendingDraftEdit.current = null;
     await draftWrites.current;
-    const base = submitted?.workspaceId === workspace.id
-      ? submitted.base : Number(workspace.context.draft_revision ?? 0);
+    const base = promptRevision;
     const saved = lastDraftWrite.current;
     const revision = saved?.workspaceId === workspace.id && saved.from === base ? saved.to : base;
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
@@ -2067,12 +2120,13 @@ export function CaseWorkbench({
       selectionVersion: selectionSync.version,
     }, observer).catch(error => {
       if (consumesDraft && knownWorkspaceId.current === workspace.id && !pendingDraftEdit.current) {
-        pendingDraftEdit.current = submitted;
+        pendingDraftEdit.current = submitted && { ...submitted, base: revision };
       }
       throw error;
     }).finally(() => {
       if (knownWorkspaceId.current === workspace.id) setPendingMessage(null);
     });
+    if (consumesDraft) acknowledgeDraft(workspace, prompt, base, revision, observer.isCurrent?.() !== false);
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
     if (requestedCaseCount && generationMode(workbenchAction) &&
         turn.action.type === "generation" && turn.action.status === "awaiting_review") {
@@ -2081,10 +2135,6 @@ export function CaseWorkbench({
     snapshotClock.current.invalidatePending();
     if (consumesDraft && !pendingDraftEdit.current) {
       setPrompt("");
-      try {
-        sessionStorage.removeItem(`casepilot.draft.v1:${workspace.id}`);
-        sessionStorage.removeItem(`casepilot.draft.v2:${workspace.id}`);
-      } catch { /* The server still owns the saved draft. */ }
       if (!await clearSentDraft(workspace.id, revision, { expected_collection_id: workspace.collection_id },
         () => observer.isCurrent?.() !== false)) return;
     }
@@ -2169,6 +2219,10 @@ export function CaseWorkbench({
   };
 
   const runWorkflowAction = (action: WorkbenchAction, content: string) => {
+    if (action === "fill_gaps" && project.changed) {
+      setError(publicErrorMessage("coverage_scope_changed"));
+      return;
+    }
     const mode = generationMode(action);
     if (!contextEnabled || !mode) return runShortcut(action, content);
     setContextChoice({ scope: contextScope, mode });
@@ -2179,10 +2233,11 @@ export function CaseWorkbench({
   const selectPins = (pins: {ref: string; version: string}[], compose = false) =>
     workflowAction(async () => {
       if (!workspace) return;
-      const result = await selectionSync.submit({
+      const result = await submitTargetSelection({
         id: workspace.id,
         sources: pins.map(({ ref, version }) => ({ ref, version })),
       }).finally(refreshWorkspace);
+      if (!result) return;
       const selection = canonicalSelection(result.context.workbench_selection);
       const rows = workbenchPlaylistCases(selection, selectedCollectionId, cases);
       if (!compose) {
@@ -2242,7 +2297,7 @@ export function CaseWorkbench({
       acknowledgedSelection.items.every(item => item.kind === "asset"),
   });
   const { useSpaceKnowledge, enabledToolNames } = tools;
-  const sendDisabled = dictating || !workspace || selectionSync.pending || candidateSaving || uploading || conversationRunning || waitingForFiles || savingContext ||
+  const sendDisabled = dictating || !workspace || selectionPending || candidateSaving || uploading || conversationRunning || waitingForFiles || savingContext ||
     (inContextMode ? !canStartContext || imageBlocked :
     (filesOnly ? imageBlocked && !codexEnabled : imageBlocked || (!prompt.trim() && !(effectivePendingOperationId && selectedTargets.length))));
 
@@ -2277,9 +2332,7 @@ export function CaseWorkbench({
     // Explicit UI selections are context; the server model resolves the request.
     const structuredTargets = selectedTargets.map((item) => item.target);
     const refinementSourceId = refineSourceId;
-    const unsentDraft = pendingDraftEdit.current;
-    let consumedDraftRevision = unsentDraft?.workspaceId === workspace.id
-      ? unsentDraft.base : Number(workspace.context.draft_revision ?? 0);
+    let consumedDraftRevision = promptRevision;
     let messageAccepted = false;
     let resolvedCaseId = selectedCaseId;
     let resolvedSelections = selectedTargets;
@@ -2290,10 +2343,6 @@ export function CaseWorkbench({
     setCurrentJobId("");
     setProgress(null);
     pendingDraftEdit.current = null;
-    try {
-      sessionStorage.removeItem(`casepilot.draft.v1:${workspace.id}`);
-      sessionStorage.removeItem(`casepilot.draft.v2:${workspace.id}`);
-    } catch { /* Submission must work without browser storage. */ }
     setPrompt("");
     setError("");
     setNotice("");
@@ -2326,6 +2375,7 @@ export function CaseWorkbench({
             selectionVersion: selectionSync.version,
             targets: structuredTargets,
           }, requestObserver);
+      acknowledgeDraft(workspace, prompt, promptRevision, consumedDraftRevision, requestObserver.isCurrent?.() !== false);
       if (requestObserver.isCurrent?.() === false) return;
       messageAccepted = true;
       const switchLabel = threadSwitchLabel(turn.user_message.metadata.codex_thread_switch, pick);
@@ -2445,7 +2495,7 @@ export function CaseWorkbench({
       }
     } catch (caught) {
       if (requestObserver.isCurrent?.() === false) return;
-      if (!messageAccepted) editPrompt(content);
+      if (!messageAccepted) editPrompt(prompt, consumedDraftRevision);
       else await refreshWorkspace().catch(() => undefined);
       if (requestObserver.isCurrent?.() === false) return;
       if (caught instanceof CodexThreadError) return await reportThreadError(caught);
@@ -2909,7 +2959,10 @@ export function CaseWorkbench({
     setError("");
     setNotice("");
     try {
-      await selectionSync.submit({ id: workspace.id, targets: Array.from({ length: Math.ceil(caseIds.length / 100) }, (_, index) => ({ kind: "case" as const, case_ids: caseIds.slice(index * 100, (index + 1) * 100) })) });
+      const targets = Array.from({ length: Math.ceil(caseIds.length / 100) }, (_, index) => ({
+        kind: "case" as const, case_ids: caseIds.slice(index * 100, (index + 1) * 100),
+      }));
+      if (!await submitTargetSelection({ id: workspace.id, targets })) return;
       const turn = await sendConversationMessage(workspace.id, {
         enabledToolNames,
         selectionVersion: selectionSync.version,
@@ -3151,21 +3204,25 @@ export function CaseWorkbench({
         </>;
       }
     }
+    if (workspaceTab === "plan" && taskFocus.design && !designAvailable(taskFocus.design.version)) {
+      return <p role="status">{unavailableDesign}</p>;
+    }
     if (workspaceTab === "plan" && (!planMessageId || taskFocus.tab === "plan")) {
-      if (previewPlan) return <PreviewPointPlan plan={previewPlan} warning={previewWarning}
+      if (previewPlan && !taskFocus.design) return <PreviewPointPlan plan={previewPlan} warning={previewWarning}
         disabled={previewDisabled} onConfirm={numbers => void confirmPreviewPoints(numbers)} />;
-      if (coveragePlan && !taskFocus.design) return <CoveragePlan report={coveragePlan} selectionVersion={acknowledgedSelection?.version ?? 0}
+      if (coveragePlan && !taskFocus.design) return <CoveragePlan report={coveragePlan} projectChanged={project.changed} selectionVersion={acknowledgedSelection?.version ?? 0}
         disabled={workflowDisabled} onGenerate={instruction => void runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"))} />;
     }
-    if (workspaceTab === "plan" && workspace && latestDesign && latestDesign.origin !== "native" && !previewPlan) {
+    if (workspaceTab === "plan" && workspace && latestDesign && latestDesign.origin !== "native" && (!previewPlan || taskFocus.design)) {
       return <DesignReview key={[workspace.id, latestDesign.version, taskFocus.design?.version, taskFocus.design?.point].join(":")}
         initial={taskFocus.design} workspaceId={workspace.id}
-        designs={designs.filter(row => row.origin !== "native")}
+        designs={reviewableDesigns}
         busy={previewDisabled} onLocate={locateWorkspaceCase}
         onRedesign={point => void redesignPoint(point.id)}
         onChange={change => void workflowAction(async () => {
+          const navigationAtSend = panelNavigation.current;
           const result = await readWorkspaceSnapshot(() => changeDesign(workspace.id, selectedCollectionId, latestDesign.version, change));
-          if (!result) return;
+          if (!result || panelNavigation.current !== navigationAtSend) return;
           if (change.action === "confirm") {
             setInspectorHidden(true);
             setCaseSearch(emptyCaseSearch);
@@ -3609,8 +3666,10 @@ export function CaseWorkbench({
                     && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id === parseExecutionProposal(workspace.context.codex_execution_proposal)?.id
                     && <ExecutionProposalConfirmation key={parseExecutionProposal(workspace.context.codex_execution_proposal)?.id}
                       value={workspace.context.codex_execution_proposal} conversationId={workspace.id} busy={conversationRunning} onResolved={refreshWorkspace} />}
-                {result?.type === "test_design" && latestDesign && <button type="button" className="flow-pack" onClick={() => openDesign(Number(result.version))}>
-                  {pick("Review test design", "审阅测试设计")} · V{result.version}</button>}
+                {result?.type === "test_design" && (designAvailable(Number(result.version))
+                  ? <button type="button" className="flow-pack" onClick={() => openDesign(Number(result.version))}>
+                      {pick("Review test design", "审阅测试设计")} · V{result.version}</button>
+                  : <small>V{result.version} · {unavailableDesign}</small>)}
                 {result?.type === "context_pack" && result.version === currentPack?.version &&
                   inContextMode && contextWaiting && currentPack && !pendingMessage && !depthChanged &&
                   <ContextQuestion pack={currentPack} disabled={contextBusy} answer={text => {
@@ -3833,6 +3892,18 @@ export function CaseWorkbench({
               onKeepDrafts={codexThread && mixedReferences && !selectionPending && !savingContext
                 ? () => void selectPins(selectedDraftPins) : undefined}
               onRemove={toggleTarget} onClear={clearTargetSelection} />}
+          {workspace && !conversationRunning && promptRevision !== Number(workspace.context.draft_revision ?? 0) &&
+            <details className="workbench-composer-hint workbench-draft-conflict">
+              <summary>{pick("Draft changed in another window. Autosave paused. Compare drafts.",
+                "其他窗口已更新草稿，已暂停自动保存。展开核对两份内容。")}</summary>
+              <p>{String(workspace.context.draft_text || pick("Empty draft", "空草稿"))}</p>
+              <button type="button" onClick={() => {
+                removeLocalDraft(workspace.id, prompt, promptRevision);
+                pendingDraftEdit.current = null;
+                setPromptRevision(Number(workspace.context.draft_revision ?? 0));
+                setPrompt(String(workspace.context.draft_text ?? ""));
+              }}>{pick("Discard local edits and use this draft", "放弃本地修改并使用此草稿")}</button>
+            </details>}
           <textarea
             onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); void handleFiles(files); } }}
             ref={promptRef}
@@ -3903,7 +3974,7 @@ export function CaseWorkbench({
             <ConversationTools tools={tools} projectPicker={project.picker} disabled={conversationRunning || !workspace}
               reuse={currentCapabilities?.agent ? toolPreferences.reuse : undefined}
               caseActions={hasWorkflow && workspace ? close =>
-                <CaseActions onDismiss={close}
+                <CaseActions onDismiss={close} projectChanged={project.changed}
                   workspace={workspace} instructions={prompt} hasExcel={!!excelCount} selected={selectedIds.size}
                   requestedCaseCount={requestedCaseCount}
                   onCaseCount={codexEnabled ? count => setDraftCount(count ? { scope: contextScope, count } : undefined) : undefined}
@@ -4640,14 +4711,14 @@ export function CaseWorkbench({
             {viewMode === "context" && workspace && <WorkspaceContext
               pack={pack} correcting={correcting} depth={contextDepth} onDepth={changeDepth}
               onReuse={row => void workflowAction(async () => {
-                const updated = await readWorkspaceSnapshot(() => reuseContext(workspace.id, row.version, pack?.version ?? 0));
+                const updated = await readWorkspaceSnapshot(() => reuseContext(workspace.id, row.version, pack?.version ?? 0, editionScope));
                 if (updated) setContextChoice({ scope: contextScope, mode: row.mode });
               })}
-              history={(workspace.context.context_history as ContextPack[] | undefined) ?? []}
+              history={project.changed ? [] : (workspace.context.context_history as ContextPack[] | undefined) ?? []}
               designs={designs}
               onDesign={openDesign}
               onPublish={() => void workflowAction(async () => {
-                if (pack) await readWorkspaceSnapshot(() => publishContext(workspace.id, pack.version));
+                if (pack) await readWorkspaceSnapshot(() => publishContext(workspace.id, pack.version, editionScope));
               })}
               enabled={contextEnabled} used={!!contextUsed} mode={contextMode} disabled={contextBusy || savingContext}
               canStart={canStartContext && !imageBlocked && !waitingForFiles} mcp={useSpaceKnowledge} codex={codexEnabled}
@@ -4886,8 +4957,8 @@ export function CaseWorkbench({
               inline
               testCase={editingCase}
               saving={savingInWorkspace}
-              onDirtyChange={trackFormalEdit}
-              onClose={() => setEditingCase(null)}
+              onDirtyChange={setFormalDirty}
+              onClose={() => { setFormalDirty(false); setEditingCase(null); }}
               onNext={nextEdit ? () => selectCaseRow(nextEdit, true) : undefined}
               onSave={async (input, next) => {
                 const current = cases.find(item => item.id === editingCase.id);
@@ -4905,6 +4976,7 @@ export function CaseWorkbench({
                   if (next && nextEdit) selectCaseRow(nextEdit, true);
                   else {
                     setSelectedCaseId(current.id);
+                    setFormalDirty(false);
                     setEditingCase(null);
                   }
                 } finally {

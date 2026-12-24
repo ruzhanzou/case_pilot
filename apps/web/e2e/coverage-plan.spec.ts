@@ -20,7 +20,7 @@ async function openConversation(page: Page, scenario: "current" | "with-history"
   const selection = { schema_version: 1, version: 3, targets: [], items: [] };
   const events = [{ kind: "coverage", at: "2026-01-01T12:00:00Z", count: points.length }];
   if (scenario === "superseded") events.push({ kind: "search", at: "2026-01-01T12:01:00Z", count: 1 });
-  const coverage = { id: "report", selection_version: selection.version, points, observed_count: 1,
+  const coverage = { id: "report", project_id: null, selection_version: selection.version, points, observed_count: 1,
     partial_search: false, sources: [{ ref: "asset:book", version: "r1", title: source.title }] };
   const flowId = scenario === "other-collection" ? "other" : collection.id;
   // Keep another task more recent than the query so switching to Query actually changes the focused task.
@@ -46,6 +46,7 @@ async function openConversation(page: Page, scenario: "current" | "with-history"
     if (path.endsWith("/auth/me")) data = { id: "user", display_name: "QA",
       spaces: [{ id: "space", name: "图书馆", role: "owner" }] };
     else if (path.endsWith("/generation-models")) data = { workbench_agent_enabled: true,
+      internal_projects: [{ id: "other", name: "其他项目", aliases: [] }],
       models: [{ id: "auto", label: "Auto", provider: "Codex App Server" }], default_model_id: "auto" };
     else if (path.endsWith("/collections")) data = [collection];
     else if (path.endsWith("/collections/books")) data = collection;
@@ -90,6 +91,24 @@ test("restore all test points, keep them across tabs and only submit gaps on con
   await expect.poll(() => submissions).toEqual([expect.objectContaining({
     workbench_action: "fill_gaps", coverage_report_id: "report", selection_version: 3,
   })]);
+});
+
+test("a pending project change blocks using the previous coverage report", async ({ page }) => {
+  const { submissions } = await openConversation(page, "current");
+  const report = page.getByRole("region", { name: "测试点", exact: true });
+  const confirm = report.getByRole("button", { name: /确认并生成草稿/ });
+  const picker = page.getByRole("combobox", { name: "内部项目" });
+  await expect(confirm).toBeEnabled();
+  await picker.selectOption("other");
+  await expect(confirm).toBeDisabled();
+  await expect(report.getByRole("status")).toContainText("项目");
+  const tools = page.getByRole("button", { name: "工具", exact: true });
+  await tools.click();
+  await expect(page.getByRole("button", { name: /补充生成/ })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await picker.selectOption("off");
+  await expect(confirm).toBeEnabled();
+  expect(submissions).toEqual([]);
 });
 
 test("a changed selection keeps the report readable but blocks draft generation", async ({ page }) => {

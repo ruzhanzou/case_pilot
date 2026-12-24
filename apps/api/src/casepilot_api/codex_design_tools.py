@@ -8,7 +8,7 @@ from uuid import uuid4
 from casepilot_agent.contracts import is_vague_test_validation
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import func
 
 from casepilot_api import codex_context_build as context
 from casepilot_api import design_lifecycle as design
@@ -16,7 +16,7 @@ from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.collection_references import assert_reference_binding
 from casepilot_api.context_review import ContextReview, Line, StrictModel
 from casepilot_api.design_evidence import validate_job
-from casepilot_api.models import ContextEdition, WorkspaceTestBrief
+from casepilot_api.models import ContextEdition
 from casepilot_api.schemas import TestCaseCreate
 
 
@@ -222,14 +222,7 @@ class DesignTools:
 
     def _brief(self, version=None, *, lock=False):
         db, conv = self._authorize()
-        query = (
-            select(WorkspaceTestBrief)
-            .where(WorkspaceTestBrief.conversation_id == conv.id)
-            .order_by(WorkspaceTestBrief.version.desc())
-            .limit(1)
-            .execution_options(populate_existing=True)
-        )
-        brief = db.scalar(query.with_for_update() if lock else query)
+        brief = design.latest_brief(db, conv, lock=lock)
         if not brief or not design.belongs(brief, conv) or brief.design["origin"] == "legacy":
             raise HTTPException(409, "test_design_required")
         if version is not None and brief.version != version:

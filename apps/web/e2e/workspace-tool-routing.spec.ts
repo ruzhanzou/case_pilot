@@ -216,3 +216,203 @@ test("closing during a query keeps the reply in chat until its result link is cl
   await link.click();
   await expect(page.getByRole("tab", { name: "查询用例" })).toHaveAttribute("aria-selected", "true");
 });
+
+test("failed polish keeps the acknowledged case visible and selected for the next message", async ({ page }) => {
+  const { requests, workspace, source } = await mockWorkspace(page);
+  await page.route("**/workspaces/conversation/selection", route => {
+    workspace.context.workbench_selection = {
+      schema_version: 1, version: 1, active_collection_id: "books", changed_by: "user",
+      targets: [{ kind: "case", case_ids: ["one"] }],
+      items: [{ ref: "asset:one", kind: "asset", version: "r1", case_id: "one", label: source.title }],
+    };
+    return route.fulfill({ json: workspace });
+  });
+  await page.route("**/conversations/conversation/messages", route =>
+    route.request().postDataJSON().intent_override === "CASE_MODIFY"
+      ? route.fulfill({ status: 503, json: { detail: "Please retry" } }) : route.fallback());
+  await page.goto("/workbench/conversations/conversation");
+  await page.locator(".principle-case-row > button").first().click();
+  await page.locator(".principle-inspector").getByRole("button", { name: "AI 润色" }).click();
+  await page.locator(".case-polish-submit").click();
+  await expect(page.locator(".case-polish-error")).toBeVisible();
+  await page.getByRole("button", { name: "关闭 AI 润色" }).click();
+  await expect(page.getByRole("region", { name: "对话引用" })).toContainText(source.title);
+  await expect(page.locator(".principle-case-row :checked")).toHaveCount(1);
+  const chat = page.getByRole("textbox", { name: "对话消息", exact: true });
+  await chat.fill(question);
+  await chat.press("Enter");
+  await expect.poll(() => requests).toMatchObject([{ selection_version: 1, targets: [{ kind: "case", case_ids: ["one"] }] }]);
+});
+
+async function mockVersionedDraft(page: Page, text: string) {
+  const state = await mockWorkspace(page);
+  const { workspace } = state;
+  Object.assign(workspace.context, { draft_text: text, draft_revision: 2 });
+  await page.route("**/workspaces/conversation", route => {
+    const req = route.request();
+    if (req.method() !== "PATCH" || !("draft_text" in req.postDataJSON())) return route.fallback();
+    const data = req.postDataJSON();
+    if (data.draft_base_revision !== workspace.context.draft_revision) {
+      return route.fulfill({ status: 409, json: { detail: "workspace_draft_changed" } });
+    }
+    Object.assign(workspace.context, { draft_text: data.draft_text, draft_revision: data.draft_base_revision + 1 });
+    return route.fulfill({ json: workspace });
+  });
+  return state;
+}
+
+test("an accepted message clears its saved draft even when the receipt arrives after leaving", async ({ page }) => {
+  const { workspace, requests } = await mockVersionedDraft(page, "已保存待发送");
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/conversations/conversation/messages", async route => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto("/workbench/conversations/conversation");
+  const chat = page.getByRole("textbox", { name: "对话消息", exact: true });
+  await expect(chat).toHaveValue("已保存待发送");
+  const sending = page.waitForRequest("**/conversations/conversation/messages");
+  try {
+    await chat.press("Enter");
+    await sending;
+    await page.locator(".principle-new-conversation").click();
+    await expect(page.locator(".new-conversation__composer")).toBeVisible();
+  } finally { release(); }
+  await expect.poll(() => workspace.context.draft_text).toBe("");
+  await page.goBack();
+  await expect(page.locator(".principle-chat")).toContainText("答复：已保存待发送");
+  await expect(chat).toHaveValue("");
+  expect(requests).toHaveLength(1);
+});
+
+for (const entry of ["message", "shortcut", "discard"]) {
+  test(`resolving a restored draft conflict by ${entry} preserves a newer remote draft`, async ({ page }) => {
+    const { requests, workspace } = await mockVersionedDraft(page, "另一窗口的新草稿");
+    await page.addInitScript(() => sessionStorage.setItem("casepilot.draft.v2:conversation",
+      JSON.stringify({ workspaceId: "conversation", text: "本地未保存的文字", base: 1 })));
+    await page.goto("/workbench/conversations/conversation");
+    const chat = page.getByRole("textbox", { name: "对话消息", exact: true });
+    await expect(chat).toHaveValue("本地未保存的文字");
+    await page.getByText(/展开核对两份内容/).click();
+    await expect(page.locator(".principle-composer details")).toContainText("另一窗口的新草稿");
+    if (entry === "discard") {
+      await page.getByRole("button", { name: "放弃本地修改并使用此草稿" }).click();
+      await expect(chat).toHaveValue("另一窗口的新草稿");
+      expect(requests).toEqual([]);
+      return;
+    }
+    if (entry === "message") await chat.press("Enter");
+    else {
+      await page.getByRole("button", { name: "工具", exact: true }).click();
+      await page.getByRole("region", { name: "用例操作" }).getByRole("button", { name: "需求生成", exact: true }).click();
+    }
+    await expect.poll(() => requests).toMatchObject([{ content: expect.stringContaining("本地未保存的文字") }]);
+    await expect(chat).toHaveValue("另一窗口的新草稿");
+    expect(workspace.context.draft_text).toBe("另一窗口的新草稿");
+  });
+}
+
+test("leaving while send waits for a view save keeps the unsent draft without replaying it", async ({ page }) => {
+  const { requests } = await mockWorkspace(page);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/workspaces/conversation", async route => {
+    if (route.request().method() === "PATCH" && route.request().postDataJSON().active_view === "files") await held;
+    await route.fallback();
+  });
+  await page.goto("/workbench/conversations/conversation");
+  const chat = page.getByRole("textbox", { name: "对话消息", exact: true });
+  const saving = page.waitForRequest(req => req.method() === "PATCH" && req.postDataJSON().active_view === "files");
+  try {
+    await page.locator(".principle-viewbar").getByRole("button", { name: "上传文件", exact: true }).click();
+    await saving;
+    await chat.fill("尚未提交的需求");
+    await chat.press("Enter");
+    await expect(chat).toHaveValue("");
+    await page.locator(".principle-new-conversation").click();
+    await expect(page.locator(".new-conversation__composer")).toBeVisible();
+  } finally { release(); }
+  await page.goBack();
+  await expect(chat).toHaveValue("尚未提交的需求");
+  expect(requests).toEqual([]);
+  await chat.press("Enter");
+  await expect(page.locator(".principle-chat")).toContainText("答复：尚未提交的需求");
+  await page.reload();
+  await expect(chat).toBeEnabled();
+  await expect(chat).toHaveValue("");
+  expect(requests).toHaveLength(1);
+});
+
+function testDesign(version: number) {
+  return { version, status: "draft", origin: "generate", covered: 0, total: 1,
+    points: [{ id: "TP-01", module: "预约", objective: "预约可借图书", trigger: "提交预约", expected: "预约成功",
+      platform: "Web", kind: "功能", risk: "P1", question: "", executable: true, source: "generate",
+      version_source: version, status: "missing", candidates: [], formal: [] }] };
+}
+
+test("historical design receipts link only to a matching visible version", async ({ page }) => {
+  const { workspace } = await mockWorkspace(page);
+  workspace.context.designs = [testDesign(2)];
+  workspace.messages.push(...[1, 2].map(version => ({
+    id: "reply" + version, role: "assistant", intent: "KNOWLEDGE_QA", status: "completed",
+    content: "测试设计 V" + version, target_case_ids: [], citations: [],
+    metadata: { codex_work: { type: "test_design", version, point_count: 1, status: "awaiting_confirmation" } },
+  })));
+  await page.goto("/workbench/conversations/conversation");
+  const current = page.getByRole("button", { name: /审阅测试设计.*V2/ });
+  await expect(current).toBeVisible();
+  await expect(page.getByRole("button", { name: /审阅测试设计.*V1/ })).toHaveCount(0);
+  await current.click();
+  await expect(page.getByRole("region", { name: "设计版本" }).locator("header strong").first()).toContainText("V2");
+});
+
+test("design confirmation respects a manual close and keeps its result accessible in chat", async ({ page }) => {
+  const { workspace, source } = await mockWorkspace(page);
+  const design = testDesign(1);
+  Object.assign(workspace.context, { designs: [design], active_view: "plan" });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/workspaces/conversation/design", async route => {
+    await held;
+    design.status = "confirmed";
+    workspace.context.phase = "candidate_review";
+    workspace.candidates.push({ id: "draft", ref: "codex-batch-1", generation_job_id: "batch", position: 0, version: 1,
+      status: "candidate", included: true, snapshot: { ...source, title: "确认生成的候选" } });
+    workspace.messages.push({ id: "reply", role: "assistant", intent: "KNOWLEDGE_QA", status: "completed",
+      content: "已生成一条候选", target_case_ids: [], citations: [], metadata: {
+        codex_work: { type: "generation", mode: "generate", batch_id: "batch", candidate_ids: ["draft"] },
+      } });
+    await route.fulfill({ json: workspace });
+  });
+  await page.goto("/workbench/conversations/conversation");
+  const sent = page.waitForRequest("**/workspaces/conversation/design");
+  try {
+    await page.getByRole("button", { name: /确认并生成候选/ }).click();
+    await sent;
+    await page.getByRole("button", { name: "关闭工作区", exact: true }).click();
+  } finally { release(); }
+  await expect(page.locator(".principle-chat")).toContainText("已生成一条候选");
+  await expect(page.locator(".principle-canvas")).toBeHidden();
+  await page.getByRole("button", { name: "审阅当前候选" }).click();
+  await expect(page.locator(".principle-canvas")).toContainText("确认生成的候选");
+});
+
+test("shared Context operations identify the collection and project shown with the pack", async ({ page }) => {
+  const { workspace } = await mockWorkspace(page);
+  const pack = { mode: "requirement", status: "ready", version: 2, goal: "图书预约", answers: [], sources: [], pins: [],
+    updated_at: "2026-01-01T12:00:00Z", lookups: [], rounds: 0 };
+  Object.assign(workspace.context, { context_build_enabled: true, context_pack: pack, internal_project: { id: "library", name: "图书馆" },
+    context_history: [{ ...pack, version: 1, published: true }] });
+  await page.route("**/workspaces/conversation/context/**", route => route.fulfill({ json: workspace }));
+  await page.goto("/workbench/conversations/conversation");
+  await page.locator(".principle-viewbar").getByRole("button", { name: "Context", exact: true }).click();
+  const publish = page.waitForRequest("**/context/2/publish");
+  await page.getByRole("button", { name: /确认共享版本 V2/ }).click();
+  const expected = { expected_collection_id: "books", expected_project_id: "library" };
+  expect.soft((await publish).postDataJSON()).toEqual(expected);
+  await page.getByText(/历史版本与差异/).click();
+  const reuse = page.waitForRequest("**/context/1/reuse?current_version=2");
+  await page.getByRole("button", { name: /沿用 V1/ }).click();
+  expect((await reuse).postDataJSON()).toEqual(expected);
+});
