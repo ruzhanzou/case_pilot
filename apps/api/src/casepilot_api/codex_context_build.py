@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from casepilot_agent.context_scope import select_rule_scope
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -38,6 +40,21 @@ from casepilot_api.models import (
 from casepilot_api.workbench_agent import AgentProviderError, FinalAnswer
 from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
+
+
+def _review_issues(exc: ValidationError) -> str:
+    # Model output (including unexpected keys) must not enter logs or repair instructions.
+    schema = ContextReview.output_schema()
+    fields = {k for obj in [schema, *schema["$defs"].values()] for k in obj["properties"]}
+    issues = []
+    for error in exc.errors(include_input=False)[:4]:
+        path = ".".join(str(k) for k in error["loc"] if isinstance(k, int) or k in fields)
+        code = str(error.get("ctx", {}).get("error", ""))
+        if code not in {"duplicate_context_id", "unknown_context_target",
+                        "invalid_context_material", "unknown_context_rule"}:
+            code = error["type"]
+        issues.append(f"{path or 'review'}: {code}")
+    return ", ".join(issues)
 
 
 def _source_ids(mode, answers, sources) -> set[str]:
@@ -686,6 +703,7 @@ class ContextBuilder:
         reason = ""
         searched = {" ".join(row["query"].casefold().split()) for row in self.lookups}
         checked = {row.get("gap") for row in self.lookups}
+        repaired = False
         while True:
             check_cancelled()
             self.charge()
@@ -697,7 +715,36 @@ class ContextBuilder:
                 on_event=observe,
                 on_tool=lambda _: {"error_code": "context_read_only"},
             )
-            review = ContextReview.model_validate_json(turn.text)
+            # A provider may return a summary without the rules it claims to have
+            # verified. Give it one read-only correction in the same thread, within
+            # the existing call budget. Never promote summary text to evidence.
+            can_repair = not repaired and self.rounds < MAX_ROUNDS
+            try:
+                review = ContextReview.model_validate_json(turn.text)
+            except ValidationError as exc:
+                issues = _review_issues(exc)
+                logging.getLogger(__name__).warning("Invalid ContextReview: %s", issues)
+                if not can_repair:
+                    raise
+                problem = f"Invalid review structure ({issues})."
+            else:
+                problem = ""
+                if (can_repair and review.structured and review.verified_scope.strip()
+                        and not review.targets and not review.gaps and not review.question):
+                    problem = "Claimed verified scope with no targets."
+            if problem:
+                repaired = True
+                text = (
+                    f"{problem} Return a corrected complete ContextReview as JSON only. "
+                    "No Markdown or commentary. Use only the "
+                    "original evidence. Populate targets and rules for supported behavior. "
+                    "Use short text, unique IDs and an output material for each observable "
+                    "result. Within each target, input_ids, output_id and reference_ids "
+                    "must point to materials with roles input, output and reference respectively. "
+                    "If evidence is missing, report gaps instead of inventing facts. "
+                    f"Call {self.rounds + 1} of {MAX_ROUNDS}."
+                )
+                continue
             restore_deferred(review, self.skipped_gaps, self.reply_source)
             review = project_review(
                 review, self.goal, self.answers,

@@ -842,3 +842,67 @@ async def test_context_mcp_http_and_redis(sandbox, monkeypatch):  # noqa: F811
         {"title": "主题提醒规则", "locator": "L2", "revision": "v1"},
     ]
     assert "仅现场发言触发提醒" not in json.dumps(pack, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [True, False, "invalid", "links"])
+async def test_incomplete_structured_review_retries_once_before_asking_again(
+    sandbox, monkeypatch, recovered,  # noqa: F811
+):
+    from test_context_rules import fact, transcript
+
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    complete = transcript()
+    complete["rules"][1]["criterion"] = fact("标出双方")
+    incomplete = {**complete, "targets": [], "rules": []}
+    calls = []
+
+    def respond(text, _tool):
+        calls.append(text)
+        if recovered == "invalid" and len(calls) == 1:
+            return {**complete, "rules": [{"id": "R1", "untrusted_key": "untrusted_text"}]}
+        if recovered == "links" and len(calls) == 1:
+            return {**complete, "rules": [{**complete["rules"][0], "output_id": "M1"}]}
+        return complete if recovered and len(calls) > 1 else incomplete
+
+    attach_server(monkeypatch, respond)
+    await post(path + "/messages", context_req("测试会议转写，逐句核对归属，重叠时标出双方"))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert len(calls) == 2
+    assert "targets" in calls[1] and "rules" in calls[1]
+    if recovered == "invalid":
+        assert "rules.0.target_id" in calls[1] and "untrusted" not in calls[1]
+    if recovered == "links":
+        assert "invalid_context_material" in calls[1] and "output_id" in calls[1]
+    assert pack["rounds"] == 2
+    assert pack["status"] == ("ready" if recovered else "waiting")
+    assert pack["review"]["verified_rule_ids"] == (["R1", "R2"] if recovered else [])
+
+
+@pytest.mark.asyncio
+async def test_first_design_uses_supplied_pack_without_redundant_reads(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    _, post, _, _, wid = sandbox
+    send = f"/conversations/{wid}/messages"
+    attach_server(monkeypatch, lambda *_: review())
+    await post(send, context_req("检验主题提醒"))
+    attach_server(monkeypatch, lambda *_: dict(
+        kind="answer", message="需要确认范围", effect="read", receipt_ids=[],
+    ))
+    run = entry.run_codex_workbench
+    requests = []
+
+    def record(**kwargs):
+        requests.append(({tool.name for tool in kwargs["tools"]}, kwargs["instructions"]))
+        return run(**kwargs)
+
+    monkeypatch.setattr(entry, "run_codex_workbench", record)
+    await post(send, {"content": "生成测试点", "workbench_action": "generate",
+                      "context_pack_version": 1})
+    tools, instructions = requests[-1]
+    assert tools.isdisjoint({"read_test_points", "read_context"})
+    assert "stage_case_drafts" in tools
+    assert "rule_ids" in instructions and "read_test_points" not in instructions
+    assert "REQ-1" in instructions and "goal and answers" in instructions

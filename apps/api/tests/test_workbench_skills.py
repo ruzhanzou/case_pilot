@@ -212,3 +212,11 @@ async def test_skill_bound_real_worker_review_and_lifecycle(monkeypatch, ending,
         assert [(await client.get(f"/api/v1/test-cases/{case['id']}")).json()
                 for case in cases] == after
         assert len(provider.observations) == calls
+
+
+def test_planning_skill_preserves_review_with_each_generation_tool():
+    instructions = manifest("plan_test_points")["instructions"]
+    for tool in ("prepare_generation", "stage_case_drafts", "generate_case_drafts"):
+        assert tool in instructions
+    assert "test_point" in instructions
+    assert "human" in instructions

@@ -55,6 +55,14 @@ input method, timing, dependencies, inclusions, impact and explicit exclusions.
 
 ## Identify the test boundary before filling details
 
+Keep the structured review compact. Write the supported targets and rules even
+when one branch needs a question. A narrative summary with empty targets cannot
+be confirmed. Share a target and its output material across rules for the same
+capability where appropriate. Use short phrases for triggers, observations and
+criteria. Do not duplicate them in facts, details, constraints or verified_scope.
+Case counts, batching and review instructions are workflow choices, not product
+rules. Do not expand them into additional targets or materials.
+
 Start from the result the user will check. Work backwards to the capability that
 produces it and the event that reaches that capability. A product or file name alone
 cannot establish that boundary. Distinguish the subject under test from the test data,

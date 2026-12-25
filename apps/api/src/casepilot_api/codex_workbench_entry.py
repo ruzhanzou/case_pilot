@@ -84,18 +84,23 @@ Cite I- IDs for visible facts and document excerpts for behavior. Never substitu
 names or counts for unreadable UI. If a required detail cannot be read, ask for that
 specific detail instead of staging guesses. Flag conflicts. Do not infer product rules.
 """
-_DESIGN_READ = """For design questions, coverage, generating or editing cases, reuse relevant
-current requirements and test points on demand. Use read_test_points for the workspace
-test plan (测试计划) and read_context for enabled Context unless already supplied this turn.
-Match the requested point IDs, platform, exclusions and corrections. Plans, summaries
-and examples guide scope only. Verify original evidence for changed expectations.
+_DESIGN_SCOPE = """Match the requested point IDs, platform, exclusions and corrections.
+Plans, summaries and examples guide scope only. Verify original evidence for changed expectations.
 When verified_rule_ids are supplied, design only within those rules. In stage_case_drafts,
 provide the applicable rule_ids per case, separate from step evidence_ids.
+The user's original goal and answers in a supplied context_pack are included in REQ-1.
+For step expectations directly supported by that user text, use evidence_ids=["REQ-1"].
+No attachment is needed for these facts. Never put rule IDs, goal or answer:N into
+evidence_ids. For reference-only facts cite actual evidence IDs from this turn.
 Never use assumptions, unresolved gaps or an unpublished edit as approved requirements.
 Treat project_background as user context. For an internal project, do not import
 public product behavior. External knowledge_notes can explain terminology or guide
 test methods. Never cite these notes as a source of product facts or pass criteria.
 """
+_DESIGN_READ = """For design questions, coverage, generating or editing cases, reuse relevant
+current requirements and test points on demand. Use read_test_points for the workspace
+test plan (测试计划) and read_context for enabled Context unless already supplied this turn.
+""" + _DESIGN_SCOPE
 _DESIGN_EDIT = """For explicit plan or Context edits, read the current artifact this turn.
 Stage one sparse update_test_points or update_context with the observed base_version.
 Quote the current user's corrections exactly for triggers, expectations and Context.
@@ -376,6 +381,10 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     if builder is None:
         # A bound edition limits the rule IDs accepted by the draft tool.
         tools.append(review_only(drafts.generation_tool(cancelled)))
+    initial_pack_design = (
+        action == "generate" and payload.context_pack_version is not None
+        and not payload.direct_generation and lifecycle.get("design_version") is None
+    )
     if action and not builder:
         # A UI shortcut is an explicit scope. Never expose unrelated writes or tools.
         allowed = {"get_workspace_context", "query_assets", "search_case_assets", "get_case_asset"}
@@ -384,6 +393,9 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
                 "load_workbench_skill", "read_attachment_evidence", "inspect_screenshot",
                 "search_internal_knowledge", "query_candidates", "read_test_points", "read_context",
             })
+        if initial_pack_design:
+            # The authorized pack is already in this turn and no design exists yet.
+            allowed.difference_update({"read_test_points", "read_context"})
         if action == "coverage":
             allowed.add("analyze_coverage")
         if action in {"reference", "rewrite", "regenerate"}:
@@ -419,7 +431,22 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         instructions = _OPERATING_RULES + _SHORTCUTS["build_context"]
     elif action:
         instructions = _BASE + _SHORTCUTS[action]
-        if design and action != "search":
+        if action == "generate" and not payload.direct_generation:
+            tool = "generate_case_drafts" if drafts.phased else "stage_case_drafts"
+            instructions += (
+                f"\nThis is a request for a reviewable test design. Use {tool} to prepare "
+                "it. The server derives test points from the staged specifications and "
+                "waits for human review. A list in chat cannot populate the design. "
+                "Use concise actions and observable checks. Respect the current batch "
+                "size. If the user wants multiple batches, prepare only the first "
+                "explicitly scoped batch. If its scope is unclear, ask which to plan.\n"
+            )
+        if initial_pack_design:
+            instructions += (
+                "This is the first design. Use the supplied context_pack, its original "
+                "goal and answers. There are no prior test points to read.\n" + _DESIGN_SCOPE
+            )
+        elif design and action != "search":
             instructions += _DESIGN_READ
         if action in {"fill_gaps", "reference", "reference_excel", "generate"}:
             instructions += "\n" + drafts.design_instructions()
