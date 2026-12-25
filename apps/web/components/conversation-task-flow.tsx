@@ -10,18 +10,23 @@ type Props = {
   statusLabels: Record<string, string>;
   busy: boolean;
   onResume: (task: WorkspaceTask) => void;
-  onResult: (id: string) => void;
+  onResult?: (id: string) => void;
+  reviewing?: boolean;
 };
 
 /** Conversation owns task orchestration; the workstation owns its artifacts. */
-export function ConversationTaskFlow({ tasks, labels, statusLabels, busy, onResume, onResult }: Props) {
+export function ConversationTaskFlow({ tasks, labels, statusLabels, busy, onResume, onResult, reviewing }: Props) {
   const { pick } = useI18n();
   if (!tasks.length) return null;
   return <section className="conversation-task-flow" aria-label={pick("Task plan and progress", "任务计划与进度")}>
     <ol>{tasks.slice().reverse().map((task) => {
-      const generationReview = task.status === "awaiting_confirmation"
-        && task.operation?.status === "completed"
-        && task.versions?.some((round) => round.message.intent === "CASE_GENERATE");
+      const candidateIds = task.operation?.result.candidate_ids;
+      const generationReview = task.status === "awaiting_confirmation" && (
+        (task.message.intent === "CASE_GENERATE" && (
+          task.workflow?.operation === "generate" || (Array.isArray(candidateIds) && candidateIds.length > 0)
+          || (task.message.metadata.codex_work as { type?: string } | undefined)?.type === "generation"
+        )) || (task.operation?.status === "completed" && task.versions?.some((round) => round.message.intent === "CASE_GENERATE"))
+      );
       const displayIntent = generationReview ? "CASE_GENERATE" : task.message.intent;
       const generationRound = generationReview
         ? task.versions?.find((round) => round.message.intent === "CASE_GENERATE")
@@ -36,10 +41,10 @@ export function ConversationTaskFlow({ tasks, labels, statusLabels, busy, onResu
       const terminalFailure = ["failed", "cancelled", "superseded", "conflict", "not_applied"].includes(task.status);
       const scopeConfirmation = task.message.metadata.modification_confirmation === true;
       const stepIndex = generationReview ? 2 : task.status === "completed" ? steps.length - 1
-        : task.status === "awaiting_confirmation" ? (scopeConfirmation || (task.message.intent === "CASE_GENERATE" && !(task.operation?.result.candidate_ids as string[] | undefined)?.length) ? 0 : 2)
+        : task.status === "awaiting_confirmation" ? (scopeConfirmation || task.message.intent === "CASE_GENERATE" ? 0 : 2)
           : task.status === "running" ? (task.workflow?.operation === "draft_brief" ? 0 : 1) : 0;
       const status = task.waitingOn ? pick("Waiting for previous task", "等待前置任务")
-        : generationReview ? pick("Candidates awaiting review", "候选待评审") : statusLabels[task.status] ?? ({
+        : generationReview ? pick("Candidates awaiting review", "候选待审阅") : statusLabels[task.status] ?? ({
         superseded: pick("Superseded", "已被新方案替代"),
         conflict: pick("Version conflict", "版本冲突"),
     not_applied: pick("Not applied", "未应用"),
@@ -56,9 +61,13 @@ export function ConversationTaskFlow({ tasks, labels, statusLabels, busy, onResu
         {!!plan?.constraints?.length && <p>{pick("Preserve", "约束")}：{plan.constraints.join("；")}</p>}
         <div className="task-workflow" aria-label={pick("Task workflow", "任务工作流")}>{steps.map((label, index) => <div key={label} aria-current={index === stepIndex && !terminalFailure && task.status !== "completed" ? "step" : undefined} data-state={terminalFailure ? "pending" : index < stepIndex || task.status === "completed" ? "done" : index === stepIndex ? "current" : "pending"}><span>{index + 1}</span>{label}</div>)}</div>
         </details>
-        {task.status === "awaiting_confirmation" && <p className="conversation-task-flow__boundary">{pick("Pending changes are previews. Only confirmed changes are saved.", "待确认变更仅为预览，确认后才会保存。")}</p>}
+        {task.status === "awaiting_confirmation" && <p className="conversation-task-flow__boundary">{generationReview
+          ? pick("Only accepted cases are added to the collection.", "候选用例采纳后才会纳入正式集合。")
+          : displayIntent === "CASE_GENERATE"
+            ? pick("Confirm the selected test points to generate draft cases.", "确认选中的测试点后生成候选用例。")
+            : pick("Pending changes are previews. Only confirmed changes are saved.", "待确认变更仅为预览，确认后才会保存。")}</p>}
         <div className="conversation-task-flow__actions">
-          {!["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? "") && <button type="button" onClick={() => onResult(task.id)}>{pick("View result", "查看结果")}</button>}
+          {onResult && !["KNOWLEDGE_QA", "UNRESOLVED"].includes(task.message.intent ?? "") && <button type="button" data-review-open={reviewing} onClick={() => onResult(task.id)}>{pick("View result", "查看结果")}</button>}
           {task.operation && ["failed", "awaiting_target", "queued"].includes(task.status) && !task.waitingOn && <button type="button" disabled={busy} onClick={() => onResume(task)}>{task.status === "failed" ? pick("Retry", "重试任务") : task.status === "queued" ? pick("Continue", "继续任务") : pick("Provide details", "补充信息")}</button>}
         </div>
       </li>;

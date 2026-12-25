@@ -4,7 +4,7 @@ import { ExcelExportButton } from "@/components/excel-export-button";
 import { createExecutionWorkbook, createExecutionSummaryWorkbook, downloadExcel } from "@/lib/excel-export";
 import { draftFromRecord, executionRecordUpdate, type ExecutionRecordDraft } from "@/lib/execution-record-draft";
 import { ExecutionNotes } from "@/components/execution-notes";
-import { PlaylistPicker } from "@/components/playlist-picker";
+import { PlaylistPicker, type PlaylistSeed } from "@/components/playlist-picker";
 import {
   accountLabel,
   closeExecutionRun,
@@ -58,6 +58,7 @@ type ExecutionWorkspaceProps = {
   navigationRequest: {
     id: number;
     mode: "overview" | "create";
+    seed?: PlaylistSeed;
   };
   playlistCreationId?: string;
   linkedRunId?: string;
@@ -115,6 +116,9 @@ export function ExecutionWorkspace({
   const [selectedRecordId, setSelectedRecordId] = useState("");
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDto | null>(null);
   const [createSeedCollectionId, setCreateSeedCollectionId] = useState("");
+  const [seed, setSeed] = useState<PlaylistSeed>();
+  const [playlistDirty, setPlaylistDirty] = useState(false);
+  const leavingAfterSave = useRef(false);
   const [playlistRequestId, setPlaylistRequestId] = useState(0);
   const [description, setDescription] = useState("");
   const [descriptionError, setDescriptionError] = useState("");
@@ -210,12 +214,14 @@ export function ExecutionWorkspace({
   useEffect(() => {
     if (linkedRunId || linkedPlaylistId || navigationRequest.id === 0) return;
     const timer = window.setTimeout(() => {
+      setDescription("");
       if (navigationRequest.mode === "create") {
         setRun(null);
         setSelectedRecordId("");
         setRecordDraft(null);
         setSelectedPlaylist(null);
         setCreateSeedCollectionId(preferredCollectionId || "");
+        setSeed(navigationRequest.seed);
         setPlaylistRequestId((current) => current + 1);
         setDescriptionError("");
         setView("create");
@@ -227,7 +233,7 @@ export function ExecutionWorkspace({
       }
     });
     return () => window.clearTimeout(timer);
-  }, [collections, navigationRequest, preferredCollectionId, linkedRunId, linkedPlaylistId]);
+  }, [navigationRequest, preferredCollectionId, linkedRunId, linkedPlaylistId]);
 
   useEffect(() => {
     let active = true;
@@ -271,6 +277,8 @@ export function ExecutionWorkspace({
         recordDraft.actualResult !== selectedRecord.actual_result ||
         recordDraft.defectRef !== selectedRecord.defect_ref),
   );
+  const creationDirty = view === "create" && (playlistDirty || Boolean(description.trim()));
+  const dirty = recordDraftDirty || creationDirty;
   useEffect(() => {
     if (view !== "detail" || !activeRunId || saving) return;
     let ignored = false;
@@ -304,18 +312,18 @@ export function ExecutionWorkspace({
   ]);
 
   useEffect(() => {
-    onDirtyChange?.(recordDraftDirty);
+    onDirtyChange?.(dirty);
     return () => onDirtyChange?.(false);
-  }, [onDirtyChange, recordDraftDirty]);
+  }, [onDirtyChange, dirty]);
 
   useEffect(() => {
-    if (!recordDraftDirty) return;
+    if (!dirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
+      if (!leavingAfterSave.current) event.preventDefault();
     };
     window.addEventListener("beforeunload", warnBeforeUnload);
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [recordDraftDirty]);
+  }, [dirty]);
 
   const progress = useMemo(() => executionProgress(recordCounts(run?.records ?? [])), [run]);
   const scopedCounts = useMemo(() => recordCounts(scopedRecords), [scopedRecords]);
@@ -347,7 +355,7 @@ export function ExecutionWorkspace({
   };
 
   const startRun = async () => {
-    if (!selectedPlaylist) {
+    if (!selectedPlaylist || playlistDirty) {
       setError(pick("Select or save a Playlist first.", "请先选择或保存一个 Playlist。"));
       return;
     }
@@ -378,6 +386,7 @@ export function ExecutionWorkspace({
         assignee_ids: selectedAssigneeIds,
       });
       if (linkedPlaylistId) {
+        leavingAfterSave.current = true;
         window.location.assign(`/executions/tasks/${result.id}`);
         return;
       }
@@ -697,6 +706,7 @@ export function ExecutionWorkspace({
                 onClick={() => {
                   setSelectedPlaylist(null);
                   setCreateSeedCollectionId("");
+                  setSeed(undefined);
                   setPlaylistRequestId((current) => current + 1);
                   setView("create");
                 }}
@@ -707,8 +717,8 @@ export function ExecutionWorkspace({
           </header>
 
           <section className="execution-task-list" aria-label={pick("Run history", "任务历史")}>
-            <ExecutionRunFilters runs={runHistory} matches={filteredRuns} labels={runStatusLabel}
-              filters={runFilters} onChange={setRunFilters} query={taskQuery} onSearch={setTaskQuery} />
+            {runHistory.length > 0 && <ExecutionRunFilters runs={runHistory} matches={filteredRuns} labels={runStatusLabel}
+              filters={runFilters} onChange={setRunFilters} query={taskQuery} onSearch={setTaskQuery} />}
             {filteredRuns.length === 0 ? (
               <div className="management-empty management-empty--detail">
                 <ClipboardCheck size={30} />
@@ -776,7 +786,17 @@ export function ExecutionWorkspace({
               <button
                 type="button"
                 className="execution-back"
-                onClick={() => linkedPlaylistId ? onLeaveLink?.() : setView("overview")}
+                onClick={() => {
+                  if (creationDirty && !window.confirm(pick(
+                    "Discard this run description and any unsaved Playlist changes?",
+                    "放弃任务描述和尚未保存的 Playlist 修改吗？",
+                  ))) return;
+                  setDescription("");
+                  setDescriptionError("");
+                  setError("");
+                  if (linkedPlaylistId) onLeaveLink?.();
+                  else setView("overview");
+                }}
               >
                 <ArrowLeft size={15} /> {pick("Back to runs", "返回任务列表")}
               </button>
@@ -797,12 +817,14 @@ export function ExecutionWorkspace({
                 spaceId={spaceId}
                 collections={collections}
                 seedCollectionId={linkedPlaylistId ? "" : createSeedCollectionId}
+                seed={seed}
                 initialId={linkedPlaylistId}
                 requestId={playlistRequestId}
                 creationSessionId={playlistCreationId}
                 selectedPlaylistId={selectedPlaylist?.id ?? ""}
                 onSelect={setSelectedPlaylist}
                 onError={setError}
+                onDirtyChange={setPlaylistDirty}
               />
               <label>
                 {pick("Run description *", "任务描述 *")}
@@ -893,7 +915,7 @@ export function ExecutionWorkspace({
             <button
               type="button"
               className="management-button management-button--primary"
-              disabled={loading}
+              disabled={loading || playlistDirty || !selectedPlaylist}
               onClick={() => void startRun()}
             >
               {loading ? (

@@ -64,6 +64,7 @@ test("规划先生成可审阅的测试点，确认后才生成关联草稿", as
   await expect(prompt).toBeVisible();
   const history = page.getByRole("button", { name: "关闭历史对话" }).last();
   if (await history.isVisible()) await history.click();
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   await prompt.fill(hundred ? "请为图书馆预约系统生成100条测试用例，覆盖图书检索、馆藏详情、提交预约、候补排队、取书安排、取消预约、消息提醒、个人预约、借阅资格、馆员管理 10 个模块。每个模块 10 条，先生成100个测试点，确认后再为每个测试点生成一条草稿。" : "为豆包 App 实时语音通话生成测试用例。先生成测试点供我审阅，确认后再生成候选草稿。覆盖麦克风授权、重复呼叫、打断播报、切换耳机、弱网重连、来电中断和结束释放资源。首包音频不超过 800ms，端到端语音响应不超过 1500ms，重连不超过 3 秒。");
   await show("新对话 · 发起测试点规划");
   await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -206,9 +207,9 @@ test("Codex 先分析测试点，审阅后再按缺口生成草稿", async ({ pa
   await page.keyboard.press("Escape");
   await prompt.fill("确认以上测试点。每个缺口各生成 1 条中文候选，写明操作步骤和预期结果，暂不入库。");
   for (const point of report.points) await expect(plan).toContainText(point.point);
-  await plan.getByRole("button", { name: /^确认并生成草稿/ }).hover();
+  await plan.getByRole("button", { name: /^确认并生成候选/ }).hover();
   await show("确认测试点 · 每个缺口生成一条 Draft", 3200);
-  const current = await send(/^确认并生成草稿/, plan);
+  const current = await send(/^确认并生成候选/, plan);
   const drafts = current.candidates;
   save("drafts", drafts.map(d => ({ title: d.snapshot.title, version: d.version, point: d.snapshot.coverage_point, steps: d.snapshot.steps })));
 

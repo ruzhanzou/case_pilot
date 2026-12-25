@@ -26,6 +26,7 @@ async function searchOriginal(page: Page) {
   const saved = async () => (await page.request.get(api + official)).json();
   const url = "/workbench" + chat;
   await page.goto(url);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const prompt = page.getByRole("textbox", { name: "对话消息", exact: true });
   const flow = page.getByRole("region", { name: "用例操作" });
   const tools = page.getByRole("button", { name: "工具", exact: true });
@@ -55,7 +56,7 @@ test("reference a formal case, confirm its design and adopt only the second chat
   await tools.click();
   await flow.getByRole("button", { name: /^参考生成/ }).click();
   const design = page.getByRole("region", { name: "设计版本" });
-  const confirm = design.getByRole("button", { name: /^确认并生成候选/ });
+  const confirm = design.getByRole("button", { name: /^生成候选用例/ });
   await expect(confirm).toBeEnabled();
   expect((await state()).candidates).toHaveLength(0);
   expect(await saved()).toMatchObject([source]);
@@ -140,7 +141,7 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   await expect(page.getByRole("button", { name: "测试设计" })).toHaveAttribute("aria-pressed", "true");
   await click(/^补充生成/);
   const confirmDesign = page.getByRole("region", { name: "设计版本" })
-    .getByRole("button", { name: /^确认并生成候选/ });
+    .getByRole("button", { name: /^生成候选用例/ });
   await expect(confirmDesign).toBeEnabled({ timeout: 60_000 });
   await page.reload();
   await expect(confirmDesign).toBeEnabled();
@@ -199,7 +200,7 @@ test("coverage to reviewed task, navigation, revision and reference generation",
   await openTools();
   await click(/找用例/);
   await click(/^参考生成/);
-  await page.getByRole("button", { name: /^确认并生成候选/ }).click({ timeout: 60_000 });
+  await page.getByRole("button", { name: /^生成候选用例/ }).click({ timeout: 60_000 });
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(1);
 });

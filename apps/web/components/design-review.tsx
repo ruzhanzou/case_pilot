@@ -82,18 +82,17 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
   const writable = design === latest && design.origin !== "legacy";
   const draft = writable && design.status === "draft";
   const points = design.points;
-  const selected = points.filter(p => chosen.includes(p.id));
   const save = (next: Point[]) => onChange({ action: "revise", points: next.map(editable) });
   const names = {
     missing: pick("Not generated", "未生成"), pending: pick("Pending", "待采纳"),
     covered: pick("Covered", "已覆盖"), review: pick("Review", "待复核"), invalid: pick("Invalid", "已失效"),
   };
   const origin = design.origin === "legacy" ? pick("Inferred from historical scenarios", "历史场景推断")
-    : design.context_version ? "Context V" + design.context_version
+    : design.context_version ? pick("Context V", "需求 V") + design.context_version
     : design.origin.startsWith("reference") ? pick("Reference", "参考资料")
     : design.origin === "fill_gaps" ? pick("Coverage gaps", "覆盖补充") : pick("Request", "本轮需求");
   const historyLabel = (row: Design) => row.origin === "legacy" ? pick("Historical scenarios", "历史场景推断")
-    : row.context_version ? "Context V" + row.context_version : row.version === version ? origin : row.origin;
+    : row.context_version ? pick("Context V", "需求 V") + row.context_version : row.version === version ? origin : row.origin;
   const fields = {
     module: pick("Module", "功能模块"), objective: pick("Objective", "验证目标"),
     trigger: pick("Trigger", "触发条件"), expected: pick("Expected behavior", "预期行为"),
@@ -103,6 +102,9 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
   const filters = { module: fields.module, platform: fields.platform, risk: fields.risk, source: pick("Source","来源"), status: pick("Coverage", "覆盖状态") };
   const filterCount = Object.values(filter).filter(Boolean).length;
   const visible = points.filter(p => Object.entries(filter).every(([key, value]) => !value || p[key as keyof Item] === value));
+  const visibleEligible = visible.filter(eligible).map(p => p.id);
+  const selected = visible.filter(p => chosen.includes(p.id));
+  const hiddenSelected = chosen.length - selected.length;
   const current = visible.find(p => p.id === focus) ?? visible[0];
   const modules = [...new Set(visible.map(p => p.module))];
   const singleModule = new Set(points.map(p => p.module)).size === 1;
@@ -123,6 +125,17 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
       risk: base?.risk ?? "P1", platform: current?.platform ?? pick("All", "通用"),
       kind: current?.kind ?? pick("Functional", "功能"), question: "", executable: true });
   };
+  // A filter never changes generation scope. A merge is a local edit and must
+  // only involve the checked results in the current list or map branch.
+  const mergeButton = (rows: Item[]) => <button type="button" disabled={rows.length < 2 || busy || !!edit} onClick={() => {
+    setFocus(rows[0].id);
+    if (map) setDetailsOpen(true);
+    setRemove(rows.slice(1).map(p => p.id));
+    const rules = [...new Set(rows.flatMap(p => p.rule_ids ?? []))];
+    setEdit({...editable(rows[0]), objective:rows.map(p => p.objective).join("、"),
+      rule_ids: rules.length ? rules : undefined,
+      trigger:rows.map(p => p.trigger).join("；"), expected:rows.map(p => p.expected).join("；")});
+  }}>{rows.length < chosen.length ? pick("Merge visible selection", "合并当前所选") : pick("Merge selected", "合并所选")} ({rows.length})</button>;
   const rate = design.total ? Math.round(1000 * design.covered / design.total) / 10 + "%" : "—";
   return <section className={styles.root} aria-label={pick("Design version", "设计版本")}>
     <div className={styles.toolbar}>
@@ -192,11 +205,20 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
       </div>
       {draft && <div className={styles.actions}>
         {!map && <>
-          <button type="button" disabled={busy || !!edit} onClick={() => choose(visible.filter(eligible).map(p => p.id), true)}>{pick("Select all", "全选")}</button>
-          <button type="button" disabled={busy || !!edit} onClick={() => choose(visible.map(p => p.id), false)}>{pick("Clear", "取消全选")}</button>
+          <button type="button" disabled={scope.disabled || visibleEligible.length === selected.length} onClick={() => choose(visibleEligible, true)}>
+            {hiddenSelected > 0 ? pick("Add visible results", "追加当前结果")
+              : filterCount ? pick("Select visible", "全选当前结果") : pick("Select all", "全选")}</button>
+          {hiddenSelected > 0 && visibleEligible.length > 0 &&
+            <button type="button" disabled={scope.disabled} onClick={() => scope.update(new Set(visibleEligible))}>
+              {pick("Select only these", "仅选当前结果")}</button>}
+          <button type="button" disabled={scope.disabled || !chosen.length} onClick={() => scope.update(new Set())}>{pick("Clear all", "取消全选")}</button>
+          {hiddenSelected > 0 && <span className={styles.outside} aria-live="polite">
+            {pick(`${hiddenSelected} selected outside the filter`, `筛选外已选 ${hiddenSelected} 项`)}</span>}
         </>}
         <button type="button" className={styles.primary} disabled={busy || !!edit || !chosen.length}
-          onClick={() => onChange({action:"confirm", selected:chosen})}>{pick("Confirm and generate", "确认并生成候选")} ({chosen.length})</button>
+          onClick={() => onChange({action:"confirm", selected:chosen})}>
+          {hiddenSelected > 0 ? pick("Generate all checked", "按全部勾选生成") : pick("Confirm and generate", "生成候选用例")} ({chosen.length})
+        </button>
       </div>}
     </div>
     <div className={styles.columns} data-map={map || undefined} data-details={(detailsOpen && !!current) || undefined}>
@@ -206,6 +228,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
           points={visible.map(p => mapPoint(p, mode, singleModule ? testTypeBranch(p.kind, pick) : undefined, names[p.status]))}
           onLocate={edit ? undefined : onLocate} activePointKey={current?.id ?? ""}
           onInspect={id => { if (!edit) { setFocus(id); setDetailsOpen(true); } }}
+          selectionAction={draft && mode === 0 ? keys => mergeButton(selected.filter(p => keys.has(p.id))) : undefined}
           scope={draft ? scope : undefined} />
       </div> : <div className={styles.list}>
         {modules.map(module => <details key={module} open>
@@ -232,6 +255,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
           if (!next.some(p => p.id === edit.id)) next.push(edit);
           save(next);
         }}>
+          {remove.length > 0 && <p>{pick("Merging test points", "将合并测试点")} · {[edit.id, ...remove].join(", ")}</p>}
           {Object.entries(fields).map(([key,label]) => <label key={key}>{label}
             {key === "risk" ? <select value={edit.risk} onChange={e => setEdit({...edit, risk:e.target.value})}>
               {["P0","P1","P2","P3"].map(r => <option key={r}>{r}</option>)}</select>
@@ -246,7 +270,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
           <div className={styles.row}><b>{current.id}</b><span data-status={current.status}>{names[current.status]}</span></div>
           <h3>{current.objective}</h3>
           {mode === 0 && <><small>{current.platform} · {current.kind} · {current.risk} · V{current.version_source}
-              {current.context_source ? " / Context V" + current.context_source : ""}</small>
+              {current.context_source ? pick(" / Context V", " / 需求 V") + current.context_source : ""}</small>
             {!!current.rule_ids?.length && <p>{pick("Context rules", "关联规则")} · {current.rule_ids.join(", ")}</p>}
             <h4>{fields.trigger}</h4><p>{current.trigger}</p><h4>{fields.expected}</h4><p>{current.expected}</p>
             {current.question && <p>{fields.question} · {current.question}</p>}</>}
@@ -263,13 +287,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
             <button type="button" onClick={() => { setRemove([]); setEdit(editable(current)); }}>{pick("Edit point","编辑测试点")}</button>
             <button type="button" onClick={() => add()}>{pick("Add","新增")}</button>
             <button type="button" onClick={() => add(current)}>{pick("Split","拆分")}</button>
-            {(!map || draft) && <button type="button" disabled={selected.length < 2 || busy} onClick={() => {
-              setRemove(selected.slice(1).map(p => p.id));
-              const rules = [...new Set(selected.flatMap(p => p.rule_ids ?? []))];
-              setEdit({...editable(selected[0]), objective:selected.map(p => p.objective).join("、"),
-                rule_ids: rules.length ? rules : undefined,
-                trigger:selected.map(p => p.trigger).join("；"), expected:selected.map(p => p.expected).join("；")});
-            }}>{pick("Merge selected","合并所选")}</button>}
+            {!map && mergeButton(selected)}
             <button type="button" disabled={busy || points.length < 2} onClick={() => save(points.filter(p => p !== current))}>{pick("Delete","删除")}</button>
             <button type="button" disabled={busy} onClick={() => onRedesign(current)}>{pick("Redesign point","重新设计此点")}</button>
           </div>}

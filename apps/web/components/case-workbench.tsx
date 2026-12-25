@@ -58,15 +58,14 @@ import { createJobObserverGuard, createWorkspaceSnapshotClock, refreshCurrentWor
 import { useWorkspaceScopeRecovery, WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
 import {
-  composerTools, ConversationTools, toolCapabilities, type ToolCapabilities, type ToolPreferences,
+  composerTools, ConversationTools, PlanSwitch, toolCapabilities, type ToolCapabilities, type ToolPreferences,
 } from "@/components/conversation-tools";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { CollectionProposalConfirmation } from "@/components/collection-proposal-confirmation";
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { ConversationCandidates } from "@/components/conversation-candidates";
-import { ConversationReview } from "@/components/conversation-review";
 import { canonicalSelection, createSelectionQueue, legacySelectionTargets } from "@/lib/workbench-selection";
-import { appliedToTargets, rememberReviewSelection, restoreReviewSelection, selectedReviewDecision } from "@/lib/workbench-review";
+import { appliedToTargets, needsReviewDecision, rememberReviewSelection, restoreReviewSelection, selectedReviewDecision } from "@/lib/workbench-review";
 import { ConversationTaskFlow } from "@/components/conversation-task-flow";
 import { WorkspacePlaylists } from "@/components/workspace-playlists";
 import { aiReviewCandidates, candidateReviewGroups } from "@/lib/candidate-generation-review";
@@ -150,7 +149,6 @@ import {
   List,
   Layers3,
   LoaderCircle,
-  MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -237,7 +235,6 @@ type CaseWorkbenchProps = {
   onWorkspaceScopeChanged: (workspace: ConversationDto, isCurrent: () => boolean) => Promise<boolean>;
   onImportExcel: (request: AttachmentImport) => void;
   onOpenLibrary: () => void;
-  onNewConversation: () => void;
   onContinueInNewConversation: (
     operationId: string,
     collectionId: string,
@@ -438,7 +435,6 @@ export function CaseWorkbench({
   onImportExcel,
   onCollectionsChanged,
   onWorkspaceScopeChanged,
-  onNewConversation,
   onContinueInNewConversation,
   onCancelOperation,
   onOpenHistory,
@@ -699,6 +695,7 @@ export function CaseWorkbench({
   const rawExecutionProposal = workspace?.context.codex_execution_proposal;
   const proposal = parseExecutionProposal(rawExecutionProposal);
   const codexEnabled = models.some(model => model.provider === "Codex App Server");
+  const directGeneration = !!currentCapabilities?.directGeneration && !toolPreferences.plan.enabled;
   const flow = workspace && workspaceFlow(workspace);
   const manualPlaylist = proposal?.kind === "playlist" && proposal.status === "pending" &&
     (rawExecutionProposal as { source?: string } | null)?.source === "workbench";
@@ -900,6 +897,8 @@ export function CaseWorkbench({
   const commitBlocked = conversationRunning || adoptionPending || candidateHasUnsavedChanges || candidateSaving;
   const selectedCandidatesNeedReview = candidates.some(candidate => candidate.included && pendingCandidateRefs.includes(candidate.ref));
   const selectedScopeChanged = taskScopeChanged(selectedTask, cases);
+  const showMutationNotice = activeMutationTask && activeMutationTask.status !== "awaiting_target" &&
+    (viewMode !== "plan" || selectedTask?.id !== activeMutationTask.id) && !planningPreview;
   useEffect(() => {
     if (!selectedChangeSetId) return;
     let cancelled = false;
@@ -2053,7 +2052,7 @@ export function CaseWorkbench({
     : workspace?.context.internal_project || project.changed
     ? pick("The project changed. Review the project requirements first.", "项目已变化，请先核对项目需求。")
     : workspace?.context.context_build_enabled
-    ? pick("Turn off context preparation to use this chat preview.", "如需沿用对话草案，请先关闭准备上下文。") : "";
+    ? pick("Turn off context preparation to use this chat preview.", "如需沿用对话草案，请先关闭「先梳理需求」。") : "";
   const previewDisabled = contextBusy || savingContext || selectionPending || candidateHasUnsavedChanges;
   const confirmPreviewPoints = (pointNumbers?: number[]) => workflowAction(async () => {
     if (!workspace || !previewPlan || previewDisabled || previewWarning ||
@@ -2114,6 +2113,8 @@ export function CaseWorkbench({
       enabledToolNames,
       codexThreadVersion: codexThread?.version,
       internalProjectId: project.choice,
+      directGeneration: directGeneration && !contextOptions?.redesign &&
+        ["generate", "reference", "reference_excel", "fill_gaps"].includes(workbenchAction),
       content, workbenchAction, requestedCaseCount, modelId: effectiveModelId, scope: "current",
       contextOptions: contextOptions?.contextPackVersion === undefined
         ? contextOptions : { ...contextOptions, contextScope: editionScope },
@@ -2172,7 +2173,7 @@ export function CaseWorkbench({
     if (contextEnabled && (!contextReady || contextMode !== "requirement")) {
       openContext();
       setError(pick("Finish the requirements context before redesigning this point.",
-        "请先在 Context 里完成需求梳理，再重新设计此测试点。"));
+        "请先完成需求梳理，再重新设计此测试点。"));
       return;
     }
     const [point] = matches;
@@ -2202,14 +2203,18 @@ export function CaseWorkbench({
       openContext();
       return;
     }
-    const supplemental = contextEnabled && pendingFiles.length && sameMode && pack.rebuild_input
-      ? [pack.rebuild_input, prompt.trim()].filter(Boolean).join("\n")
-      : prompt.trim();
     const original = restart && sameMode && pack.goal
       ? [pack.goal, ...pack.answers.map(row => row.answer)].join("\n") : "";
-    const instruction = finishEarly ? pick("Design confirmed scope only.", "仅设计已明确范围。") :
+    // A restart clears the server's previous goal and answers. A depth change
+    // keeps them with this draft. For stale files only replay server-approved input.
+    const previous = contextEnabled && pendingFiles.length && sameMode
+      ? pack.rebuild_input : depthChanged ? original : "";
+    const supplemental = [previous, prompt.trim()].filter(Boolean).join("\n");
+    const instruction = finishEarly ? directGeneration
+      ? pick("Draft cases for the confirmed scope only.", "仅按已明确范围生成候选。") : pick("Design confirmed scope only.", "仅设计已明确范围。") :
       supplemental || original || (readyMode === mode
-      ? pick("Generate drafts using this context.", "按当前 Context Pack 生成待审用例。")
+      ? directGeneration ? pick("Draft cases from these requirements.", "确认需求并生成候选。")
+        : pick("Generate test points from these requirements.", "确认需求并生成测试点。")
       : mode === "requirement" ? pick("Use the attached requirements.", "依据所附需求生成待审用例。")
       : mode === "excel" ? pick("Draft cases from the Excel examples.", "参考 Excel 生成新用例。")
       : pick("Draft cases from selected examples.", "参考选中用例生成新用例。"));
@@ -2368,6 +2373,7 @@ export function CaseWorkbench({
         : await sendConversationMessage(workspace.id, {
             enabledToolNames,
             codexThreadVersion: codexThread?.version,
+            directGeneration,
             preferExistingAssets: currentCapabilities?.agent && toolPreferences.reuse.enabled,
             internalProjectId: project.choice,
             content,
@@ -2934,13 +2940,6 @@ export function CaseWorkbench({
     }
   };
 
-  const applySelectedReview = async () => {
-    if (!selectedTaskChangeSet || historicalVersion || selectedScopeChanged || conversationRunning) return;
-    const { fields, refs } = selectedReviewDecision(selectedTaskChangeSet, acceptedFields);
-    if (!refs.length) return;
-    return applyChangeSet(fields, refs);
-  };
-
   const rejectChangeSet = async () => {
     if (!selectedTaskChangeSet || !["ready", "no_changes"].includes(selectedTaskChangeSet.status) || historicalVersion || staleReviewScope || conversationRunning) return;
     setBusy(true);
@@ -3347,6 +3346,9 @@ export function CaseWorkbench({
               </div>
             )}
             {messages.map((message) => {
+            // An unbound collection picker is obsolete once this chat is in its workspace.
+            if (workspace?.collection_id && message.role === "assistant" &&
+                Array.isArray(message.metadata.collection_candidates) && "allow_create_collection" in message.metadata) return null;
             const result = message.metadata.codex_work as { type?: string; version?: number } | undefined;
             const revisionIds = draftRevisionIds(result);
             const editedCase = revisionIds.length === 1 ? candidateCases.find(item => item.id === revisionIds[0]) : undefined;
@@ -3369,6 +3371,14 @@ export function CaseWorkbench({
                 : persistedStages).filter(stage => !isLiveWorkflow || stage.stage !== progress?.name);
             const report = message.metadata.analysis_report as CaseReviewReport | undefined;
             const conversationTask = tasks.find((task) => task.messageIds.includes(message.id));
+            const hasReviewNotice = Boolean(conversationTask && (
+              activeMutationTask ? showMutationNotice && activeMutationTask.id === conversationTask.id
+                : activeChangeSet && message.metadata.change_set_id === activeChangeSet.id
+            ));
+            const reviewingThisTask = !workspaceClosed && viewMode === "plan" && workspaceTab === "review" &&
+              selectedTask?.id === conversationTask?.id && !!conversationTask && !resultReadOnly &&
+              (showCandidatePane ? batch.length > 0 : showTaskChangeSet);
+            const hasTaskFlow = conversationTask?.message.id === message.id && !result && !message.metadata.workbench_agent;
             const querySnapshots = message.intent === "CASE_QUERY" && conversationTask?.message.id === message.id ? conversationTask.operation?.result.query_cases as TestCaseDto[] | undefined : undefined;
             const artifactVersion = Number(message.metadata.brief_version ?? 0);
             const reviewingPlan = artifactOpen && !planningPreview && selectedBrief?.version === artifactVersion;
@@ -3418,7 +3428,7 @@ export function CaseWorkbench({
               >
                 <span>
                   {message.role === "assistant" && contextOperations.has(String(message.metadata.operation_id))
-                    ? pick("Context Prepare", "准备上下文") : messageLabel(
+                    ? pick("Clarify requirements", "梳理需求") : messageLabel(
                     message.role,
                     message.intent,
                     message.metadata,
@@ -3642,12 +3652,12 @@ export function CaseWorkbench({
                   <PlanningReviewPanel key={`${workspace.id}:${activeBrief.version}`} workspaceId={workspace.id} version={activeBrief.version}
                     planning={activeBrief.content.planning} onApplied={() => void refreshWorkspace()} />}
                 {isAdoptionReceipt && <AdoptionActions message={message} collection={selectedCollection} onOpenLibrary={onOpenLibrary} />}
-                {conversationTask && !isAdoptionReceipt && !message.metadata.space_catalog && message.role === "assistant" && !["KNOWLEDGE_QA", "UNRESOLVED"].includes(message.intent ?? "") && !hasAnalysisReport && !querySnapshots && !message.metadata.case_query && message.metadata.artifact_type !== "test_brief" && !message.metadata.workstation_task_id && (
+                {conversationTask && !hasTaskFlow && !hasReviewNotice && !result && !isAdoptionReceipt && !message.metadata.space_catalog && message.role === "assistant" && !["KNOWLEDGE_QA", "UNRESOLVED"].includes(message.intent ?? "") && !hasAnalysisReport && !querySnapshots && !message.metadata.case_query && message.metadata.artifact_type !== "test_brief" && !message.metadata.workstation_task_id && (
                   <button type="button" className="principle-artifact-link" onClick={() => navigateToReview(message.id)}>
                     <Sparkles size={14} />{pick("View case result", "查看用例结果")}
                   </button>
                 )}
-                {Boolean(message.metadata.workstation_task_id) && <button type="button" className="principle-artifact-link" onClick={() => navigateToReview(String(message.metadata.workstation_task_id))}>{pick("Go to workstation review", "前往工作区审阅")}</button>}
+                {!hasReviewNotice && Boolean(message.metadata.workstation_task_id) && <button type="button" className="principle-artifact-link" onClick={() => navigateToReview(String(message.metadata.workstation_task_id))}>{pick("Go to workstation review", "前往工作区审阅")}</button>}
                 {!reviewingPlan && !reviewingScope && message.role === "assistant" && message.metadata.artifact_type === "test_brief"
                   && approvalMessage && message.id === approvalMessage.id && activeBrief?.status === "draft"
                   && !assetSelection && !blockingQuestions.length && activeBrief.content.generation_strategy !== "select"
@@ -3658,9 +3668,12 @@ export function CaseWorkbench({
                       onClick={() => void confirmBriefAndGenerate(activeBrief.version)}
                     >{pick(`Confirm V${activeBrief.version} & generate`, `确认 V${activeBrief.version} 并生成候选`)}{scopeCount}</button></div>
                   </div>}
-                {conversationTask?.message.id === message.id && !result && !message.metadata.workbench_agent && <ConversationTaskFlow tasks={[conversationTask]} labels={localizedIntentLabels} statusLabels={localizedOperationStatusLabels} busy={conversationRunning} onResume={(task) => void resumeTask(task)} onResult={navigateToReview} />}
-                {conversationTask?.message.id === message.id && conversationTask.id === selectedTask?.id && selectedTaskChangeSet && !historicalVersion && !staleReviewScope && !selectedScopeChanged && <ConversationReview changeSet={selectedTaskChangeSet} selection={acceptedFields} busy={conversationRunning} onApply={applySelectedReview} onInspect={() => navigateToReview(conversationTask.id)} />}
-                {conversationTask?.message.id === message.id && !message.metadata.codex_work && !["failed", "cancelled", "superseded", "not_applied"].includes(conversationTask.status) && <ConversationCandidates conversation={workspace}
+                {hasTaskFlow && <ConversationTaskFlow tasks={[conversationTask]} labels={localizedIntentLabels}
+                  reviewing={reviewingThisTask}
+                  statusLabels={localizedOperationStatusLabels} busy={conversationRunning} onResume={(task) => void resumeTask(task)}
+                  onResult={hasReviewNotice || message.metadata.workstation_task_id || message.metadata.artifact_type === "test_brief"
+                    || isAdoptionReceipt || querySnapshots || message.metadata.case_query || hasAnalysisReport ? undefined : navigateToReview} />}
+                {workspaceClosed && conversationTask?.message.id === message.id && !message.metadata.codex_work && !["failed", "cancelled", "superseded", "not_applied"].includes(conversationTask.status) && <ConversationCandidates conversation={workspace}
                   candidates={candidatesForTask(conversationTask, workspace).flatMap(item => {
                     const current = candidates.find(candidate => candidate.id === item.id);
                     return current?.included && !pendingCandidateRefs.includes(current.ref) ? [current] : [];
@@ -3685,12 +3698,12 @@ export function CaseWorkbench({
                   <button type="button" className="principle-artifact-link" onClick={() => {
                     setContextChoice({ scope: contextScope, mode: pack.mode });
                     openContext();
-                  }}><Layers3 size={14} />{pick("View Context Pack", "查看 Context Pack")} · v{pack.version}</button>}
+                  }}><Layers3 size={14} />{pick("Review requirements", "查看需求梳理")} · v{pack.version}</button>}
                 {message.intent === "CASE_QUERY" && message.role === "assistant" && !querySnapshots &&
                   !!queryReceipt(message.metadata.case_query, workspace?.collection_id) && <button type="button" className="principle-artifact-link"
                     onClick={() => navigateToReview(message.id)}><List size={14} />{pick("View results", "查看查询结果")}</button>}
                 {result?.type === "generation" && candidates.length > 0 &&
-                  <button type="button" className="principle-artifact-link" onClick={() => {
+                  <button type="button" className="principle-artifact-link" data-review-open={reviewingThisTask && !editedCase} onClick={() => {
                     if (!editedCase && conversationTask?.message.intent === "CASE_GENERATE") {
                       navigateToReview(conversationTask.id);
                       return;
@@ -3730,6 +3743,9 @@ export function CaseWorkbench({
                 )}
             {workspace && workspace.collection_id === selectedCollection.id && <div
               className="chat-extras" hidden={pendingMessage !== null}>
+              {!codexEnabled && currentCapabilities?.directGeneration && <div className="flow-heading">
+                <PlanSwitch preference={toolPreferences.plan} disabled={conversationRunning} />
+              </div>}
               {hasWorkflow && codexEnabled && <div className="flow-heading">
                 {requestedCaseCount !== undefined && <small>
                   {pick(`Next generation · ${requestedCaseCount} new drafts`, `下次生成 · 新增 ${requestedCaseCount} 条候选`)}
@@ -3742,12 +3758,16 @@ export function CaseWorkbench({
                     {pick("From files", "用附件生成")}
                   </button>}
                 {inContextMode && currentPack && <button type="button" className="flow-pack" onClick={openContext}>
-                  {contextWaiting ? pick("Needs input", "待补充") : contextReady ? "Pack v" + currentPack.version : pick("Rebuild", "需重建")}
+                  {depthChanged ? pick("Review depth change", "查看新深度")
+                    : contextWaiting ? pick("Needs input", "待补充") : contextReady ? pick("Pack v", "需求 V") + currentPack.version : pick("Rebuild", "需重建")}
                 </button>}
-                {contextEnabled && <DepthPicker value={contextDepth} change={changeDepth}
-                  disabled={contextBusy || savingContext} compact />}
-                <ContextSwitch enabled={contextEnabled}
-                  disabled={contextBusy || savingContext} onToggle={() => void toggleContext()} />
+                <PlanSwitch preference={toolPreferences.plan} disabled={workflowDisabled || savingContext} />
+                <div className="flow-clarify">
+                  <ContextSwitch enabled={contextEnabled}
+                    disabled={contextBusy || savingContext} onToggle={() => void toggleContext()} />
+                  {contextEnabled && <DepthPicker value={contextDepth} change={changeDepth}
+                    disabled={contextBusy || savingContext} compact />}
+                </div>
               </div>}
               {hasWorkflow && flow && <CaseActionReceipts flow={flow} />}
               {proposal?.kind === "execute_task" && proposal.status === "pending" &&
@@ -3794,14 +3814,17 @@ export function CaseWorkbench({
           </div>
         </div>
 
-        {activeMutationTask && activeMutationTask.status !== "awaiting_target" && (viewMode !== "plan" || selectedTask?.id !== activeMutationTask.id) && !planningPreview && <div className="principle-change-set-link" role="status" data-testid="active-mutation-task-notice">
+        {showMutationNotice && <div className="principle-change-set-link" role="status" data-testid="active-mutation-task-notice">
           <span>{pick("This task is still open. Further edits stay here until you accept or abandon it. Queries are separate tasks.", "当前任务尚未结束，后续修改将继续此任务；查询会单独建立任务。请在工作区完成采纳或放弃，之后才可开始新的生成或修改任务。")}</span>
           <button type="button" onClick={() => navigateToReview(activeMutationTask.id)}>{pick("Go to workstation review", "前往工作区审阅")}</button>
         </div>}
         {activeChangeSet && !activeMutationTask && (
-          <div className="principle-change-set-link">
-            <span>{pick(`${activeChangeSet.items.filter(item => !["applied", "rejected"].includes(item.status ?? "")).length} cases awaiting change review`, `${activeChangeSet.items.filter(item => !["applied", "rejected"].includes(item.status ?? "")).length} 条用例待审阅变更`)}</span>
-            <button type="button" onClick={() => navigateToReview(tasks.find((task) => task.message.metadata.change_set_id === activeChangeSet.id)?.id)}>{pick("Review in workspace", "在工作区审阅")}</button>
+          <div className="principle-change-set-link" data-review-open={!workspaceClosed && viewMode === "plan" &&
+            workspaceTab === "review" && showTaskChangeSet && !showCandidatePane && selectedTaskChangeSet?.id === activeChangeSet.id}>
+            <span>{activeChangeSet.status === "no_changes"
+              ? pick("Review the unchanged result", "核对无需修改的结果")
+              : pick(`${activeChangeSet.items.filter(needsReviewDecision).length} cases awaiting change review`, `${activeChangeSet.items.filter(needsReviewDecision).length} 条用例待审阅变更`)}</span>
+            <button type="button" onClick={() => navigateToReview(tasks.find((task) => task.message.metadata.change_set_id === activeChangeSet.id)?.id)}>{pick("Review changes", "审阅变更")}</button>
           </div>
         )}
 
@@ -3920,15 +3943,18 @@ export function CaseWorkbench({
               const submitButton = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
               if (submitButton && !submitButton.disabled) form?.requestSubmit(submitButton);
             }}
-            title={pick("Enter to send, Shift+Enter for a new line", "回车发送，Shift+回车换行")}
+            title={inContextMode && depthChanged ? pick("Rebuild at the new depth first", "请先按新深度重新梳理")
+              : pick("Enter to send, Shift+Enter for a new line", "回车发送，Shift+回车换行")}
             placeholder={
               inContextMode && !conversationRunning
-                ? currentPack?.status === "blocked" ? pick("Add a missing rule when known…", "确认规则后，可输入文字或录音补充…")
+                ? depthChanged ? pick("Optional details for the new review…", "可继续输入补充内容，重新梳理时一起提交…")
+                  : currentPack?.status === "blocked" ? pick("Add a missing rule when known…", "确认规则后，可输入文字或录音补充…")
                   : contextWaiting ? pick("Choose an answer, type or dictate…", "点选答案、输入文字或录音补充…")
-                  : contextReady && currentPack.partial ? pick("Review the confirmed scope in Context", "请在 Context 核对已明确的范围")
+                  : contextReady && currentPack.partial ? pick("Review the confirmed scope in Context", "请在「需求梳理」核对已明确的范围")
+                  : contextReady && directGeneration ? pick("Enter to draft cases, or add details…", "回车生成候选用例，也可补充要求…")
                   : contextReady
-                  ? pick("Enter to generate, or add details…", "回车按 Context 生成，也可补充要求…")
-                  : pick("Describe the feature to build context…", "输入测试目标，回车构建上下文…")
+                  ? pick("Enter to generate test points, or add details…", "回车生成测试点，也可补充要求…")
+                  : pick("Describe the feature to build context…", "输入测试目标，回车梳理需求…")
                 : conversationRunning ? pick("Describe an adjustment, then pause to continue…", "可输入调整要求，暂停当前任务后继续…") : effectivePendingOperationId
                 ? pick("Describe which cases to change and how…", "说明要修改哪些用例、如何修改…")
                 : conversationCases.length
@@ -3942,11 +3968,15 @@ export function CaseWorkbench({
           />
           {(filesOnly || inContextMode) && <p className="workbench-composer-hint">{filesOnly
             ? pick("Enter sends files only. Add instructions to generate cases.", "回车仅发送附件。可输入需求后生成用例。")
+            : depthChanged ? pick("Rebuild at the new depth in Requirements review or switch back to continue.",
+                "请在「需求梳理」按新深度重新梳理，或切回原深度继续。")
             : contextWaiting ? pick("Enter submits your answer", "回车提交补充")
-            : correcting ? pick("Enter updates Context", "回车更新当前 Context")
-            : contextReady && currentPack.partial ? pick("Confirm the scope in Context", "请在 Context 确认已明确范围")
-            : contextReady ? pick("Enter creates a test design", "回车按当前规则生成测试设计")
-            : pick("Enter builds context for review first", "回车先梳理需求，核对后再生成用例")}</p>}
+            : correcting ? pick("Enter updates Context", "回车更新需求")
+            : contextReady && currentPack.partial ? pick("Confirm the scope in Context", "请在「需求梳理」确认已明确范围")
+            : contextReady && directGeneration ? pick("Enter confirms requirements and drafts cases", "回车确认需求并生成候选")
+            : contextReady ? pick("Enter confirms requirements and generates test points", "回车确认需求并生成测试点")
+            : directGeneration ? pick("Enter reviews requirements before drafting cases", "回车先梳理需求，核对后再生成候选")
+            : pick("Enter reviews requirements before generating test points", "回车先梳理需求，核对后再生成测试点")}</p>}
           <div>
             <input
               ref={fileRef}
@@ -4121,16 +4151,6 @@ export function CaseWorkbench({
             <button type="button" onClick={onOpenHistory} aria-label={pick("Conversation history", "历史对话")} title={pick("Conversation history", "历史对话")}>
               <History size={17} />
               <span>{pick("Conversation history", "历史对话")}</span>
-            </button>
-            <button
-              type="button"
-              className="principle-new-conversation"
-              aria-label={pick("New conversation", "创建新对话")}
-              title={pick("New conversation", "创建新对话")}
-              onClick={onNewConversation}
-            >
-              <MessageSquarePlus size={17} />
-              <span>{pick("New conversation", "创建新对话")}</span>
             </button>
             <button type="button" className="workbench-close-workspace" aria-controls="workbench-results"
               aria-label={pick("Close workspace", "关闭工作区")} title={pick("Close workspace", "关闭工作区")}
@@ -4428,7 +4448,7 @@ export function CaseWorkbench({
                   </button>
                   <button type="button" aria-pressed={viewMode === "context"}
                     className={viewMode === "context" ? "is-active" : ""} onClick={openContext}>
-                    <Layers3 size={16} aria-hidden="true" />Context
+                    <Layers3 size={16} aria-hidden="true" />{pick("Context", "需求梳理")}
                   </button>
                   {selectedBrief && (
                     <button type="button" disabled={Boolean(editingCaseId)} aria-label={pick("Structured brief", "结构化测试说明")}
@@ -4623,18 +4643,21 @@ export function CaseWorkbench({
                 rememberReviewSelection(selectedTaskChangeSet, next);
                 setAcceptedFields(next);
               }}
-              onApply={applySelectedReview}
-              onAcceptAll={() => {
-                if (selectedTaskChangeSet.status === "no_changes") return applyChangeSet({});
-                const items = selectedTaskChangeSet.items.filter((item) =>
-                  !["applied", "rejected"].includes(item.status ?? "") && item.quality?.passed !== false);
-                return applyChangeSet(Object.fromEntries(items.map((item) =>
-                  [item.ref, item.field_diff.map((diff) => diff.field)])), items.map(item => item.ref));
+              onApply={async scope => {
+                // The API checks current versions for the actual writes. An
+                // unrelated stale row must not block the checked subset.
+                const { fields, refs } = selectedReviewDecision(selectedTaskChangeSet, acceptedFields, scope);
+                if (refs.length) await applyChangeSet(fields, refs);
               }}
-              onReviewItem={(ref, accept) => {
-                const item = selectedTaskChangeSet.items.find((item) => item.ref === ref);
-                return applyChangeSet({ [ref]: accept ? item?.field_diff.map((diff) => diff.field) ?? [] : [] }, [ref]);
+              onAcceptUnchanged={async () => {
+                if (selectedTaskChangeSet.status !== "no_changes") return;
+                if (selectedScopeChanged) {
+                  setError(pick("Review the latest case versions first.", "请先重新核对最新用例版本。"));
+                  return;
+                }
+                await applyChangeSet({});
               }}
+              onDiscardItem={ref => applyChangeSet({ [ref]: [] }, [ref])}
               onReject={rejectChangeSet}
               onRetryIncomplete={historicalVersion ? undefined : (refs) => {
                 editPrompt(pick(
@@ -4712,7 +4735,7 @@ export function CaseWorkbench({
             )}
             </CaseTaskWorkspace></div>
             {viewMode === "context" && workspace && <WorkspaceContext
-              pack={pack} correcting={correcting} depth={contextDepth} onDepth={changeDepth}
+              directGeneration={directGeneration} pack={pack} correcting={correcting} depth={contextDepth} onDepth={changeDepth}
               internalProjectBound={!!editionScope.expected_project_id && !project.changed}
               onReuse={row => void workflowAction(async () => {
                 const updated = await readWorkspaceSnapshot(() => reuseContext(workspace.id, row.version, pack?.version ?? 0, editionScope));

@@ -31,7 +31,7 @@ const statusDetails = {
   },
   generating: { en: "AI generating", zh: "AI 生成中", tone: "processing", icon: Sparkles },
   candidate_review: {
-    en: "Candidates awaiting review", zh: "候选待评审",
+    en: "Candidates awaiting review", zh: "候选待审阅",
     tone: "attention",
     icon: ClipboardCheck,
   },
@@ -50,7 +50,7 @@ const compactStatusLabels: Partial<
   Record<CollectionLifecycleStatus, { en: string; zh: string }>
 > = {
   brief_review: { en: "Review brief", zh: "测试说明待确认" },
-  candidate_review: { en: "Review candidates", zh: "候选待评审" },
+  candidate_review: { en: "Review candidates", zh: "候选待审阅" },
 };
 
 export function collectionStatusFromPhase(

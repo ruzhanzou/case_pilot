@@ -128,7 +128,8 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseLibrary, /CASES_PER_PAGE = 20/);
   assert.match(caseLibrary, /用例列表分页/);
   assert.doesNotMatch(caseLibrary, /<th>用例状态<\/th>/);
-  assert.match(caseLibrary, /onClick=\{onStartExecution\}/);
+  assert.match(caseLibrary, /startExecution\("filtered"\)/);
+  assert.match(caseLibrary, /onStartExecution\(\{/);
   assert.match(caseLibrary, /创建 Playlist 执行/);
   assert.match(caseMindMap, /在\$\{data.title\}下新增用例/);
   assert.match(caseMindMap, /zoomOnScroll=\{false\}/);
@@ -173,7 +174,7 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseWorkbench, /正在启动生成/);
   assert.match(caseWorkbench, /confirmPendingIntent/);
   assert.match(caseWorkbench, /conversation-intent-confirmation/);
-  assert.match(caseWorkbench, /创建新对话/);
+  assert.match(managementApp, /新建对话/);
   assert.match(caseWorkbench, /继续修改测试说明、维护当前用例/);
   assert.match(caseWorkbench, /downloadTestBrief/);
   assert.match(caseWorkbench, /chat_width/);
@@ -259,7 +260,7 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(css, /\.principle-brief/);
   assert.match(css, /\.principle-stop/);
   assert.match(css, /\.new-conversation/);
-  assert.match(css, /\.principle-new-conversation/);
+  assert.match(css, /\.management-new-conversation/);
   assert.match(css, /\.principle-rewrite-status/);
   assert.doesNotMatch(css, /\.principle-targets|\.principle-target-context/);
   assert.match(css, /text-overflow: ellipsis/);

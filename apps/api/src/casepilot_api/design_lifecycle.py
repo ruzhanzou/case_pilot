@@ -208,8 +208,9 @@ def _design(snapshots, report, historical=False, *, from_context=False):
     return list(points.values()), specs
 
 
-def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, redesign=None):
-    """The model supplies verification examples. Only a confirmed subset becomes a job."""
+def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False,
+            direct_generation=False, redesign=None):
+    """Both generation modes retain the validated design and its evidence."""
     plan = (job.output_payload.get("codex_phase_review") or {}).get("test_points", {})
     review = (job.input_payload.get("context_pack") or {}).get("review", {})
     platforms = {
@@ -228,6 +229,10 @@ def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, 
     ):
         raise HTTPException(422, "missing_or_invalid_rule_ids")
     provenance = {}
+    # A local redesign inherits other points, which cannot be selected implicitly.
+    if direct_generation and not redesign:
+        provenance["direct_generation"] = True
+        receipt = {**receipt, "direct_generation": True}
     if redesign:
         parent = latest_brief(db, conv, lock=True)
         if (
@@ -270,7 +275,7 @@ def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, 
     )
     if redesign:
         _inherit(db, parent, brief, provenance["inherited"])
-    if approved_preview:
+    if approved_preview or provenance.get("direct_generation"):
         return _materialize(db, conv, brief, [p["id"] for p in points])
     mark_design_review(conv, brief)
     return {
@@ -299,11 +304,10 @@ def _materialize(db, conv, brief, selected):
     examples = [row for row in data["examples"] if set(row["ids"]) <= approved]
     if {key for row in examples for key in row["ids"]} != approved:
         raise HTTPException(422, "design_joint_scope")
-    brief.status, brief.confirmed_by, brief.confirmed_at = (
-        "confirmed",
-        conv.account_id,
-        datetime.now(UTC),
-    )
+    brief.status = "confirmed"
+    # A fixed generation scope does not imply a human reviewed the test points.
+    if not data.get("direct_generation"):
+        brief.confirmed_by, brief.confirmed_at = conv.account_id, datetime.now(UTC)
     brief.design = {**data, "selected": selected}
     job = GenerationJob(
         id=UUID(data["batch"]),

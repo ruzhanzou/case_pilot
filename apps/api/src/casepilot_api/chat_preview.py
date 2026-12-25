@@ -87,7 +87,7 @@ class ChatPreview(BaseModel):
         notes = "\n".join(f"- {note}" for note in self.review_notes)
         return (
             f"**{self.topic} · {len(self.cases)} 条**\n\n{NOTICE}。"
-            f"选择集合后，请在「测试计划」确认测试点，再生成待审候选。\n\n{cases}"
+            f"选择集合后可直接生成候选用例，也可先确认测试点。采纳后才会入库。\n\n{cases}"
             + (f"\n\n**待确认**\n\n{notes}" if notes else "")
         )
 
@@ -186,7 +186,7 @@ def preview_tool(bridge, count=None):
         "preview_case_drafts",
         "Use for new test designs in unbound chat. Provide the full set of distinct cases "
         "with one test point per case and unresolved questions. The user chooses the "
-        "collection and confirms the test points before cases become candidates.",
+        "collection and can optionally review test points before generating drafts.",
         schema, preview, effect="plan",
     )
 
@@ -223,7 +223,8 @@ def _stored_preview(metadata):
 def public_preview_metadata(metadata):
     public = {k: v for k, v in metadata.items() if k != "chat_preview_data"}
     info = public.get("chat_preview", {})
-    if isinstance(info, dict) and info.get("consumed_at") and not info.get("points_confirmed_at"):
+    if (isinstance(info, dict) and info.get("consumed_at") and not info.get("points_confirmed_at")
+            and not info.get("direct_generation")):
         # Give historical batches a read-only plan without editing their snapshots.
         with suppress(KeyError, TypeError, ValueError):
             public["chat_preview"] = {**info, "points": _stored_preview(metadata).points}
@@ -259,6 +260,8 @@ def prepare_preview(db, account, conversation, message_id, destination):
     metadata = message.message_metadata
     info = metadata["chat_preview"]
     choice = destination.model_dump(mode="json")
+    if not destination.direct_generation:
+        choice.pop("direct_generation")  # Keep legacy destination receipts replayable.
     if info.get("collection_id"):
         if (info["collection_id"] != str(conversation.collection_id)
                 or choice != metadata.get("chat_preview_destination")):
@@ -300,10 +303,16 @@ def prepare_preview(db, account, conversation, message_id, destination):
         "chat_preview": {**info, "collection_id": str(collection.id), "selection_version": version},
     }
     conversation.updated_at = datetime.now(UTC)
+    if destination.direct_generation:
+        from casepilot_api.schemas import ChatPreviewConfirmation
+
+        confirm_preview(db, account, conversation, message_id, ChatPreviewConfirmation(
+            collection_id=collection.id, selection_version=version,
+        ), direct=True)
 
 
-def confirm_preview(db, account, conversation, message_id, confirmation):
-    """Stage the exact server-held preview once, after review of the bound test points."""
+def confirm_preview(db, account, conversation, message_id, confirmation, *, direct=False):
+    """Stage only the server-held preview, with the same scope checks in both modes."""
     from casepilot_api.case_management import ensure_collection
     from casepilot_api.codex_workbench_drafts import CodexCaseDrafts
     from casepilot_api.config import get_settings
@@ -350,6 +359,7 @@ def confirm_preview(db, account, conversation, message_id, confirmation):
             step_evidence_ids=tuple(result.step_evidence_ids[n - 1] for n in numbers),
         )
     request = _preview_request(db, account, conversation, preview)
+    request.direct_generation = direct
     bridge = WorkbenchTools(db, account, conversation, request)
     drafts = CodexCaseDrafts(bridge, get_settings())
     chosen = [preview.cases[n - 1] for n in numbers]
@@ -362,7 +372,8 @@ def confirm_preview(db, account, conversation, message_id, confirmation):
     message.message_metadata = {
         **metadata,
         "chat_preview": {
-            **info, "consumed_at": now.isoformat(), "points_confirmed_at": now.isoformat(),
+            **info, "consumed_at": now.isoformat(),
+            **({"direct_generation": True} if direct else {"points_confirmed_at": now.isoformat()}),
             "confirmed_point_numbers": numbers,
         },
     }
@@ -370,6 +381,7 @@ def confirm_preview(db, account, conversation, message_id, confirmation):
     db.add(_new_assistant_message(
         conversation.id, intent="KNOWLEDGE_QA", confidence=1.0, status="completed",
         target_case_ids=[], metadata={"codex_work": action, "preview_message_id": str(message.id)},
-        content=f"已确认 {count} 个测试点，生成 {count} 条待审候选。请核实产品规则，尚未入库。",
+        content=(f"已生成 {count} 条候选用例，采纳后才会入库。" if direct else
+                 f"已确认 {count} 个测试点，生成 {count} 条候选用例。采纳后才会入库。"),
     ))
     conversation.updated_at = now

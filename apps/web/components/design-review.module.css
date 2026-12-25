@@ -83,6 +83,7 @@
 .root .filters select { min-width: 0; text-overflow: ellipsis; }
 .root .toolbar [data-active=true] { color: var(--cp-ink); border-color: #b7cdfb; background: var(--cp-tint); }
 .actions { gap: 8px; }
+.outside { color: #92400e; font-weight: 500; font-variant-numeric: tabular-nums; }
 .map { min-width: 0; padding-top: 10px; }
 .columns[data-map] { grid-template-columns: minmax(0,1fr); position: relative; }
 .columns[data-map][data-details] { grid-template-columns: minmax(0,1fr) clamp(285px,29cqi,420px); gap: 14px; }

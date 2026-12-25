@@ -204,6 +204,38 @@ def test_single_discard_keeps_other_items_pending_and_retry_is_idempotent(monkey
     assert all(item["status"] == "rejected" for item in change.items)
 
 
+@pytest.mark.parametrize("legacy_scope", [False, True])
+@pytest.mark.parametrize("retry", [False, True])
+def test_mixed_review_ignores_unchanged_rows_but_keeps_retryable_items(
+    monkeypatch, legacy_scope, retry
+):
+    unchanged = {"ref": "same", "target_type": "formal", "status": "ready", "field_diff": []}
+    items = [
+        {**unchanged, "ref": "saved", "status": "applied", "field_diff": [{"field": "title"}]},
+        {**unchanged, "ref": "discard", "field_diff": [{"field": "priority"}]},
+        unchanged,
+    ]
+    if retry:
+        items.append({**unchanged, "ref": "retry", "quality": {"passed": False}})
+    change = SimpleNamespace(
+        id=uuid4(), conversation_id=uuid4(), generation_job_id=None, instruction="Review",
+        scope="current", status="ready", items=items, created_at=datetime.now(UTC), applied_at=None,
+    )
+    db = Mock()
+    db.scalar.return_value = None
+    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    account, _ = _authorized_workspace(db, monkeypatch, change)
+    refs = ["discard", "same"] if legacy_scope else ["discard"]
+    request = ChangeSetApplyRequest(accepted_fields={ref: [] for ref in refs}, review_refs=refs)
+    conversations.apply_change_set(change.id, request, account, db)
+    assert change.status == ("ready" if retry else "applied")
+    assert change.items[1]["status"] == "rejected"
+    assert change.items[2] == unchanged
+    if retry:
+        assert change.items[3]["status"] == "ready"
+    assert not any(isinstance(call.args[0], Revision) for call in db.add.call_args_list)
+
+
 def test_single_review_rejects_unknown_refs(monkeypatch):
     from fastapi import HTTPException
 

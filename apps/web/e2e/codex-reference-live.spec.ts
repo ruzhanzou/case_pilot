@@ -41,6 +41,7 @@ async function lockerWorkspace(page: Page, info: TestInfo, scenario: "reference"
   const chat = `/conversations/${id}`;
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/workbench" + chat);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const prompt = page.getByRole("textbox", { name: "对话消息", exact: true });
   const tools = page.getByRole("button", { name: "工具", exact: true });
   const flow = page.getByRole("region", { name: "用例操作" });
@@ -97,7 +98,7 @@ test("live Codex uses a formal example and adopts only the twice-renamed candida
     type: "test_design", status: "awaiting_confirmation", version: 1, point_count: 1,
   });
   const design = page.getByRole("region", { name: "设计版本" });
-  const confirm = design.getByRole("button", { name: /^确认并生成候选 \(1\)/ });
+  const confirm = design.getByRole("button", { name: /^生成候选用例 \(1\)/ });
   await expect(confirm).toBeEnabled();
   expect((await get(chat)).candidates).toHaveLength(0);
   expect(await get(official)).toMatchObject([source]);
@@ -235,7 +236,7 @@ test("live Codex fills only the missing point and pins its adoption to an unstar
     type: "test_design", status: "awaiting_confirmation", version: 1, point_count: 1,
   });
   const design = page.getByRole("region", { name: "设计版本" });
-  const confirm = design.getByRole("button", { name: /^确认并生成候选 \(1\)/ });
+  const confirm = design.getByRole("button", { name: /^生成候选用例 \(1\)/ });
   await expect(confirm).toBeEnabled();
   await page.reload();
   await expect(confirm).toBeEnabled();

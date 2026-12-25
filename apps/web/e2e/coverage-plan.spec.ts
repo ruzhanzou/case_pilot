@@ -79,7 +79,7 @@ test("restore all test points, keep them across tabs and only submit gaps on con
   }
   await tree.getByRole("treeitem", { name: /^预约可借图书/ }).press("ArrowRight");
   await expect(tree.locator('[data-kind="case"]')).toContainText("预约成功后取消");
-  const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2", exact: true });
+  const confirm = report.getByRole("button", { name: "确认并生成候选 · 2", exact: true });
   await expect(confirm).toBeEnabled();
   await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await page.getByRole("tab", { name: "查询用例" }).click();
@@ -89,14 +89,14 @@ test("restore all test points, keep them across tabs and only submit gaps on con
   expect(submissions).toEqual([]);
   await confirm.click();
   await expect.poll(() => submissions).toEqual([expect.objectContaining({
-    workbench_action: "fill_gaps", coverage_report_id: "report", selection_version: 3,
+    workbench_action: "fill_gaps", coverage_report_id: "report", selection_version: 3, direct_generation: true,
   })]);
 });
 
 test("a pending project change blocks using the previous coverage report", async ({ page }) => {
   const { submissions } = await openConversation(page, "current");
   const report = page.getByRole("region", { name: "测试点", exact: true });
-  const confirm = report.getByRole("button", { name: /确认并生成草稿/ });
+  const confirm = report.getByRole("button", { name: /确认并生成候选/ });
   const picker = page.getByRole("combobox", { name: "内部项目" });
   await expect(confirm).toBeEnabled();
   await picker.selectOption("other");
@@ -114,7 +114,7 @@ test("a pending project change blocks using the previous coverage report", async
 test("a changed selection keeps the report readable but blocks draft generation", async ({ page }) => {
   const { selection, submissions } = await openConversation(page, "current");
   const report = page.getByRole("region", { name: "测试点", exact: true });
-  const confirm = report.getByRole("button", { name: "确认并生成草稿 · 2" });
+  const confirm = report.getByRole("button", { name: "确认并生成候选 · 2" });
   await expect(confirm).toBeEnabled();
   selection.version++;
   await page.reload();
@@ -136,7 +136,7 @@ test("returning from a historical query restores the current coverage plan", asy
   await expect(report).toBeHidden();
   await plan.click();
   await expect(report.locator('[data-kind="point"]')).toHaveCount(points.length);
-  await expect(report.getByRole("button", { name: "确认并生成草稿 · 2" })).toBeEnabled();
+  await expect(report.getByRole("button", { name: "确认并生成候选 · 2" })).toBeEnabled();
   expect(submissions).toEqual([]);
 });
 
@@ -152,7 +152,7 @@ for (const scenario of ["superseded", "other-collection"] as const) {
     await plan.click();
     await expect(plan).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("region", { name: "测试点", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /确认并生成候选/ })).toHaveCount(0);
     expect(submissions).toEqual([]);
   });
 }

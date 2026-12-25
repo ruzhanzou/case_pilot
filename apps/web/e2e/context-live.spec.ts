@@ -19,9 +19,10 @@ async function openLiveContext(page: import("@playwright/test").Page, name: stri
   const state = async () => (await page.request.get(api + "/conversations/" + thread.id)).json();
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
   await page.goto("/workbench/conversations/" + thread.id);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const chat = page.locator(".principle-chat");
   const input = chat.locator(".principle-composer textarea");
-  const toggle = chat.getByRole("switch", { name: "Context Build" });
+  const toggle = chat.getByRole("switch", { name: "先梳理需求" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   const model = await chat.getByLabel("生成模型").locator("option:checked").innerText();
   const pack = page.getByRole("region", { name: "Context Pack", exact: true });
@@ -141,7 +142,7 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
         expect(platforms.map((d: {text: string}) => d.text)).toEqual(["Android"]);
       }
       await page.screenshot({ animations: "disabled", path: info.outputPath("context.png") });
-      await submit(() => pack.getByRole("button", { name: "按 Context 生成" }).click(), "generate");
+      await submit(() => pack.getByRole("button", { name: "确认需求并生成测试点" }).click(), "generate");
     } else {
       await input.fill(prompt + rule);
       await chat.getByRole("button", { name: "工具", exact: true }).click();
@@ -153,7 +154,7 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
     const designed = await state();
     expect(designed.candidates).toHaveLength(0);
     if (voice) expect(designed.context.designs[0].points[0].platform).toBe("Android");
-    await page.getByRole("button", { name: /^确认并生成候选/ }).click();
+    await page.getByRole("button", { name: /^生成候选用例/ }).click();
     const rows = page.locator(".task-result-cases summary[data-review-item]");
     await expect(rows).toHaveCount(1);
     const saved = await state();

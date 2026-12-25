@@ -114,7 +114,7 @@ test('02 rewrite every case in a whole module semantically and refine the whole 
   await expect(review.locator('.collection-changes__field')).toHaveCount(10); await shot(page, '04-whole-module-second-round-only');
   await review.getByRole('button', { name: '累计待应用变化', exact: true }).click(); await shot(page, '05-whole-module-cumulative-diff');
   const old = await (await page.request.get(`${api}/case-change-sets/${p1.id}`)).json(); expect(old.status).toBe('superseded');
-  await review.getByRole('button', { name: '应用已选修改', exact: true }).click();
+  await review.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).click();
   await expect.poll(async () => (await cases(page)).filter(c => c.module === '账号登录' && c.revision_number === 2).length).toBe(10);
   const updated = await cases(page); expect(updated).toHaveLength(100);
   const audit = read('100-case-audit');

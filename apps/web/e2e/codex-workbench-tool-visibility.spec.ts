@@ -38,6 +38,7 @@ test("Codex calls are visible while running and saved with the generated draft",
     await checkUnconfigured(".new-conversation__composer");
   }
   await page.goto(`/workbench/conversations/${conversation.id}`);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const composer = page.locator(".principle-composer");
   await expect(composer.locator("textarea")).toBeEnabled({ timeout: 60_000 });
   if (process.env.CASEPILOT_CODEX_UNCONFIGURED_KNOWLEDGE_ACCEPTANCE === "1") {
@@ -63,7 +64,7 @@ test("Codex calls are visible while running and saved with the generated draft",
   const design = page.getByRole("region", { name: "测试设计" });
   await expect(design).toContainText("测试设计 V1");
   expect((await get(`/conversations/${conversation.id}`)).candidates).toHaveLength(0);
-  await design.getByRole("button", { name: /^确认并生成候选 \(1\)/ }).click();
+  await design.getByRole("button", { name: /^生成候选用例 \(1\)/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect.poll(async () => (await get(`/conversations/${conversation.id}`)).candidates.length)
     .toBe(1);

@@ -1,9 +1,13 @@
-import type { CaseChangeSetDto, ConversationTarget } from "./casepilot-api";
+import type { CaseChangeItemDto, CaseChangeSetDto, ConversationTarget } from "./casepilot-api";
 
-/** Both chat and the result pane submit this exact review selection. */
+export function needsReviewDecision(item: CaseChangeItemDto): boolean {
+  return !["applied", "rejected"].includes(item.status) && (item.field_diff.length > 0 || item.quality?.passed === false);
+}
+
+/** Only current, complete changes can be selected for review. */
 export function reviewableChangeRefs(changeSet: CaseChangeSetDto): string[] {
   if (changeSet.status !== "ready") return [];
-  return changeSet.items.filter(item => !["applied", "rejected"].includes(item.status) && item.quality?.passed !== false).map(item => item.ref);
+  return changeSet.items.filter(item => needsReviewDecision(item) && item.quality?.passed !== false).map(item => item.ref);
 }
 export function selectedReviewFields(changeSet: CaseChangeSetDto, selection: Record<string, string[]>): Record<string, string[]> {
   const refs = new Set(reviewableChangeRefs(changeSet));
@@ -26,9 +30,10 @@ export function appliedToTargets(changeSet: CaseChangeSetDto, targets: Conversat
 
 // The API treats a submitted ref with zero fields as an explicit rejection.
 // A bulk save must therefore omit unchecked cases entirely.
-export function selectedReviewDecision(changeSet: CaseChangeSetDto, selection: Record<string, string[]>) {
+export function selectedReviewDecision(changeSet: CaseChangeSetDto, selection: Record<string, string[]>, scope?: readonly string[]) {
+  const allowed = scope === undefined ? null : new Set(scope);
   const fields = Object.fromEntries(Object.entries(selectedReviewFields(changeSet, selection))
-    .filter(([, values]) => values.length > 0));
+    .filter(([ref, values]) => values.length > 0 && (!allowed || allowed.has(ref))));
   return { fields, refs: Object.keys(fields) };
 }
 

@@ -21,6 +21,7 @@ async function setupContext(page: import("@playwright/test").Page) {
   const conversation = await post("/conversations", { collection_id: collection.id });
   const url = "/conversations/" + conversation.id;
   await page.goto("/workbench" + url);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const composer = page.locator(".principle-composer");
   const textarea = composer.locator("textarea");
   return { api, collection, conversation, url, composer, textarea };
@@ -30,7 +31,7 @@ test("a new attachment during clarification rebuilds with the original goal", as
   const { composer, textarea } = await setupContext(page);
   const chat = page.locator(".principle-chat");
   const context = page.getByLabel("Context Pack", { exact: true });
-  await chat.getByRole("switch", { name: "Context Build" }).click();
+  await chat.getByRole("switch", { name: "先梳理需求" }).click();
   await expect(context.getByRole("switch")).toHaveAttribute("aria-checked", "true");
   const goal = "为主题提醒生成现场发言和音箱回放两条用例。";
   await textarea.fill(goal);
@@ -58,10 +59,10 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   const { api, collection, conversation, url, composer, textarea } = await setupContext(page);
   await expect(composer.getByText(/集合资料与当前上下文|引用文件/)).toHaveCount(0);
   const context = page.getByLabel("Context Pack", { exact: true });
-  await page.getByRole("button", { name: "Context", exact: true }).click();
-  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "Context Build" });
+  await page.getByRole("button", { name: "需求梳理", exact: true }).click();
+  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "先梳理需求" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(context).toContainText("Context Build 已关闭");
+  await expect(context).toContainText("需求梳理已关闭");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   const depth = page.locator(".principle-chat").getByLabel("梳理深度");
@@ -127,7 +128,7 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(answerBody).not.toHaveProperty("requested_case_count");
   await expect(context).toContainText("v2 · 待核对");
   await expect(context).toContainText("2 / 15");
-  await expect(context).toContainText("将确认版本并进入测试设计");
+  await expect(context).toContainText("确认后先生成测试点");
   await expect(context).toContainText("外置音箱回放");
   const state = async () => (await page.request.get(api + url)).json();
   const preview = await state();
@@ -136,13 +137,13 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   await page.screenshot({ path: info.outputPath("pack.png") });
   await expect(page.locator(".principle-messages")).toContainText("新增 2 条候选");
   const generating = page.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
-  await context.getByRole("button", { name: "按 Context 生成", exact: true }).click();
+  await context.getByRole("button", { name: "确认需求并生成测试点", exact: true }).click();
   expect((await generating).postDataJSON()).toMatchObject({
     workbench_action: "reference_excel", requested_case_count: 2, context_pack_version: 2,
     context_scope: { expected_collection_id: collection.id, expected_project_id: null },
   });
   await expect(page.getByRole("button", { name: "测试设计", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: /^确认并生成候选/ }).click();
+  await page.getByRole("button", { name: /^生成候选用例/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".task-result-cases summary[data-review-item]")).toHaveCount(2);
   await expect(page.locator(".principle-messages")).not.toContainText("下次生成 · 新增 2 条候选");
@@ -159,11 +160,11 @@ test("Excel → question → versioned Context Pack → review-only candidates",
     candidates: saved.candidates.map((row: { id: string; snapshot: unknown }) => ({ id: row.id, snapshot: row.snapshot })),
   }, null, 2));
   await page.screenshot({ path: info.outputPath("candidates.png") });
-  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await page.getByRole("button", { name: "需求梳理", exact: true }).click();
   await expect(context).toContainText("v2 · 已用于生成");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(context).toContainText("Context Build 已关闭");
+  await expect(context).toContainText("需求梳理已关闭");
   await textarea.fill("根据需求生成一条录音回放用例");
   await tools.click();
   await flow.getByRole("button", { name: "生成与找用例" }).click();
@@ -176,14 +177,14 @@ test("Excel → question → versioned Context Pack → review-only candidates",
   expect(body.context_pack_version).toBeUndefined();
   expect(body.context_scope).toBeUndefined();
   await expect(page.getByRole("button", {name: "测试设计", exact: true})).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", {name: /^确认并生成候选/}).click();
+  await page.getByRole("button", {name: /^生成候选用例/}).click();
   await expect(page.locator(".principle-case-area")).toContainText("录音回放");
   expect(conflicts).toEqual([]);
 });
 
 test("corrections share the budget and a new chat only reuses a confirmed version by choice", async ({ page }) => {
   const { api, collection, textarea } = await setupContext(page);
-  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "Context Build" });
+  const toggle = page.locator(".principle-chat").getByRole("switch", { name: "先梳理需求" });
   const context = page.getByLabel("Context Pack", { exact: true });
   await toggle.click();
   await textarea.fill("会议中已开启火车换乘提醒，现场说出该主题只提醒一次。还要测试音箱回放。");
@@ -193,7 +194,7 @@ test("corrections share the budget and a new chat only reuses a confirmed versio
   await textarea.press("Enter");
   await expect(context).toContainText("v2 · 待核对");
   await textarea.fill("补充，回放来自外置音箱。");
-  await expect(context.getByRole("button", { name: "更新当前 Context" })).toBeEnabled();
+  await expect(context.getByRole("button", { name: "更新需求" })).toBeEnabled();
   await textarea.press("Enter");
   await expect(context).toContainText("v3 · 待核对");
   await expect(context).toContainText("3 / 15");
@@ -210,7 +211,7 @@ test("corrections share the budget and a new chat only reuses a confirmed versio
   await expect(context).toContainText("v3 · 待核对");
   await expect(context).toContainText("3 / 15");
   await page.reload();
-  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await page.getByRole("button", { name: "需求梳理", exact: true }).click();
   await expect(context).toContainText("v3 · 待核对");
   expect((await (await page.request.get(api + "/conversations/" + chat.id)).json()).messages).toHaveLength(0);
 });
@@ -249,7 +250,7 @@ test("file shortcut waits for autosave, then revises only the checked draft", as
     expect(messages).toEqual([]);
   } finally { release(); }
   await expect(page.getByRole("button", { name: "测试设计", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: /^确认并生成候选/ }).click();
+  await page.getByRole("button", { name: /^生成候选用例/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await openCaseView(page, "list", "drafts");
   const row = page.locator(".principle-case-row");
@@ -293,7 +294,7 @@ test("chat revises the current test point and only its confirmed version becomes
   expect(revised.candidates).toHaveLength(0);
   await page.reload();
   await expect(design).toContainText("测试设计 V2");
-  await design.getByRole("button", { name: /^确认并生成候选 \(1\)/ }).click();
+  await design.getByRole("button", { name: /^生成候选用例 \(1\)/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   expect((await state()).candidates).toMatchObject([{
     snapshot: { design_version: 2, priority: "P0", steps: [{ action: "重放录音", expected }] },
@@ -314,7 +315,7 @@ test("direct generation keeps one draft across compaction, a Thread switch and t
     expect(response.request().postDataJSON()).toMatchObject({ content: text, codex_thread_version: version });
   };
   await send("生成一条回放用例，重放录音时不触发提醒。", 0);
-  const confirm = page.getByRole("button", { name: /^确认并生成候选 \(1\)/ });
+  const confirm = page.getByRole("button", { name: /^生成候选用例 \(1\)/ });
   await expect(confirm).toBeEnabled();
   expect((await state()).candidates).toHaveLength(0);
   await confirm.click();
@@ -424,7 +425,7 @@ test("both composers record editable drafts, cancel and preserve text on failure
   for (const landing of [false, true]) {
     if (landing) {
       await page.goto("/workbench");
-      await page.getByRole("switch", { name: "准备上下文" }).click();
+      await page.getByRole("switch", { name: "先梳理需求" }).click();
       await expect(page.getByLabel("梳理深度")).toHaveValue("standard");
       await page.getByLabel("梳理深度").selectOption("quick");
     }

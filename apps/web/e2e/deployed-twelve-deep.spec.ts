@@ -160,7 +160,7 @@ test('fresh chat generates twelve then partial adoption, iterative edit, query, 
   await stage('04_accept_one_then_continue_remaining', async () => {
     await openReview();
     const row = review.locator('.collection-changes__items > details').filter({ has: page.locator('summary').filter({ hasText: new RegExp('^' + journal.editRefs[0] + ' ·') }) });
-    await row.evaluate(el => el.setAttribute('open', '')); await row.getByRole('button', { name: '采纳此用例', exact: true }).click();
+    await row.evaluate(el => el.setAttribute('open', '')); await row.getByRole('button', { name: /^应用本条已选修改（\d+）$/, exact: true }).click();
     await expect(review).toContainText('待审阅 1 条');
     journal.acceptedCandidate = (await state()).candidates.find((c: any) => c.ref === journal.editRefs[0]); save();
     const turn = await request('candidateContinue', `继续修改未采纳建议的候选 ${journal.editRefs[1]}：标题改为「深度验收：审计可追溯场景」。保留上一版前置条件及优先级，其他候选不变。`, 'CASE_MODIFY');

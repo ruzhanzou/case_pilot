@@ -131,7 +131,7 @@ test('08-modify 改写仅确认后落库并保留任务历史', async ({ page },
   await s.confirmModification();
   const review = page.locator('.collection-changes__review');
   expect(await s.readCases()).toEqual(s.cases); await s.shot('01-proposed-change');
-  await review.getByRole('button', { name: '应用已选修改', exact: true }).click();
+  await review.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).click();
   await expect.poll(async () => (await s.readCases()).find((c: Row) => c.id === s.cases[2].id)?.title).toBe('库存不足时拒绝创建订单');
   await page.getByRole('button', { name: '用例工作区', exact: true }).click();
   await expect(page.locator('.case-task-detail > header')).toContainText('已完成');
@@ -199,7 +199,7 @@ test('13-module-rewrite 模块改写真实模型逐项预览并确认', async ({
   await s.send('改写账号登录模块的全部用例：前置条件补充「浏览器已清除登录状态」，预期结果补充「页面右上角显示当前用户名」，保留原有业务语义和编号。', 'CASE_MODIFY');
   const review = page.locator('.collection-changes__review'); await expect(review).toBeVisible();
   expect(await s.readCases()).toEqual(s.cases); await s.shot('02-module-diff');
-  await review.getByRole('button', { name: '应用已选修改', exact: true }).click();
+  await review.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).click();
   await expect.poll(async () => (await s.readCases()).filter((c: Row) => c.revision_number === 2).length).toBe(2);
   expect((await s.readCases()).find((c: Row) => c.id === s.cases[2].id)).toEqual(s.cases[2]);
   await page.getByRole('button', { name: '用例工作区', exact: true }).click(); await s.shot('03-module-applied');

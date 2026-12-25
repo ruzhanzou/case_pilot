@@ -54,6 +54,7 @@ test("fresh Codex conversation switches collections and confirms its design befo
   const a = await post(`/spaces/${sid}/collections`, { name: "入口同步验收集合" });
   await page.goto("/workbench");
   const composer = page.locator(".new-conversation__composer");
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   await expect(composer.locator("textarea")).toBeEnabled();
   await composer.locator("textarea").fill("请先查询并使用 select_collection 把这个对话切换到「入口同步验收集合」，然后按这条合成需求生成恰好一条待审用例：只有外置音箱重放时不触发主题提醒。调用 stage_case_drafts 保存候选，不正式入库。");
   const [response] = await Promise.all([
@@ -71,7 +72,7 @@ test("fresh Codex conversation switches collections and confirms its design befo
   await expect(page.getByRole("heading", { name: "入口同步验收集合", exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/workbench/conversations/${turn.conversation_id}$`));
   const design = page.getByRole("region", { name: "设计版本" });
-  await design.getByRole("button", { name: /^确认并生成候选/ }).click();
+  await design.getByRole("button", { name: /^生成候选用例/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   expect((await (await page.request.get(path)).json()).candidates).toHaveLength(1);
   const official = await page.request.get(`${api}/api/v1/collections/${a.id}/test-cases`);

@@ -9,7 +9,7 @@ from test_codex_context_build import attach_server, context_req, review
 from test_codex_workbench_acceptance import REQUIREMENT
 
 from casepilot_api.database import get_session_factory
-from casepilot_api.design_lifecycle import Point, _design, propose
+from casepilot_api.design_lifecycle import Point, _design, latest_brief, propose
 from casepilot_api.models import Conversation
 
 pytestmark = pytest.mark.asyncio
@@ -492,3 +492,33 @@ async def test_manual_links_use_the_latest_visible_design(
     assert (await client.put(endpoint, json={**link, "brief_version": 2})).status_code == 409
     assert (await client.put(endpoint, json={**link, "remove": True})).json() == []
     assert (await client.put(endpoint, json=link)).json() == added.json()
+
+
+async def test_direct_generation_keeps_design_provenance_but_never_adopts(sandbox):  # noqa: F811
+    client, _, cid, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    request = {"content": REQUIREMENT, "direct_generation": True, "client_request_id": str(uuid4())}
+    response = await client.post(path + "/messages", json=request)
+    assert response.is_success, response.text
+    action = response.json()["action"]
+    assert action["type"] == "generation" and action["status"] == "awaiting_review"
+    assert action["requires_human_review"] and action["candidate_count"] >= 2
+    state = (await client.get(path)).json()
+    assert state["context"]["phase"] == "candidate_review"
+    assert [row["id"] for row in state["candidates"]] == action["candidate_ids"]
+    design = state["context"]["designs"][-1]
+    assert design["status"] == "confirmed" and design["version"] == action["design_version"]
+    assert {point["id"] for point in design["points"]} == set(action["point_ids"])
+    assert action["direct_generation"] is True
+    with get_session_factory()() as db:
+        brief = latest_brief(db, db.get(Conversation, UUID(wid)))
+        assert brief.design["direct_generation"]
+        assert brief.confirmed_by is None and brief.confirmed_at is None
+    assert all(
+        row["snapshot"]["design_version"] == design["version"] for row in state["candidates"]
+    )
+    assert (await client.get(f"/collections/{cid}/test-cases")).json() == []
+    assert (await client.post(path + "/messages", json=request)).json() == response.json()
+    changed = await client.post(path + "/messages", json={**request, "direct_generation": False})
+    assert changed.status_code == 409
+    assert (await client.get(path)).json()["candidates"] == state["candidates"]

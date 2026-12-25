@@ -82,7 +82,7 @@ for (const bound of [true, false]) {
     await sent.getByLabel("预览 登录.png").click();
     await dialog.getByLabel("关闭预览").click();
     await expect(form.locator(".workbench-reference-files")).toHaveCount(0);
-    await page.getByRole("button", { name: "Context", exact: true }).click();
+    await page.getByRole("button", { name: "需求梳理", exact: true }).click();
     const context = page.getByLabel("Context Pack", { exact: true });
     await context.getByText(/^引用文件 · 2/).click();
     await context.getByLabel("移除 范围.txt").click();

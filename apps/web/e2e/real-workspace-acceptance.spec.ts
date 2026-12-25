@@ -107,7 +107,7 @@ test('real chat → review → mind map → confirmed changes → generation', a
   expect(await readCases()).toEqual(cases);
   await expect(review).toContainText('库存不足时拒绝创建订单');
   await page.screenshot({ path: `${evidence}/02-modify-review.png`, fullPage: true });
-  await review.getByRole('button', { name: /Apply selected changes|应用已选修改/ }).click();
+  await review.getByRole('button', { name: /^(Accept all remaining|一键采纳全部待审阅用例)/ }).click();
   await expect(review).toHaveCount(0);
   const modified = await readCases();
   expect(modified.find((c: TestCaseDto) => c.id === cases[2].id).title).toBe('库存不足时拒绝创建订单');

@@ -533,6 +533,8 @@ class ContextEditionScope(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
+    # Older clients always review the generated test points first.
+    direct_generation: bool = Field(default=False, strict=True)
     codex_thread_version: int | None = Field(default=None, ge=0, strict=True)
     redesign: PointRedesign | None = None
     # Omission keeps the conversation choice. "auto" and "off" are explicit resets.
@@ -609,6 +611,8 @@ class ConversationBindingUpdate(BaseModel):
 
 class ChatPreviewDestination(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    direct_generation: bool = Field(default=False, strict=True)
 
     collection_id: UUID | None = None
     new_collection_name: str | None = Field(default=None, min_length=1, max_length=160,

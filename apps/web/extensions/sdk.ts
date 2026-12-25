@@ -27,9 +27,12 @@ export type WorkbenchScope = {
 };
 
 export type WorkbenchActionProps = ExtensionContext & WorkbenchScope;
+/** Transient list position when returning from a collection in this space. */
+export type CollectionListPosition = { search: string; offset: number };
 export type ExtensionPageProps = ExtensionContext & {
   segments: readonly string[];
-  openCollection: (collectionId: string) => void;
+  collectionListPosition?: CollectionListPosition;
+  openCollection: (collectionId: string, from?: CollectionListPosition) => void;
   onCreateCollection: () => void;
 };
 

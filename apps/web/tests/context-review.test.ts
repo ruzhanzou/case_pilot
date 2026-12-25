@@ -163,7 +163,8 @@ test("revising, merging and splitting design points keep the original rule refer
     onLocate: () => {}, onRedesign: () => {},
   }));
   assert.match(container.querySelector("aside")!.textContent!, /R1.*R2/);
-  await click("Merge selected");
+  await click("Merge selected (2)");
+  assert.match(container.querySelector("form")!.textContent!, /Merging test points · P1, P2/);
   await click("Save version");
   assert.deepEqual(saved[0].map(p => p.rule_ids), [["R1", "R2", "R3"]]);
   await click("Cancel");

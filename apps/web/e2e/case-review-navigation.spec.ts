@@ -357,10 +357,11 @@ for (const mode of ["candidates", "changes"] as const) {
       await expect(drawer).toContainText("验证手机号登录");
       await expect(drawer).toContainText("显示确认信息");
       await drawer.getByLabel("标题", { exact: true }).uncheck();
-      await expect(drawer.getByRole("status")).toContainText("仅保存勾选的字段");
+      await expect(drawer.getByRole("button", { name: "应用本条已选修改（0）" })).toBeDisabled();
       await page.keyboard.press("ArrowDown");
       await expect(drawer.locator("h2")).toHaveText("验证码登录");
       await expect(drawer.getByLabel("标题", { exact: true })).toBeChecked();
+      await expect(drawer.getByRole("button", { name: "应用本条已选修改（1）" })).toBeEnabled();
       await page.keyboard.press("ArrowUp");
       await expect(drawer.getByLabel("标题", { exact: true })).not.toBeChecked();
       await page.keyboard.press("Escape");

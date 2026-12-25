@@ -399,3 +399,26 @@ async def test_legacy_preview_retains_original_scenarios_without_editing_stored_
     assert "points" not in public_preview_metadata({
         **metadata, "chat_preview_data": {"cases": []},
     })["chat_preview"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("create", [True, False])
+async def test_direct_preview_stages_exactly_once_with_explicit_destination(
+    sandbox, turns, create,  # noqa: F811
+):
+    client, post, cid, _, _ = sandbox
+    sid = (await client.get("/auth/me")).json()["spaces"][0]["id"]
+    wid = (await post("/conversations", {"space_id": sid}))["id"]
+    path = f"/conversations/{wid}"
+    answer = (await post(path + "/messages", {"content": "生成候选"}))["assistant_message"]
+    url = path + f"/chat-preview/{answer['id']}/prepare"
+    target = {"new_collection_name": "登录草案"} if create else {"collection_id": cid}
+    assert (await client.post(url, json={**target, "direct_generation": "true"})).status_code == 422
+    direct = {**target, "direct_generation": True}
+    result = await post(url, direct)
+    rows = result["candidates"]
+    assert len(rows) == 15 and rows[0]["snapshot"]["title"] == "登录场景 1"
+    assert result["messages"][-1]["metadata"]["preview_message_id"] == answer["id"]
+    assert not (await client.get(f"/collections/{result['collection_id']}/test-cases")).json()
+    assert (await post(url, direct))["candidates"] == rows
+    assert (await client.post(url, json=target)).status_code == 409

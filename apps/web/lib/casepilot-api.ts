@@ -282,6 +282,7 @@ export type GenerationModelsDto = {
   dictation_available?: boolean;
   dictation_format?: "wav16" | "native";
   workbench_agent_enabled?: boolean;
+  direct_generation_available?: boolean;
   available_tools?: ConversationTool[];
   internal_projects?: InternalProject[];
 };
@@ -1424,10 +1425,11 @@ export function prepareChatPreview(
   conversationId: string,
   messageId: string,
   destination: ChatPreviewDestination,
+  directGeneration = false,
 ): Promise<ConversationDto> {
   return apiRequest(`/api/v1/conversations/${conversationId}/chat-preview/${messageId}/prepare`, {
     method: "POST",
-    body: JSON.stringify(destination),
+    body: JSON.stringify({ ...destination, direct_generation: directGeneration || undefined }),
   });
 }
 
@@ -1796,6 +1798,7 @@ export function sendConversationMessage(
     useSpaceKnowledge?: boolean;
     enabledToolNames?: string[];
     contextBuildEnabled?: boolean;
+    directGeneration?: boolean;
     inheritAttachments?: boolean;
     intentOverride?: ConversationIntent;
     targetScope?: "inferred" | "selected";
@@ -1838,6 +1841,7 @@ export function sendConversationMessage(
       use_space_knowledge: input.useSpaceKnowledge ?? false,
       enabled_tool_names: input.enabledToolNames,
       context_build_enabled: input.contextBuildEnabled,
+      direct_generation: input.directGeneration || undefined,
       inherit_attachments: input.inheritAttachments ?? true,
       intent_override: input.intentOverride,
       target_scope: input.targetScope ?? "inferred",

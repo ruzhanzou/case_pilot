@@ -35,7 +35,7 @@ test("Context Prepare keeps login scenarios and selected revisions separate on a
   await page.locator('input[type="password"]').fill(account.password);
   await submit("/auth/login", () => page.locator('form button[type="submit"]').click());
 
-  const prepare = page.getByRole("switch", { name: "准备上下文" });
+  const prepare = page.getByRole("switch", { name: "先梳理需求" });
   await prepare.click();
   await expect(prepare).toBeChecked();
   await expect(page.getByLabel("梳理深度")).toHaveValue("standard");
@@ -55,14 +55,15 @@ test("Context Prepare keeps login scenarios and selected revisions separate on a
     type: "context_pack", status: "ready", version: 1,
   });
   const pack = page.getByRole("region", { name: "Context Pack", exact: true });
-  const turn = await submit("/messages", () => pack.getByRole("button", { name: "按 Context 生成" }).click());
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
+  const turn = await submit("/messages", () => pack.getByRole("button", { name: "确认需求并生成测试点" }).click());
   expect(turn.action).toMatchObject({ type: "test_design", point_count: 2 });
   const planned = await state();
   expect(planned.candidates).toHaveLength(0);
   const [design] = planned.context.designs;
   expect(design.context_version).toBe(1);
   await page.screenshot({ path: info.outputPath("login-design.png") });
-  await submit("/design", () => page.getByRole("button", { name: /^确认并生成候选/ }).click());
+  await submit("/design", () => page.getByRole("button", { name: /^生成候选用例/ }).click());
   const rows = page.locator(".task-result-cases summary[data-review-item]");
   await expect(rows).toHaveCount(2);
   const drafts: WorkspaceCandidateDto[] = (await state()).candidates;

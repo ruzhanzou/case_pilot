@@ -32,16 +32,16 @@ button.trigger, button.context, .controls button.preference {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
   height: 36px;
   margin: 0;
-  padding: 0 10px;
+  padding: 0 5px;
   border: 0;
   border-radius: 10px;
   color: #475569;
   background: transparent;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -160,13 +160,9 @@ button.trigger, button.context, .controls button.preference {
   padding: 0 5px;
   font-size: 12px;
 }
-@media (max-width: 600px) {
-  button.context, button.trigger { gap: 5px; padding: 0 5px; font-size: 12px; }
-}
-
 @container composer (max-width: 400px) {
-  :global(.principle-composer) .controls button.trigger > span,
-  :global(.principle-composer) .controls button.trigger > svg:last-child { display: none; }
+  :global(.principle-composer) .controls:not(:has(.project, .preference)) button.trigger > span,
+  :global(.principle-composer) .controls:not(:has(.project, .preference)) button.trigger > svg:last-child { display: none; }
   :global(.principle-composer) .controls button.trigger { min-width: 32px; gap: 3px; }
   .controls .project { max-width: 155px; }
   .controls:has(.project, .preference) { order: -1; flex-basis: 100%; }

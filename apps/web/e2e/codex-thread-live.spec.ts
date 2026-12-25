@@ -28,6 +28,7 @@ test("direct design, compact, revise and recover the original requirement in a n
   const chat = "/conversations/" + id;
   const state = async () => (await page.request.get(api + chat)).json();
   await page.goto("/workbench" + chat);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const input = page.getByRole("textbox", { name: "对话消息", exact: true });
   const thread = page.locator(".workbench-thread");
   const send = async (text: string, version: number) => {
@@ -54,7 +55,7 @@ test("direct design, compact, revise and recover the original requirement in a n
   const first = await send(`本次需求代号为 ${rule}，代号只用于对话，不要写进用例。图书借阅系统中，已登录的读者已续借同一本书两次，再次点击续借时应提示“已达续借上限”，到期日保持不变。请直接生成恰好一条待审用例，仅一个测试点，不入库。`, 0);
   expect(first.turn.action.type, first.turn.assistant_message.content).toBe("test_design");
   const design = page.getByRole("region", { name: "测试设计" });
-  const confirm = design.getByRole("button", { name: /^确认并生成候选 \(1\)/ });
+  const confirm = design.getByRole("button", { name: /^生成候选用例 \(1\)/ });
   await expect(confirm).toBeEnabled();
   expect((await state()).candidates).toHaveLength(0);
   await page.screenshot({ path: info.outputPath("design.png") });
@@ -114,6 +115,7 @@ test("Context generates a test plan, then chat revises one point and a requireme
   const chat = "/conversations/" + id;
   const state = async () => (await page.request.get(api + chat)).json();
   await page.goto("/workbench" + chat);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   const input = page.getByRole("textbox", { name: "对话消息", exact: true });
   const pack = page.getByLabel("Context Pack", { exact: true });
   const submit = async (action: () => Promise<void>) => {
@@ -129,11 +131,11 @@ test("Context generates a test plan, then chat revises one point and a requireme
     expect(assistant?.metadata.workbench_agent?.agent_turn_status, assistant?.content).toBe("completed");
     return tools;
   };
-  await page.locator(".principle-chat").getByRole("switch", { name: /Context Build/ }).click();
+  await page.locator(".principle-chat").getByRole("switch", { name: "先梳理需求" }).click();
   await expect(pack.getByRole("switch")).toHaveAttribute("aria-checked", "true");
   await input.fill("只测试图书成功续借一次，仅设计一个测试点和一条用例。已登录读者在网页端我的借阅页打开一本借阅中、未逾期、无人预约且未达续借上限的书，应还日期为 2026-11-10。点击一次续借后，页面提示“续借成功”，应还日期延后 7 天至 2026-11-17，刷新后保持该日期。提示和日期都符合才通过，其他路径与通知均不在范围内。");
   await submit(() => input.press("Enter"));
-  const generate = pack.getByRole("button", { name: "按 Context 生成", exact: true });
+  const generate = pack.getByRole("button", { name: "确认需求并生成测试点", exact: true });
   await expect(generate).toBeEnabled();
   await page.screenshot({ path: info.outputPath("context-ready.png") });
   await submit(() => generate.click());
@@ -156,7 +158,7 @@ test("Context generates a test plan, then chat revises one point and a requireme
     version: 2, status: "draft", context_version: 1, points: [{ id: point.id, risk, expected: point.expected }],
   });
   await page.screenshot({ path: info.outputPath("revised-plan.png") });
-  await plan.getByRole("button", { name: /^确认并生成候选 \(1\)/ }).click();
+  await plan.getByRole("button", { name: /^生成候选用例 \(1\)/ }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   const confirmed = await state();
   expect(confirmed.candidates).toMatchObject([{ snapshot: { design_version: 2, priority: risk } }]);

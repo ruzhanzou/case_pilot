@@ -50,7 +50,8 @@ async function mockWorkbench(page: Page) {
     else if (path.endsWith("/conversations")) {
       const space = request.postDataJSON().space_id;
       json = conversation(space, "new-" + space);
-    } else if (path.endsWith("/conversations/old") || path.endsWith("/conversations/new-A")) json = {
+    } else if (path.endsWith("/conversations/new-B")) json = conversation("B", "new-B");
+    else if (path.endsWith("/conversations/old") || path.endsWith("/conversations/new-A")) json = {
       ...conversation("A", path.split("/").at(-1)!), context: { pending_attachments: [attachment] },
     };
     else if (path.endsWith("/attachments")) json = { source: { id: "source-A", space_id: "A", status: "processing" } };
@@ -151,6 +152,47 @@ for (const [step, pattern] of [
   });
 }
 
+test("the global new conversation button starts fresh instead of restoring the last workspace", async ({ page }) => {
+  await mockWorkbench(page);
+  await page.goto("/workbench/conversations/bound");
+  await expect(page.locator(".workbench-thread")).toBeVisible();
+  await page.getByRole("button", { name: "空间知识库", exact: true }).click();
+  await expect(page).toHaveURL(/\/knowledge$/);
+
+  const start = page.getByRole("button", { name: "新建对话", exact: true });
+  await expect(start).toBeInViewport();
+  const box = (await start.boundingBox())!;
+  expect(page.viewportSize()!.width - box.x - box.width).toBeLessThanOrEqual(32);
+  expect(page.viewportSize()!.height - box.y - box.height).toBeLessThanOrEqual(32);
+  await start.click();
+  await expect(page).toHaveURL(/\/workbench$/);
+  const prompt = page.locator(".new-conversation__landing textarea");
+  await expect(prompt).toBeFocused();
+  await prompt.fill("未发送的内容");
+  await expect(start).toHaveCount(0);
+  await expect(page.locator(".new-conversation__examples")).toHaveCount(0);
+  await page.reload();
+  await expect(prompt).toHaveValue("未发送的内容");
+  await page.locator(".management-space-switcher select").selectOption("B");
+  await expect(prompt).toHaveValue("");
+  await page.locator(".management-space-switcher select").selectOption("A");
+  await expect(prompt).toHaveValue("未发送的内容");
+  await prompt.clear();
+  await expect(page.locator(".new-conversation__examples")).toBeVisible();
+});
+
+test("the global new conversation button leaves the mobile send button reachable", async ({ page }) => {
+  await mockWorkbench(page);
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto("/workbench/conversations/bound");
+  const send = page.locator(".principle-composer .chat-send");
+  await page.locator(".principle-composer textarea").fill("测试消息");
+  await send.click({ trial: true });
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
+  await expect(page).toHaveURL(/\/workbench$/);
+  await expect(page.locator(".new-conversation__landing textarea")).toHaveValue("");
+});
+
 test("a late history lookup cannot replace a newly reset blank composer", async ({ page }) => {
   await mockWorkbench(page);
   await page.goto("/workbench");
@@ -200,6 +242,7 @@ for (const success of [true, false]) {
     await expect(page.locator(".new-conversation__message--user")).toHaveCount(success ? 1 : 0);
     if (success) await expect(page.locator(".new-conversation__messages")).toContainText(assistant.content);
     await expect(page.locator(".management-banner-error")).toHaveCount(0);
+    await expect(composer.locator("textarea")).toHaveValue(success ? "" : user.content);
     await composer.locator("textarea").fill("下一条消息");
     await expect(composer.locator('button[type="submit"]')).toBeEnabled();
   });
@@ -227,7 +270,10 @@ test("a late failed send cannot clear a newer pending message or its busy state"
     await expect(submit).toBeDisabled();
   } finally { await second.resume(); }
   await expect(submit).toBeEnabled();
-  await expect(composer.locator("textarea")).toHaveValue("新消息");
+  await expect(composer.locator("textarea")).toHaveValue("新消息\n下一条");
+  await expect(page).toHaveURL(/\/workbench\/conversations\/new-B$/);
+  await page.reload();
+  await expect(composer.locator("textarea")).toHaveValue("新消息\n下一条");
 });
 
 for (const operation of ["upload", "remove", "failed upload"] as const) {
@@ -280,8 +326,7 @@ for (const draft of [false, true]) {
       if (dialogs.length === 5) await dialog.accept();
       else await dialog.dismiss();
     });
-    const create = page.locator(".principle-new-conversation");
-    await create.click();
+    await page.getByRole("button", { name: "新建对话", exact: true }).click();
     expect(dialogs).toEqual(["confirm"]);
     await expect(field).toHaveValue("保留未保存的编辑");
     await page.locator(".management-space-switcher select").selectOption("B");
@@ -293,7 +338,7 @@ for (const draft of [false, true]) {
     await page.getByRole("button", { name: "查看正式集合" }).click();
     expect(dialogs).toHaveLength(4);
     await expect(field).toHaveValue("保留未保存的编辑");
-    await create.click();
+    await page.getByRole("button", { name: "新建对话", exact: true }).click();
     await expect(page.locator(".new-conversation__composer")).toBeVisible();
     expect(dialogs).toHaveLength(5);
   });

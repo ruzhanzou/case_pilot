@@ -42,7 +42,7 @@ for (const status of ['ready'] as string[]) {
     expect(await before.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeGreaterThan(0);
     await page.setViewportSize({width:1024,height:768});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1024);
-    const accept=review.getByRole('button',{name:'Accept this case',exact:true});
+    const accept=review.getByRole('button',{name:'Apply checked changes to this case (1)',exact:true});
     await accept.scrollIntoViewIfNeeded();await expect(accept).toBeInViewport();
     await page.screenshot({path:info.outputPath('narrow-long-review.png'),fullPage:true});
   });

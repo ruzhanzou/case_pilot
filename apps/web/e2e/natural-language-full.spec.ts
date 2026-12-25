@@ -536,7 +536,7 @@ for (const acceptFirst of [true, false]) test(`NL-PARTIAL-${acceptFirst ? 'ACCEP
   const row = page.locator('.collection-changes__items > details').filter({ hasText: a.case_key });
   await row.locator('summary').click();
   const reviewed = page.waitForResponse(r => r.request().method() === 'POST' && /\/case-change-sets\/[^/]+\/apply$/.test(new URL(r.url()).pathname));
-  await row.getByRole('button', { name: acceptFirst ? '采纳此用例' : '丢弃此建议', exact: true }).click();
+  await row.getByRole('button', { name: acceptFirst ? /^应用本条已选修改（\d+）$/ : '丢弃此建议', exact: true }).click();
   const response = await reviewed; expect(response.ok(), await response.text()).toBeTruthy();
   const partial = await s.read(), reviewedA = partial.find((c: any) => c.id === a.id);
   if (acceptFirst) { expect(reviewedA.priority).toBe('P0'); unchangedExcept(a, reviewedA, ['priority']); }
@@ -905,7 +905,7 @@ test('NL-NEW-CONVERSATION pending suggestions remain isolated from a new convers
   expect(prior.items[0].proposed_snapshot.title).toBe('旧对话未采纳标题');
   const oldConversation = await get(page, `/conversations/${initial.conversation_id}`);
   expect(await s.read()).toEqual(journal.original);
-  await page.getByRole('button', { name: '创建新对话', exact: true }).click();
+  await page.getByRole('button', { name: '新建对话', exact: true }).click();
   const composer = page.locator('.new-conversation__composer');
   await composer.locator('textarea').fill(`把 ${b.case_key} 的优先级改为P0，其他字段不变。`);
   const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/messages'), { timeout: 180000 });

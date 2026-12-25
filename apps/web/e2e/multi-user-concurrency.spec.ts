@@ -116,14 +116,14 @@ test('two accounts independently chat and generate, then safely contend on a sha
     evidence.rewriteTurns = await Promise.all(pages.map((p, i) => send(p,
       `只修改正式用例 ${target.case_key} 的标题为“并发${i === 0 ? '甲' : '乙'}版标题”，其他字段保持原样，请生成修改建议供我审阅。`)));
     evidence.proposals = await Promise.all(pages.map((p, i) => settle(p, workspaces[i].id)));
-    await Promise.all(pages.map(p => expect(p.getByRole('button', { name: '应用已选修改', exact: true }).last()).toBeEnabled({ timeout: 60_000 })));
+    await Promise.all(pages.map(p => expect(p.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).last()).toBeEnabled({ timeout: 60_000 })));
     expect((await get(a, `/test-cases/${target.id}`)).current_revision_id).toBe(target.current_revision_id);
     const pendingA = a.waitForResponse(r => r.request().method() === 'POST' && /\/case-change-sets\/.*\/apply$/.test(r.url()));
-    await a.getByRole('button', { name: '应用已选修改', exact: true }).last().click();
+    await a.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).last().click();
     const applied = await pendingA;
     expect(applied.ok(), await applied.text()).toBeTruthy();
     const pendingB = b.waitForResponse(r => r.request().method() === 'POST' && /\/case-change-sets\/.*\/apply$/.test(r.url()));
-    await b.getByRole('button', { name: '应用已选修改', exact: true }).last().click();
+    await b.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).last().click();
     const conflict = await pendingB;
     expect(conflict.status()).toBe(409);
     expect((await conflict.json()).detail).toBe('revision_conflict');
@@ -323,7 +323,7 @@ test('five accounts simultaneously use their own conversations, generation and m
     }
     expect(await get(pages[0], `/collections/${evidence.collection.id}/test-cases`)).toEqual(evidence.originalCases);
     evidence.applied = await Promise.all(pages.map((p, i) => timed('apply', i, async () => {
-      const button = p.getByRole('button', { name: '应用已选修改', exact: true }).last();
+      const button = p.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).last();
       await expect(button).toBeEnabled({ timeout: 60_000 });
       const pending = p.waitForResponse(r => r.request().method() === 'POST' && /\/case-change-sets\/.*\/apply$/.test(r.url()));
       await button.click(); const r = await pending; expect(r.ok(), await r.text()).toBeTruthy(); return r.json();

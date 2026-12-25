@@ -92,7 +92,7 @@ export function ContextQuestion({ pack, draft, disabled, answer }: {
   </section>;
 }
 
-export function ContextSummary({ pack }: { pack: ContextPack }) {
+export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; directGeneration?: boolean }) {
   const {pick} = useI18n();
   const review = pack.review;
   if (!review) return null;
@@ -186,7 +186,8 @@ export function ContextSummary({ pack }: { pack: ContextPack }) {
         `${targets.length} test ${targets.length === 1 ? "target" : "targets"} · ${ready} ${ready === 1 ? "rule" : "rules"} ready · ${rules.length - ready} pending`,
         `${targets.length} 项待测能力 · ${ready} 条规则可确认 · ${rules.length - ready} 条待补充`,
       )}</p>}
-      {pack.partial && <p className={styles.question}>{pick("Design only the confirmed scope", "仅设计已明确范围")}
+      {pack.partial && <p className={styles.question}>{directGeneration
+        ? pick("Draft only the confirmed scope", "仅按已明确范围生成候选") : pick("Design only the confirmed scope", "仅设计已明确范围")}
         {review.verified_scope && " · " + review.verified_scope}</p>}
     </section>
     {compact && openItems}

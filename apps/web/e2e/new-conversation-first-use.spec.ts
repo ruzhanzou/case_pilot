@@ -284,7 +284,7 @@ test("prefer existing stays on across chat turns, reloads and collection workspa
   const off = page.getByRole("button", { name: "关闭优先复用已有用例" });
   const strategy = page.getByLabel("用例生成策略");
   await page.goto("/workbench");
-  await expect(page.getByRole("switch", { name: "准备上下文" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "先梳理需求" })).toBeVisible();
   await tools.click();
   await strategy.selectOption("select");
   await page.getByText("本轮优先参考的用例集").click();
@@ -304,7 +304,7 @@ test("prefer existing stays on across chat turns, reloads and collection workspa
   await tools.click();
   await expect(strategy).toHaveValue("select");
   await page.keyboard.press("Escape");
-  await page.getByRole("switch", { name: "准备上下文" }).click();
+  await page.getByRole("switch", { name: "先梳理需求" }).click();
   const prepare = await submit("先梳理需求");
   expect(prepare.context_build_enabled).toBe(true);
   expect(prepare).not.toHaveProperty("prefer_existing_assets");
@@ -319,7 +319,7 @@ test("prefer existing stays on across chat turns, reloads and collection workspa
   await expect(strategy).toHaveValue("generate");
 });
 
-test("reuse preference is isolated by account and space and cleared by another strategy", async ({ page }) => {
+test("planning and reuse are isolated by account and space, another strategy clears reuse", async ({ page }) => {
   await mockWorkspace(page, false);
   let accountId = "one";
   let spaceId = "space";
@@ -335,16 +335,22 @@ test("reuse preference is isolated by account and space and cleared by another s
     accountId = user;
     spaceId = space;
     await page.goto("/workbench");
-    await expect(page.getByRole("switch", { name: "准备上下文" })).toBeVisible();
+    await expect(page.getByRole("switch", { name: "先梳理需求" })).toBeVisible();
     await page.getByRole("button", { name: "工具", exact: true }).click();
   };
+  const plan = page.getByRole("switch", { name: "先确认测试点" });
   await open("one", "space");
   await strategy.selectOption("select");
+  await page.keyboard.press("Escape");
+  await plan.click();
   await open("two", "space");
+  await expect(plan).not.toBeChecked();
   await expect(strategy).toHaveValue("generate");
   await open("one", "another");
+  await expect(plan).not.toBeChecked();
   await expect(strategy).toHaveValue("generate");
   await open("one", "space");
+  await expect(plan).toBeChecked();
   await expect(strategy).toHaveValue("select");
   await strategy.selectOption("select_and_generate");
   await open("one", "space");
@@ -365,7 +371,7 @@ test("connected tools are scoped, individually selectable and sent with the mess
   await page.goto("/workbench");
   const trigger = page.getByRole("button", { name: "工具", exact: true });
   const composer = page.getByLabel("写给 CasePilot");
-  await expect(page.getByRole("switch", { name: "准备上下文" })).not.toBeChecked();
+  await expect(page.getByRole("switch", { name: "先梳理需求" })).not.toBeChecked();
   await expect(page.getByText("自动识别意图")).toHaveCount(0);
   await composer.fill("请查找登录需求");
   await trigger.click();
@@ -398,7 +404,7 @@ test("connected tools are scoped, individually selectable and sent with the mess
   await expect(lookup).toBeChecked();
   await lookup.click();
   await page.keyboard.press("Escape");
-  await page.getByRole("switch", { name: "准备上下文" }).click();
+  await page.getByRole("switch", { name: "先梳理需求" }).click();
   await page.getByLabel("梳理深度").selectOption("deep");
   await trigger.click();
   await expect(dialog.getByLabel("用例生成策略")).toBeDisabled();
@@ -512,8 +518,8 @@ for (const suggested of [true, false]) {
   });
 }
 
-for (const existing of [true, false]) {
-  test(`chat preview waits for test point confirmation (${existing ? "existing" : "new"} collection)`, async ({ page }) => {
+for (const existing of [true, false]) for (const direct of [true, false]) {
+  test(`chat preview ${direct ? "opens drafts directly" : "waits for test point confirmation"} (${existing ? "existing" : "new"} collection)`, async ({ page }) => {
     await mockWorkspace(page, false);
     const destination = existing ? collection : { ...collection, id: "new", name: "手机登录", case_count: 0 };
     const assistant = { role: "assistant", intent: "KNOWLEDGE_QA", status: "completed", citations: [], target_case_ids: [] };
@@ -549,7 +555,7 @@ for (const existing of [true, false]) {
       const path = new URL(request.url()).pathname;
       if (path.endsWith("/conversations/first/chat-preview/preview/prepare") && request.method() === "POST") {
         submissions.push(request.postDataJSON());
-        return route.fulfill({ json: planned });
+        return route.fulfill({ json: request.postDataJSON().direct_generation ? workspace : planned });
       }
       if (path.endsWith("/conversations/first/chat-preview/preview/confirm") && request.method() === "POST") {
         confirmations.push(request.postDataJSON());
@@ -559,7 +565,7 @@ for (const existing of [true, false]) {
         return route.fulfill({ json: [collection, destination] });
       }
       if (path.endsWith("/conversations/first") || path.endsWith("/workspaces/first")) {
-        return route.fulfill({ json: confirmations.length ? workspace : submissions.length ? planned : chat });
+        return route.fulfill({ json: confirmations.length || (direct && submissions.length) ? workspace : submissions.length ? planned : chat });
       }
       if (path.endsWith("/generation-models")) return route.fulfill({ json: {
         default_model_id: "auto", models: [{ id: "auto", provider: "Codex App Server", label: "Auto" }],
@@ -570,7 +576,10 @@ for (const existing of [true, false]) {
     await page.goto("/workbench/conversations/first");
     const picker = page.locator(".new-conversation__message--assistant .conversation-collection-picker");
     await expect(picker).toHaveCount(1);
-    const submit = picker.getByRole("button", { name: "审阅测试点（2 个）" });
+    const switcher = page.getByRole("switch", { name: "先确认测试点" });
+    await expect(switcher).toHaveAttribute("aria-checked", "false");
+    if (!direct) await switcher.click();
+    const submit = picker.getByRole("button", { name: direct ? "直接生成候选（2 条）" : "审阅测试点（2 个）" });
     const name = picker.getByLabel("新集合名称");
     await expect(name).toHaveValue("登录测试");
     await name.clear();
@@ -584,6 +593,15 @@ for (const existing of [true, false]) {
     expect(submissions).toHaveLength(0);
     await submit.click();
     const review = page.getByRole("tab", { name: "用例审阅" });
+    if (direct) {
+      await expect(review).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("正确密码");
+      expect(confirmations).toEqual([]);
+      expect(submissions).toEqual([{ ...(existing ? { collection_id: "existing" } : { new_collection_name: "手机登录" }), direct_generation: true }]);
+      await expect(switcher).not.toBeChecked();
+      return;
+    }
+    await expect(switcher).toBeChecked();
     const planTab = page.getByRole("button", { name: "测试设计" });
     const panel = page.getByRole("region", { name: "测试点", exact: true });
     await expect(planTab).toHaveAttribute("aria-pressed", "true");
@@ -597,7 +615,7 @@ for (const existing of [true, false]) {
     await expect(planTab).toHaveAttribute("aria-pressed", "true");
     await expect(panel.locator(".plan-point-name")).toHaveText(points);
     expect(confirmations).toEqual([]);
-    const confirm = panel.getByRole("button", { name: "确认并生成草稿 · 2" });
+    const confirm = panel.getByRole("button", { name: "确认并生成候选 · 2" });
     await confirm.click();
     await expect(review).toHaveAttribute("aria-selected", "true");
     expect(confirmations).toEqual([{ collection_id: destination.id, selection_version: 0 }]);
@@ -638,32 +656,32 @@ for (const width of [1440, 390]) test(`focus and search restrict chat drafts onl
   await page.goto("/workbench/conversations/first?tab=plan");
   const panel = page.getByRole("region", { name: "测试点", exact: true });
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
-  const submit = panel.getByRole("button", { name: /^确认并生成草稿/ });
-  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  const submit = panel.getByRole("button", { name: /^确认并生成候选/ });
+  await expect(submit).toHaveText("确认并生成候选 · 4");
   const point = panel.locator(".plan-point-name").first();
   const position = (await point.boundingBox())!;
   await dragPlan(page, point, { x: position.x + 15, y: position.y + 8 }, -45, 28);
-  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  await expect(submit).toHaveText("确认并生成候选 · 4");
   await button("全局显示脑图").click();
   await button("聚焦分支：预约").click();
   await expect(panel.locator(".plan-point-name")).toHaveText([points[1], points[3]]);
   await expect(panel).toContainText("其中 2 个在当前视图外");
   await panel.getByRole("searchbox").fill("取消");
   await expect(panel.locator(".plan-point-name")).toHaveText([points[3]]);
-  await expect(submit).toHaveText("确认并生成草稿 · 4");
+  await expect(submit).toHaveText("确认并生成候选 · 4");
   await button("仅选当前结果").click();
   await panel.getByRole("searchbox").clear();
   await button("全部分支").click();
   await button("隐藏用例叶子节点").click();
   await expect(panel.locator(".plan-point-name")).toHaveCount(0);
-  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await expect(submit).toHaveText("确认并生成候选 · 1");
   await button("显示用例叶子节点").click();
   await expect(panel.getByRole("checkbox", { name: "纳入取消预约" })).toBeChecked();
-  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await expect(submit).toHaveText("确认并生成候选 · 1");
   await page.reload();
-  await expect(submit).toHaveText("确认并生成草稿 · 1");
+  await expect(submit).toHaveText("确认并生成候选 · 1");
   await panel.getByRole("checkbox", { name: "纳入预约", exact: true }).check();
-  await expect(submit).toHaveText("确认并生成草稿 · 2");
+  await expect(submit).toHaveText("确认并生成候选 · 2");
   expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: info.outputPath("checked.png") });
   if (width > 680) {
@@ -671,7 +689,7 @@ for (const width of [1440, 390]) test(`focus and search restrict chat drafts onl
     await expect(button("退出全屏")).toBeVisible();
     const full = (await point.boundingBox())!;
     await dragPlan(page, point, { x: full.x + 15, y: full.y + 8 }, -46, 32);
-    await expect(submit).toHaveText("确认并生成草稿 · 2");
+    await expect(submit).toHaveText("确认并生成候选 · 2");
     await button("全局显示脑图").click();
     await button("退出全屏").click();
     await expect(button("全屏查看测试计划")).toBeVisible();
@@ -680,7 +698,7 @@ for (const width of [1440, 390]) test(`focus and search restrict chat drafts onl
   await submit.click();
   await expect.poll(() => submissions).toEqual([{ collection_id: collection.id, selection_version: 0, point_numbers: [2, 4] }]);
   await expect(submit).toBeEnabled();
-  await expect(submit).toHaveText("确认并生成草稿 · 2");
+  await expect(submit).toHaveText("确认并生成候选 · 2");
 });
 
 test("a search opens query results and keeps pending chat preview points available", async ({ page }) => {
@@ -714,7 +732,7 @@ test("a search opens query results and keeps pending chat preview points availab
   await plan.click();
   const panel = page.getByRole("region", { name: "测试点", exact: true });
   await expect(panel.locator(".plan-point-name")).toHaveText(points);
-  await expect(panel.getByRole("button", { name: "确认并生成草稿 · 2" })).toBeEnabled();
+  await expect(panel.getByRole("button", { name: "确认并生成候选 · 2" })).toBeEnabled();
 
   // Older workspaces retain the preview payload even after a new generation.
   events.splice(1, 0, { kind: "generate", count: 1, at: "2026-12-22T10:00:30Z" });
@@ -762,7 +780,7 @@ test("a test plan link opens the original chat scenarios without regenerating ol
   await expect(panel.locator(".plan-point-name")).toHaveText(points.map(point => point.split(" · ")[1]));
   await expect(panel.getByRole("treeitem", { name: "Android · 1 个测试点" })).toContainText("断网后恢复登录");
   await expect(panel.getByRole("treeitem", { name: "iOS · 1 个测试点" })).toContainText("取消授权后返回登录页");
-  await expect(page.getByRole("button", { name: /确认并生成草稿/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /确认并生成候选/ })).toHaveCount(0);
   await page.getByRole("button", { name: "用例工作区", exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: "用例审阅" })).toContainText("断网后恢复登录");
   expect(submitted).toEqual([]);

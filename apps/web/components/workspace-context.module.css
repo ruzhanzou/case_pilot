@@ -8,6 +8,10 @@
 .panel button:hover:enabled { border-color: #8ab3f7; }
 .panel button.primary { background: #2563eb; border-color: #2563eb; color: white; }
 .row button.toggle, :global(.flow-heading) button.toggle { margin-left: auto; border: 0; background: transparent; padding: 4px; color: #475569; font-size: 12px; cursor: pointer; }
+:global(.flow-clarify):has(.toggle) { display: flex; align-items: center; gap: 4px; }
+:global(.flow-heading) button.toggle { margin-left: 0; min-height: 36px; padding-inline: 5px; gap: 5px; border-radius: 10px; }
+:global(.flow-heading) button.toggle[aria-checked=true] { color: #1d4ed8; background: #eff6ff; }
+:global(.flow-heading) button.toggle:hover:enabled { background: #f1f5f9; }
 .toggle i { display: block; background: #a5b1c2; width: 30px; border-radius: 16px; padding: 3px; box-sizing: border-box; }
 .toggle i::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: white; transition: transform .12s; }
 .toggle[aria-checked=true] i { background: #2563eb; }
@@ -21,6 +25,7 @@
 .modes button[aria-pressed=true] { color: #1d4ed8; background: #edf4ff; }
 .pack { border-block: 1px solid #e4eaf2; padding: 16px 0 4px; margin-top: 12px; }
 .pack h3 { font-size: 16px; color: #192942; }
+.pack button.publish { border: 0; padding: 4px 6px; color: #1d4ed8; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .pack h4 { font-size: 13px; color: #475569; }
 .pack section { margin: 15px 0; }
 .pack ul { padding-left: 20px; margin: 5px 0; list-style: disc; }
@@ -31,7 +36,7 @@
 .question svg { flex-shrink: 0; margin-top: 2px; }
 .panel summary { cursor: pointer; font-weight: 500; color: #475c7d; }
 .panel details { padding: 9px 0; }
-.actions { position: sticky; bottom: 0; background: white; padding: 10px 0; margin: 4px 0 10px; justify-content: end; }
+.actions { position: sticky; bottom: 0; background: white; padding: 10px 0; padding-inline-end: var(--conversation-button-space, 0px); margin: 4px 0 10px; justify-content: end; }
 .actions small { margin-right: auto; }
 .panel footer button { font-size: 12px; }
 .panel footer button:global(.attachment-open) { padding: 0; border: 0; background: none; }

@@ -14,16 +14,24 @@ import {
   type TestCaseDto,
 } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
+import { resolveExportCases } from "@/lib/excel-export";
 import { emptyCaseSearch } from "@/lib/case-search";
 import { PlaylistCaseEditor, playlistLimit, type PlaylistSelection } from "./playlist-case-editor";
 import { PlaylistDetails } from "./playlist-case-browser";
 import { Check, ListChecks, LoaderCircle, PencilLine, Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+export type PlaylistSeed = {
+  collectionId: string;
+  scope: "filtered" | "all";
+  cases: readonly Pick<TestCaseDto, "id" | "current_revision_id">[];
+};
+
 type PlaylistPickerProps = {
   spaceId: string;
   collections: CaseCollectionDto[];
   seedCollectionId: string;
+  seed?: PlaylistSeed;
   requestId: number;
   creationSessionId?: string;
   initialId?: string;
@@ -31,6 +39,7 @@ type PlaylistPickerProps = {
   selectedPlaylistId: string;
   onSelect: (playlist: PlaylistDto | null) => void;
   onError: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 function messageFromError(caught: unknown, fallback: string) {
@@ -46,6 +55,7 @@ function PlaylistPickerSession({
   spaceId,
   collections,
   seedCollectionId,
+  seed,
   requestId,
   creationSessionId,
   initialId,
@@ -53,6 +63,7 @@ function PlaylistPickerSession({
   selectedPlaylistId,
   onSelect,
   onError,
+  onDirtyChange,
 }: PlaylistPickerProps) {
   const { pick } = useI18n();
   const [playlists, setPlaylists] = useState<PlaylistDto[]>([]);
@@ -66,6 +77,27 @@ function PlaylistPickerSession({
   const [awaitingSeedChoice, setAwaitingSeedChoice] = useState(false);
   const [name, setName] = useState("");
   const [selection, setSelection] = useState<PlaylistSelection>(new Map());
+  const [baseline, setBaseline] = useState({ name: "", ids: [] as string[] });
+  const loadDraft = (name: string, items: PlaylistSelection) => {
+    setName(name);
+    setSelection(items);
+    setBaseline({ name, ids: [...items.keys()] });
+  };
+  const dirty = editing && (name !== baseline.name || selection.size !== baseline.ids.length ||
+    [...selection.keys()].some((id, index) => id !== baseline.ids[index]));
+  const canReplaceDraft = () => !dirty || window.confirm(pick(
+    "Discard your unsaved Playlist changes?", "放弃尚未保存的 Playlist 修改吗？",
+  ));
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    if (!management || !dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [management, dirty]);
   const [criteria, setCriteria] = useState(emptyCaseSearch);
   const [editorKey, setEditorKey] = useState(0);
   const [draftError, setDraftError] = useState("");
@@ -100,27 +132,37 @@ function PlaylistPickerSession({
     setSaving(false);
     setEditing(false);
     setEditingId(null);
-    setName("");
-    setSelection(new Map());
+    loadDraft("", new Map());
     setCriteria(emptyCaseSearch);
     setDeduplicatedCount(0);
     setDraftError("");
   };
 
-  const beginNewFromCollection = async (collectionId: string) => {
+  const beginNewFromCollection = async (collectionId: string, requested?: PlaylistSeed) => {
     const collection = collections.find((item) => item.id === collectionId);
-    if (!collection) return;
+    if (!collection || requested && requested.collectionId !== collectionId) {
+      onError(pick("Collection unavailable. Open it again to check the scope.", "集合不可用，请返回集合核对执行范围。"));
+      return;
+    }
     const epoch = ++editorEpoch.current;
     setSaving(true);
     onError("");
     try {
       const collectionCases = await listTestCases(collectionId);
       if (!mounted.current || editorEpoch.current !== epoch) return;
+      const items = requested
+        ? resolveExportCases(requested.cases, collectionCases, requested.scope)
+        : collectionCases;
+      if (!items || new Set(items.map(item => item.id)).size !== items.length) {
+        onError(pick("Cases changed. Return to the collection and check the scope.",
+          "用例已变动，请返回集合重新核对执行范围。"));
+        return;
+      }
       setEditing(true);
       setEditingId(null);
-      setName(collection.name);
+      const suffix = requested?.scope === "filtered" ? pick(` - Matches (${items.length})`, ` - 筛选结果（${items.length}）`) : "";
+      loadDraft(collection.name.slice(0, 160 - suffix.length) + suffix, new Map(items.map(item => [item.id, item])));
       setCriteria({ ...emptyCaseSearch, collectionId });
-      setSelection(new Map(collectionCases.map(item => [item.id, item])));
       setAwaitingSeedChoice(false);
       onSelect(null);
     } catch (caught) {
@@ -147,6 +189,13 @@ function PlaylistPickerSession({
         setPlaylists(playlistItems);
         resetDraft();
         if (management) return;
+        if (seed) {
+          // A filtered launch is an explicit selection, never a suggestion to
+          // reuse an existing Playlist or fall back to the full collection.
+          onSelect(null);
+          await beginNewFromCollection(seedCollectionId, seed);
+          return;
+        }
         if (initialId) {
           const item = playlistItems.find(p => p.id === initialId);
           onSelect(item ?? null);
@@ -159,8 +208,7 @@ function PlaylistPickerSession({
             return;
           }
           const requestedCaseIds = new Set(creationSession.playlist.case_ids ?? []);
-          setName(creationSession.playlist.name ?? "");
-          setSelection(new Map(caseItems
+          loadDraft(creationSession.playlist.name ?? "", new Map(caseItems
             .filter(item => requestedCaseIds.has(item.id) || requestedCaseIds.has(item.case_key))
             .map(item => [item.id, item])));
           setCreationDraft({
@@ -202,6 +250,7 @@ function PlaylistPickerSession({
   }, [creationSessionId, requestId, spaceId]);
 
   const selectPlaylist = (playlist: PlaylistDto) => {
+    if (!canReplaceDraft()) return;
     onError("");
     editorEpoch.current += 1;
     setSaving(false);
@@ -211,6 +260,7 @@ function PlaylistPickerSession({
   };
 
   const editPlaylist = (playlist: PlaylistDto) => {
+    if (!canReplaceDraft()) return;
     editorEpoch.current += 1;
     setEditorKey(editorEpoch.current);
     setSaving(false);
@@ -218,8 +268,7 @@ function PlaylistPickerSession({
     onError("");
     setEditing(true);
     setEditingId(playlist.id);
-    setName(playlist.name);
-    setSelection(new Map(playlist.cases.map(entry =>
+    loadDraft(playlist.name, new Map(playlist.cases.map(entry =>
       [entry.case_id, entry.available ? entry.test_case : null])));
     setAwaitingSeedChoice(false);
     setDeduplicatedCount(0);
@@ -318,6 +367,7 @@ function PlaylistPickerSession({
   };
 
   const remove = async (playlist: PlaylistDto) => {
+    if (editingId === playlist.id && !canReplaceDraft()) return;
     const epoch = editorEpoch.current;
     if (!window.confirm(pick(`Delete Playlist “${playlist.name}”? Previous runs will not be affected.`, `确定删除 Playlist“${playlist.name}”吗？历史任务不会受影响。`))) {
       return;
@@ -330,7 +380,7 @@ function PlaylistPickerSession({
       setPlaylists((current) => current.filter((item) => item.id !== playlist.id));
       if (editorEpoch.current !== epoch) return;
       const next = playlists.filter((item) => item.id !== playlist.id);
-      if (current?.id === playlist.id) onSelect(next[0] ?? null);
+      if (selectedPlaylistId === playlist.id) onSelect(seed ? null : next[0] ?? null);
       if (editingId === playlist.id) resetDraft();
     } catch (caught) {
       if (!mounted.current || editorEpoch.current !== epoch) return;
@@ -369,7 +419,7 @@ function PlaylistPickerSession({
         <div className="playlist-picker__title">
           <strong>{management ? pick("Playlists", "全部清单") : pick("Execution Playlist *", "执行 Playlist *")} · {playlists.length}</strong>
           <button className="management-button management-button--primary" type="button"
-            onClick={() => { resetDraft(); onError(""); setEditing(true); onSelect(null); }}>
+            onClick={() => { if (!canReplaceDraft()) return; resetDraft(); onError(""); setEditing(true); onSelect(null); }}>
             <Plus size={15} /> {pick("New Playlist", "新建 Playlist")}
           </button>
         </div>

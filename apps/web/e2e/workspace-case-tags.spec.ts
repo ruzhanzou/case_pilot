@@ -182,6 +182,7 @@ test("design list and map share the reviewed scope but never change adoption or 
   await tree.getByRole("treeitem", { name: /^TP-02/ }).press("Enter");
   await expect(panel.locator("aside")).toContainText("Join a waiting list");
   await expect(confirm).toHaveText("Confirm and generate (1)");
+  await button("Filters").click();
   await panel.getByRole("combobox", { name: "Risk" }).selectOption("P0");
   await expect(tree.locator('[data-kind=point]')).toHaveCount(1);
   await button("Select visible").click();

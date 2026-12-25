@@ -53,7 +53,7 @@ export function PreviewPointPlan({ plan, warning, disabled, onConfirm }: {
       <span>{pick("Chat suggestions · Verify product rules", "对话建议 · 产品规则待核实")}</span>
       <button type="button" disabled={scope.disabled || !count}
         onClick={() => onConfirm(count === points.length ? undefined : [...scope.selected].map(Number))}>
-        {pick("Confirm and generate drafts", "确认并生成草稿")} · {count}
+        {pick("Confirm and generate drafts", "确认并生成候选")} · {count}
       </button>
     </header>
     {warning && <p role="status">{warning}</p>}
@@ -89,7 +89,7 @@ export function CoveragePlan({ report, selectionVersion, projectChanged, disable
       <h3>{label} · {report.points.length}</h3>
       <span>{pick(`Compared with ${report.observed_count} cases`, `已比对 ${report.observed_count} 条用例`)}</span>
       {count > 0 && <button type="button" disabled={disabled || !!warning} onClick={() => onGenerate(instruction)}>
-        {pick("Confirm and generate drafts", "确认并生成草稿")} · {count}
+        {pick("Confirm and generate drafts", "确认并生成候选")} · {count}
       </button>}
     </header>
     {warning && <p role="status">{warning}</p>}
@@ -164,7 +164,7 @@ export function CaseActions({ onDismiss, readyMode, requestedCaseCount, onCaseCo
     </div>}
     <div className="flow-controls">
       {group.id === "draft" && <button disabled={disabled || (!instructions.trim() && readyMode !== "requirement")}
-        onClick={() => run("generate", pick("Draft cases for this requirement", "根据以下需求生成待审用例"))}>{readyMode === "requirement" && !instructions.trim() ? pick("Generate from Context", "按 Context 生成") : pick("From requirements", "需求生成")}</button>}
+        onClick={() => run("generate", pick("Draft cases for this requirement", "根据以下需求生成待审用例"))}>{readyMode === "requirement" && !instructions.trim() ? pick("Generate from Context", "按已确认需求生成") : pick("From requirements", "需求生成")}</button>}
       {group.id === "draft" && <>
         <button disabled={disabled} onClick={() => run("search", pick("Find related existing cases", "查找相关的已有用例"))}>{pick("Search library", "检索已有用例")}</button>
         <button disabled={disabled} onClick={() => run("coverage", pick("Analyze coverage", "分析需求覆盖缺口"))}>{pick("Analyze coverage", "分析覆盖缺口")}</button>

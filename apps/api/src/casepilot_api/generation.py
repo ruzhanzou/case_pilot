@@ -83,6 +83,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": True,
+            "direct_generation_available": True,
             **dictation_capabilities(),
             "available_tools": tools,
             "internal_projects": projects,
@@ -93,6 +94,7 @@ def list_generation_models(
         return {
             "default_model_id": "auto",
             "workbench_agent_enabled": settings.workbench_agent_enabled,
+            "direct_generation_available": not settings.workbench_agent_enabled,
             **dictation_capabilities(),
             "available_tools": tools,
             "internal_projects": projects,
@@ -136,6 +138,7 @@ def list_generation_models(
     return {
         "default_model_id": default_model_id,
         "workbench_agent_enabled": settings.workbench_agent_enabled,
+        "direct_generation_available": not settings.workbench_agent_enabled,
         **dictation_capabilities(),
         "available_tools": tools,
         "internal_projects": projects,

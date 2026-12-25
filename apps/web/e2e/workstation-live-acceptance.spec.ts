@@ -136,7 +136,7 @@ test('02 query, rewrite case, rewrite module, add feature, delete confirmation a
   await expect(page.locator('.collection-changes__comparison')).toBeVisible();
   expect(await readCases()).toEqual(beforeRewrite);
   await shot(page, '08-case-rewrite-before-after');
-  await review.getByRole('button', { name: '应用已选修改', exact: true }).click();
+  await review.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).click();
   await expect.poll(async () => (await readCases()).find((c: {id:string}) => c.id === order.id)?.title).toBe('库存不足时拒绝创建订单');
   const afterRewrite = await readCases();
   expect(afterRewrite.find((c: {id:string}) => c.id === order.id).revision_number).toBe(order.revision_number + 1);
@@ -148,7 +148,7 @@ test('02 query, rewrite case, rewrite module, add feature, delete confirmation a
   expect(await readCases()).toEqual(afterRewrite);
   await review.locator('.collection-changes__items > details').evaluateAll(items => items.forEach(item => item.setAttribute('open', '')));
   await shot(page, '10-module-rewrite-before-after');
-  await review.getByRole('button', { name: '应用已选修改', exact: true }).click();
+  await review.getByRole('button', { name: /^一键采纳全部待审阅用例/ }).click();
   await expect.poll(async () => (await readCases()).filter((c: {module:string;priority:string}) => c.module === '账号登录' && c.priority === 'P0').length).toBe(2);
   const afterModule = await readCases();
   expect(afterModule.find((c: {id:string}) => c.id === order.id)).toEqual(afterRewrite.find((c: {id:string}) => c.id === order.id));

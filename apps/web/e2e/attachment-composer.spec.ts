@@ -96,12 +96,12 @@ test("workspace keeps active evidence visible after refresh and lets the user st
   await expect(page.locator(".principle-message.is-user").getByLabel("对话附件")).toHaveCount(1);
   const context = page.getByLabel("Context Pack", { exact: true });
   const references = context.getByLabel("当前引用附件");
-  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await page.getByRole("button", { name: "需求梳理", exact: true }).click();
   await context.getByText(/^引用文件 · 1/).click();
   await expect(references).toContainText("active-rules.txt");
   await expect(references).toContainText("后续消息仍会使用这些附件作为依据");
   await page.reload();
-  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await page.getByRole("button", { name: "需求梳理", exact: true }).click();
   await context.getByText(/^引用文件 · 1/).click();
   await expect(references).toContainText("active-rules.txt");
   const removed = page.waitForResponse(r => r.request().method() === "DELETE" && r.url().includes("/attachments/"));

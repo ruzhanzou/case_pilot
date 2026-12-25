@@ -189,7 +189,7 @@ test("手动选中用例后连续修改标题和优先级，工作区采纳最�
     await openCaseView(page, "list");
     await page.getByRole("checkbox", { name: `加入对话 · ${target.case_key}` }).check();
     const review = page.locator(".collection-changes__review");
-    const apply = review.getByRole("button", { name: "应用已选修改" });
+    const apply = review.getByRole("button", { name: /^(应用已选修改|一键采纳全部待审阅用例)/ });
     for (const message of ["请把所选用例的标题改为「短信验证码校验通过」。", "将所选用例的优先级改为P2。"]) {
       await sendWithEnter(page, message);
       await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
@@ -279,7 +279,7 @@ test("分批采纳后未勾选的用例仍可审阅并独立保存", async ({ pa
     await sendWithEnter(page, "将所选用例的优先级改为P2。");
     await page.getByRole("button", { name: "确认修改并生成建议", exact: true }).click();
     const review = page.locator(".collection-changes__review");
-    const apply = review.getByRole("button", { name: "应用已选修改" });
+    const apply = review.getByRole("button", { name: /^(应用已选修改|一键采纳全部待审阅用例)/ });
     await expect(apply).toBeEnabled({ timeout: 45000 });
     const search = review.getByLabel("按编号、标题或模块查找变更");
     await search.fill(seeded.cases[1].case_key);

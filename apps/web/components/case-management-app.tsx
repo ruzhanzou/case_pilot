@@ -13,12 +13,14 @@ import { CollectionEditorDialog } from "@/components/collection-editor-dialog";
 import { ConversationHistoryDrawer } from "@/components/conversation-history-drawer";
 import { ExecutionWorkspace } from "@/components/execution-workspace";
 import { PlaylistManager } from "@/components/playlist-manager";
+import type { PlaylistSeed } from "@/components/playlist-picker";
 import { KnowledgeBase } from "@/components/knowledge-base";
 import { useToolPreferences } from "@/components/conversation-tools";
 import { NewConversation, type WorkspaceRequest } from "@/components/new-conversation";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
 import { extensions } from "@/extensions/installed";
-import type { ExtensionContext, WorkbenchScope } from "@/extensions/sdk";
+import type { CollectionListPosition, ExtensionContext, WorkbenchScope } from "@/extensions/sdk";
 import {
   bindConversationCollection,
   cancelConversationOperation,
@@ -69,6 +71,7 @@ import {
   ListChecks,
   LoaderCircle,
   LogOut,
+  MessageSquarePlus,
   PencilLine,
   PlayCircle,
   Sparkles,
@@ -111,6 +114,9 @@ export function CaseManagementApp({
   const collectionSelectionRef = useRef(0);
   const libraryHome = extensions.libraryHome;
   const lastLibraryView = useRef<readonly string[]>([]);
+  const [libraryVisit, setLibraryVisit] = useState<{
+    spaceId: string; listPath: string; collectionId: string; position: CollectionListPosition;
+  }>();
   const routePath = casePilotPath(route, libraryHome?.slug);
   const routePage = route.page === "extension" ? route : route.page;
   const routeConversationId =
@@ -142,6 +148,7 @@ export function CaseManagementApp({
   const [executionNavigation, setExecutionNavigation] = useState<{
     id: number;
     mode: "overview" | "create";
+    seed?: PlaylistSeed;
   }>({ id: 0, mode: "overview" });
   const [playlistCreationId, setPlaylistCreationId] = useState("");
   const [deepLinkedCollectionId, setDeepLinkedCollectionId] = useState(
@@ -197,7 +204,7 @@ export function CaseManagementApp({
   const selectedCase =
     cases.find((item) => item.id === selectedCaseId) ?? null;
   const confirmDiscardPageChanges = () => {
-    const dirty = (page === "execution" && executionDirty) || (page === "workbench" && workbenchDirty);
+    const dirty = ((page === "execution" || page === "playlists") && executionDirty) || (page === "workbench" && workbenchDirty);
     return (
       !dirty ||
       window.confirm(t("common.unsaved"))
@@ -376,9 +383,10 @@ export function CaseManagementApp({
     }
   };
 
-  const openLibrary = (segments: readonly string[] = []) => {
+  const openLibrary = (segments?: readonly string[]) => {
     if (libraryHome) {
-      extensionContext.openPage(libraryHome.slug, ...segments);
+      if (!segments) setLibraryVisit(undefined);
+      extensionContext.openPage(libraryHome.slug, ...(segments ?? []));
     } else if (confirmDiscardPageChanges()) {
       setHistoryOpen(false);
       setPage("library");
@@ -422,13 +430,17 @@ export function CaseManagementApp({
     };
   };
 
+  const draftKeyFor = (id?: string) => `casepilot.composer.v1:${account.id}:${activeSpaceId}:${id ?? "new"}`;
+  const landingDraftKey = draftKeyFor(landingConversation?.id);
   const sendNewConversationMessage = async (input: {
     observer?: ConversationRequestObserver;
+    draft: string;
     content: string;
     modelId: AgentModelId;
     useSpaceKnowledge: boolean;
     enabledToolNames: string[];
     contextBuildEnabled?: boolean;
+    directGeneration?: boolean;
     contextDepth?: import("@/lib/casepilot-api").ContextDepth;
     generationStrategy?: "select" | "generate" | "select_and_generate";
     preferExistingAssets?: boolean;
@@ -439,6 +451,7 @@ export function CaseManagementApp({
     const { current, finish } = beginLandingRequest({ pendingMessage: input.content, bindDraft: !landingConversation });
     const requestIsCurrent = () => current() && (input.observer?.isCurrent?.() ?? true);
     let messageAccepted = false;
+    let submittedDraftKey = landingDraftKey;
     try {
       const conversation = landingConversation ?? await createConversation({
         spaceId: space.id,
@@ -452,6 +465,7 @@ export function CaseManagementApp({
         toolPreferences.bindDraft(conversation.id);
         setLandingConversation(conversation);
       }
+      submittedDraftKey = draftKeyFor(conversation.id);
       const turn = await sendConversationMessage(conversation.id, {
         content: input.content,
         modelId: input.modelId,
@@ -463,6 +477,7 @@ export function CaseManagementApp({
         useSpaceKnowledge: input.useSpaceKnowledge,
         enabledToolNames: input.enabledToolNames,
         contextBuildEnabled: input.contextBuildEnabled,
+        directGeneration: input.directGeneration,
         contextOptions: input.contextDepth ? { contextDepth: input.contextDepth } : undefined,
       }, input.observer);
       if (!requestIsCurrent()) return;
@@ -534,7 +549,17 @@ export function CaseManagementApp({
         setHistoryRevision((current) => current + 1);
       }
     } catch (caught) {
-      if (!requestIsCurrent()) return;
+      if (!requestIsCurrent()) {
+        // The original composer has unmounted. Recover only the unsent text in
+        // its own thread, without changing a new conversation or retrying.
+        if (!messageAccepted && input.draft) {
+          try {
+            const next = sessionStorage.getItem(submittedDraftKey);
+            sessionStorage.setItem(submittedDraftKey, next ? `${input.draft}\n${next}` : input.draft);
+          } catch { /* Browser storage is unavailable. */ }
+        }
+        return;
+      }
       setError(caught instanceof Error ? caught.message : pick("Failed to process message", "消息处理失败"));
       if (!messageAccepted) throw caught;
     } finally {
@@ -603,7 +628,7 @@ export function CaseManagementApp({
       } else if (request.kind === "preview") {
         if (!landingConversation || landingConversation.collection_id) return;
         if ("collection_id" in request.destination) expectedCollectionId = request.destination.collection_id;
-        bound = await prepareChatPreview(landingConversation.id, request.messageId, request.destination);
+        bound = await prepareChatPreview(landingConversation.id, request.messageId, request.destination, request.directGeneration);
       } else if (landingConversation?.collection_id) {
         // A bound conversation can also be shown in the chat-only landing view.
         bound = await getConversation(landingConversation.id);
@@ -650,9 +675,14 @@ export function CaseManagementApp({
       // otherwise navigate back to this conversation after the user has left.
       const entry = request.kind === "confirmed" ? workspaceDestination(request.turn)
         : request.kind === "preview" ? {
-          view: "plan" as const, id: currentPreviewPlan(workspaceFlow(bound)) ? "" : bound.messages.at(-1)?.id ?? "",
+          view: "plan" as const,
+          id: currentPreviewPlan(workspaceFlow(bound)) ? ""
+            : bound.messages.find(message => message.metadata.preview_message_id === request.messageId)?.id ?? "",
         } : undefined;
       const opened = await handoffLandingWorkspace(bound, current, entry ?? { view: "restore" });
+      if (opened && text) {
+        try { sessionStorage.removeItem(landingDraftKey); } catch { /* Already saved in the workspace. */ }
+      }
       if (!opened && current() && !landingConversation) setLandingConversation(bound);
     } catch (caught) {
       if (!current()) return;
@@ -961,7 +991,15 @@ export function CaseManagementApp({
   useEffect(() => {
     if (applyingRouteRef.current) return;
     const nextPath = casePilotPath(activeRoute, libraryHome?.slug);
-    if (window.location.pathname === nextPath) return;
+    if (window.location.pathname === nextPath) {
+      // A second navigation can win before the first conversation URL arrives.
+      // Don't let the abandoned destination block loading the new space.
+      if (internalRoutePathRef.current && internalRoutePathRef.current !== nextPath) {
+        internalRoutePathRef.current = nextPath;
+        router.replace(nextPath, { scroll: false });
+      }
+      return;
+    }
     internalRoutePathRef.current = nextPath;
     if (window.location.pathname === "/") {
       router.replace(nextPath, { scroll: false });
@@ -1117,6 +1155,7 @@ export function CaseManagementApp({
     collectionSelectionRef.current++;
     setDeepLinkedCollectionId("");
     lastLibraryView.current = [];
+    setLibraryVisit(undefined);
     setCollections([]);
     setSelectedCollectionId("");
     setCases([]);
@@ -1147,9 +1186,11 @@ export function CaseManagementApp({
     }
   };
 
-  const openCollection = (collectionId: string) => {
+  const openCollection = (collectionId: string, position?: CollectionListPosition) => {
     if (!confirmDiscardPageChanges()) return;
     if (extension?.libraryHome && typeof page === "object") lastLibraryView.current = page.segments;
+    setLibraryVisit(extension?.libraryHome && typeof page === "object" && position && activeSpaceId
+      ? { spaceId: activeSpaceId, listPath: casePilotPath(page), collectionId, position } : undefined);
     router.push(casePilotPath({ page: "library", collectionId }), { scroll: false });
   };
 
@@ -1353,6 +1394,9 @@ export function CaseManagementApp({
       setSavingRecords(false);
     }
   };
+
+  const loadingConversation = routeConversationId && landingConversation?.id !== routeConversationId;
+  const newConversationLabel = pick("New conversation", "新建对话");
 
   return (
     <main className="management-app">
@@ -1559,11 +1603,13 @@ export function CaseManagementApp({
               key={`${space.id}:${casePilotPath(page)}`}
               {...extensionContext}
               segments={page.segments}
+              collectionListPosition={libraryVisit && libraryVisit.spaceId === activeSpaceId &&
+                libraryVisit.listPath === casePilotPath(page) ? libraryVisit.position : undefined}
               onCreateCollection={() => setCollectionEditor({ mode: "create" })}
               openCollection={openCollection}
             />
           ) : <div role="alert">{pick("Space access required", "需要加入质量空间")}</div>
-        ) : (routeConversationId && landingConversation?.id !== routeConversationId) || (loading && !collections.length) ? (
+        ) : loadingConversation || (loading && !collections.length) ? (
           <div className="management-loading management-loading--page">
             <LoaderCircle className="auth-spinner" size={24} />
             {t("common.loadingWorkspace")}
@@ -1571,6 +1617,8 @@ export function CaseManagementApp({
         ) : page === "workbench" && workbenchMode === "create" ? (
           <NewConversation
             key={`${activeSpaceId}:${composerEpoch}`}
+            draftKey={landingDraftKey}
+            onDirtyChange={setWorkbenchDirty}
             toolPreferences={toolPreferences}
             spaceId={space?.id}
             pendingMessage={landingAction?.pendingMessage ?? null}
@@ -1639,7 +1687,6 @@ export function CaseManagementApp({
             onImportExcel={openCaseImport}
             onOpenLibrary={() => selectedCollectionId ? openCollection(selectedCollectionId) : openLibrary()}
             onDirtyChange={setWorkbenchDirty}
-            onNewConversation={startNewConversation}
             onContinueInNewConversation={continueLandingInNewConversation}
             onCancelOperation={cancelLandingOperation}
             onOpenHistory={() => setHistoryOpen(true)}
@@ -1648,10 +1695,12 @@ export function CaseManagementApp({
           <KnowledgeBase spaceId={space?.id ?? ""} />
         ) : page === "playlists" ? (
           <PlaylistManager key={space?.id} spaceId={space?.id ?? ""} collections={collections}
-            playlistId={playlistId} onChoose={setPlaylistId} />
+            playlistId={playlistId} onChoose={setPlaylistId} onDirtyChange={setExecutionDirty} />
         ) : page === "library" ? (
           <CaseLibrary
             initialCaseId={routeCaseId}
+            initialSearch={libraryVisit && libraryVisit.spaceId === activeSpaceId &&
+              libraryVisit.collectionId === selectedCollectionId ? libraryVisit.position.search : undefined}
             collections={collections}
             selectedCollection={selectedCollection}
             cases={cases}
@@ -1677,12 +1726,14 @@ export function CaseManagementApp({
               setWorkbenchMode("workspace");
               setPage("workbench");
             }}
-            onStartExecution={() => {
+            onStartExecution={(seed) => {
               setPlaylistId(undefined);
+              setPlaylistCreationId("");
               setRunId(undefined);
               setExecutionNavigation((current) => ({
                 id: current.id + 1,
                 mode: "create",
+                seed,
               }));
               setPage("execution");
             }}
@@ -1711,6 +1762,23 @@ export function CaseManagementApp({
           />
         )}
       </section>
+
+      {space && !historyOpen && !loadingConversation &&
+        (page !== "workbench" || workbenchMode !== "create" || landingConversation) && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              className="management-new-conversation"
+              aria-label={newConversationLabel}
+              onClick={startNewConversation}
+            >
+              <MessageSquarePlus size={22} />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="left" sideOffset={8}>{newConversationLabel}</TooltipContent>
+        </Tooltip>
+      )}
 
       {caseEditor && (
         <CaseEditorDialog

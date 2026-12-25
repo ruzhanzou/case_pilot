@@ -88,6 +88,7 @@ test("从新对话跨集合找回用例、清单和任务，保留对话后继�
   await expect(catalog.getByRole("link")).toHaveCount(1);
   await page.reload();
   await expect(catalog.getByRole("link")).toHaveCount(5);
+  await page.getByRole("switch", { name: "先确认测试点" }).click();
   await composer.fill("为登录模块生成测试用例");
   await composer.press("Enter");
   await expect(picker).toBeVisible();

@@ -4043,11 +4043,26 @@ def _start_action(
                 "casepilot.agent.generate",
             )
 
+    # Plain, fresh requests can run the existing end-to-end generation pipeline.
+    # Never reinterpret a pending review, asset choice or agent approval as consent.
+    direct = (
+        intent == "CASE_GENERATE" and payload.direct_generation
+        and not settings.workbench_agent_enabled and not controlled_workbench
+        and (not generation_details or generation_details.brief_action == "none")
+        and payload.generation_strategy == "generate" and not payload.source_collection_ids
+        and not payload.targets and not target_ids and not payload.target_candidate_snapshots
+        and not payload.document_ids and not payload.knowledge_source_ids
+        and not payload.source_operation_id and not input_payload.get("predecessor_job_id")
+        and not latest_brief and not db.scalar(current_candidates(conversation).limit(1))
+    )
+    if direct:
+        input_payload["direct_generation"] = True
+
     job = GenerationJob(
         space_id=conversation.space_id,
         account_id=account.id,
         operation={
-            "CASE_GENERATE": "draft_brief",
+            "CASE_GENERATE": "generate" if direct else "draft_brief",
             "CASE_MODIFY": "conversation_modify",
             "CASE_REVIEW": "knowledge_qa",
             "CASE_DEDUP": "knowledge_qa",
@@ -4102,11 +4117,13 @@ def _start_action(
             target_case_ids=target_ids,
             metadata={
                 "workflow": True,
-                "brief_operation": brief_operation,
+                **({"direct_generation": True} if direct else {"brief_operation": brief_operation}),
             },
         )
-        task_name = "casepilot.agent.draft_brief"
-        action: dict[str, Any] = {"type": "test_brief", "job_id": str(job.id)}
+        task_name = "casepilot.agent.generate" if direct else "casepilot.agent.draft_brief"
+        action: dict[str, Any] = {
+            "type": "generation" if direct else "test_brief", "job_id": str(job.id),
+        }
     elif intent in {"KNOWLEDGE_QA", "SMALL_TALK"} | ANALYSIS_INTENTS:
         assistant = _new_assistant_message(
             conversation.id,
@@ -4202,7 +4219,7 @@ def _start_action(
         **dict(conversation.context),
         "active_job_id": str(job.id),
         "last_intent": intent,
-        "phase": "brief_drafting"
+        "phase": ("generating" if direct else "brief_drafting")
         if intent == "CASE_GENERATE"
         else dict(conversation.context).get("phase", "maintenance"),
     }
@@ -6825,6 +6842,8 @@ def send_message(
     conversation = _ensure_conversation(db, account.id, conversation_id)
     # Preserve submission receipts created before optional composer controls existed.
     excluded = {"client_request_id"}
+    if not payload.direct_generation:
+        excluded.add("direct_generation")
     if not payload.context_confirm_partial:
         excluded.add("context_confirm_partial")
     if payload.context_depth == "standard":
@@ -9247,10 +9266,17 @@ def apply_change_set(
         or not set(payload.review_refs) <= {item["ref"] for item in change_set.items}
     ):
         raise HTTPException(status_code=422, detail="invalid_review_refs")
+    # A successful comparison with no diff is informational, including when a
+    # legacy client submits every ref. Failed comparisons still require a decision.
+    def pending_decision(item: dict) -> bool:
+        return item.get("status") not in {"applied", "rejected"} and (
+            bool(item.get("field_diff")) or (item.get("quality") or {}).get("passed") is False
+        )
+
     review_items = [
         item
         for item in change_set.items
-        if item.get("status") not in {"applied", "rejected"}
+        if pending_decision(item)
         and (payload.review_refs is None or item["ref"] in payload.review_refs)
     ]
     if not review_items:
@@ -9460,7 +9486,7 @@ def apply_change_set(
         )
 
     change_set.items = updated_items
-    pending_count = sum(item.get("status") not in {"applied", "rejected"} for item in updated_items)
+    pending_count = sum(pending_decision(item) for item in updated_items)
     has_applied = any(item.get("status") == "applied" for item in updated_items)
     change_set.status = "ready" if pending_count else "applied" if has_applied else "rejected"
     change_set.applied_at = datetime.now(UTC) if not pending_count and has_applied else None

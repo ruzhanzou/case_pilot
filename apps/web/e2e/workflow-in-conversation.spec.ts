@@ -87,7 +87,7 @@ for (const width of [1440, 390]) test(`tools preserve the conversation layout an
   const tools = composer.getByRole("button", { name: "工具", exact: true });
   await expect(tools).toBeVisible();
   await expect(page.getByRole("button", { name: /^(用例工作流|打开工作流)$/ })).toHaveCount(0);
-  await expect(messages.getByRole("switch", { name: /Context Build/ })).toBeVisible();
+  await expect(messages.getByRole("switch", { name: "先梳理需求" })).toBeVisible();
   await expect(flow).toBeHidden();
   await expect(messages.getByText("任务已停止 · 未执行业务操作")).toBeVisible();
   await expect(messages.getByText("执行证据 · 0")).toHaveCount(0);

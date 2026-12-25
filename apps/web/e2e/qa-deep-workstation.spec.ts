@@ -98,7 +98,7 @@ test('01 QA revises an unconfirmed proposal repeatedly without losing previous c
   await expect(review).toContainText('P0',{timeout:240000});
   await expect(review.locator('.collection-changes__field')).toHaveCount(1);
   await page.screenshot({path:`${dir}/06-rewrite-after-partial-apply.png`,fullPage:true});
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect.poll(async()=>(await readCases(page,collection.id)).find((c:{id:string})=>c.id===target.id).revision_number).toBe(3);
   current=await readCases(page,collection.id);expect(current.find((c:{id:string})=>c.id===target.id).priority).toBe('P0');
   await send(page,`删除用例 ${target.case_key}，保留其他用例。`);
@@ -151,7 +151,7 @@ test('02 QA generates cases, revises candidates twice and only then adds the rev
   await review.locator('.collection-changes__items > details').evaluateAll(items=>items.forEach(item=>item.setAttribute('open','')));
   await page.screenshot({path:`${dir}/11-candidate-second-round-diff.png`,fullPage:true});
   expect(await readCases(page,collection.id)).toHaveLength(0);
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect(review.getByRole('button',{name:'查看更新后的候选',exact:true})).toBeVisible();
   const updated=await getState();
   for(const c of updated.candidates){expect(c.version).toBe(2);expect(c.snapshot.priority).toBe('P2');expect(c.snapshot.preconditions.join(' ')).toContain('QA环境已隔离');expect(c.snapshot.title).toBe(before.candidates.find((old:{id:string})=>old.id===c.id).snapshot.title);expect(c.snapshot.steps).toEqual(before.candidates.find((old:{id:string})=>old.id===c.id).snapshot.steps);}
@@ -182,7 +182,7 @@ test('03 QA handles unchanged requests, stale proposals and safe retries',async(
   // Simulate a second editor saving after the proposal was prepared.
   const concurrent=await page.request.patch(`${api}/test-cases/${target.id}`,{data:{...target,base_revision_id:target.current_revision_id,title:'其他编辑者已更新的标题'}});expect(concurrent.ok()).toBeTruthy();
   const newer=await concurrent.json();const apply=page.waitForResponse(r=>r.url().endsWith(`/case-change-sets/${proposal.action.change_set_id}/apply`));
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();expect((await apply).status()).toBe(409);
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();expect((await apply).status()).toBe(409);
   await expect(page.locator('.collection-changes__badge')).toHaveText('版本冲突');
   await expect(page.locator('.principle-rewrite-status')).toHaveCount(0);
   await expect(page.locator('.case-task-detail > header .case-task-status')).toHaveText('版本冲突');
@@ -190,7 +190,7 @@ test('03 QA handles unchanged requests, stale proposals and safe retries',async(
   await page.screenshot({path:`${dir}/15-stale-proposal-blocked.png`,fullPage:true});
   const fresh=await send(page,`修改用例 ${target.case_key}，仅将标题改为「基于最新版本的最终标题」，其他字段保持不变。`);records.push({stage:'fresh-proposal',response:fresh});
   await expect(review).toContainText('基于最新版本的最终标题',{timeout:240000});await expect(review).toContainText(newer.title);
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect.poll(async()=>(await readCases(page,collection.id)).find((c:{id:string})=>c.id===target.id).revision_number).toBe(3);
   const after=await readCases(page,collection.id);
   const repeat=await page.request.post(`${api}/case-change-sets/${fresh.action.change_set_id}/apply`,{data:{accepted_fields:{[target.id]:['title']}}});expect(repeat.ok()).toBeTruthy();expect(await readCases(page,collection.id)).toEqual(after);
@@ -211,7 +211,7 @@ test('04 explicit case identity and missing module never broaden modification sc
   const change=await (await page.request.get(`${api}/case-change-sets/${turn.action.change_set_id}`)).json();
   expect(change.items.map((item:{ref:string})=>item.ref)).toEqual([target.id]);
   expect(await readCases(page,collection.id)).toEqual(original);
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect.poll(async()=>(await readCases(page,collection.id)).find((c:{id:string})=>c.id===target.id).title).toBe(other.title);
   const after=await readCases(page,collection.id);expect(after.find((c:{id:string})=>c.id===other.id)).toEqual(other);
   await page.screenshot({path:`${dir}/17-title-does-not-expand-target.png`,fullPage:true});
@@ -249,7 +249,7 @@ test('05 withdraw one draft change while preserving other changes and protected 
   await expect(review).toContainText('P0');await expect(review).toContainText('P1');
   await page.screenshot({path:`${dir}/20-withdraw-priority-previous.png`,fullPage:true});
   await review.getByRole('button',{name:'返回累计变化并确认',exact:true}).click();
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect.poll(async()=>(await readCases(page,collection.id)).find((c:{id:string})=>c.id===target.id).revision_number).toBe(2);
   const after=await readCases(page,collection.id);
   expect(after.find((c:{id:string})=>c.id===target.id).priority).toBe('P1');
@@ -268,7 +268,7 @@ test('06 lost apply response reconciles saved result without duplicate applicati
     const response=await route.fetch();expect(response.ok()).toBeTruthy();appliedRequests++;
     await route.abort('failed');
   });
-  await review.getByRole('button',{name:'应用已选修改',exact:true}).click();
+  await review.getByRole('button',{name: /^一键采纳全部待审阅用例/}).click();
   await expect(page.locator('.collection-changes__badge')).toHaveText('已应用');
   await expect(page.locator('.case-task-detail > header .case-task-status')).toHaveText('已完成');
   const after=await readCases(page,collection.id);expect(after.find((c:{id:string})=>c.id===target.id).revision_number).toBe(2);
@@ -289,7 +289,7 @@ test('07 review cases individually then accept all remaining suggestions',async(
   const rows=review.locator('.collection-changes__items > details');
   await expect(rows).toHaveCount(3);
   const first=rows.filter({hasText:original[0].case_key});await first.locator('summary').click();
-  await first.getByRole('button',{name:'采纳此用例',exact:true}).click();
+  await first.getByRole('button',{name:/^应用本条已选修改（\d+）$/,exact:true}).click();
   await expect(review).toContainText('已采纳 1 条 · 已丢弃 0 条 · 待审阅 2 条');
   await expect(page.locator('.task-version-notice')).toHaveCount(0);
   await expect(page.getByText('2 条用例待审阅变更',{exact:true})).toBeVisible();
@@ -494,7 +494,7 @@ test('14 mutation lifecycle survives query scope changes and partial decisions w
   await expect.poll(async()=>(await (await page.request.get(`${api}/case-change-sets/${second.action.change_set_id}`)).json()).status,{timeout:240000}).toBe('ready');
   await expect(review.locator('.collection-changes__items > details')).toHaveCount(2);await expect(page.locator('.conversation-task-flow > ol > li')).toHaveCount(2);
   const loginRow=review.locator('.collection-changes__items > details').filter({hasText:login.case_key});await loginRow.locator('summary').click();
-  await loginRow.getByRole('button',{name:'采纳此用例',exact:true}).click();await expect(review).toContainText('待审阅 1 条');await expect(notice).toBeVisible();
+  await loginRow.getByRole('button',{name:/^应用本条已选修改（\d+）$/,exact:true}).click();await expect(review).toContainText('待审阅 1 条');await expect(notice).toBeVisible();
   await expect(review.getByRole('button',{name:'继续调整这版结果',exact:true})).toBeEnabled();
   const third=await send(page,`新建一个独立任务：重写用例 ${stock.case_key} 的操作步骤和预期，准备库存1件并提交数量2件的订单，验证下单被拒绝、库存仍为1件且没有创建订单记录。最多4步，保留前置条件，标题模块优先级不变。`);
   await expect.poll(async()=>(await (await page.request.get(`${api}/case-change-sets/${third.action.change_set_id}`)).json()).status,{timeout:240000}).toBe('ready');

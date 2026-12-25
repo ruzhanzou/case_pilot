@@ -165,6 +165,15 @@
   min-height: 100%;
 }
 
+.principle-messages-content:has(> .chat-extras .flow-heading) {
+  display: flex;
+  flex-direction: column;
+}
+
+.principle-messages-content > .chat-extras:has(.flow-heading) {
+  margin-top: auto;
+}
+
 .principle-agent-intro,
 .principle-message {
   margin-bottom: 16px;
@@ -5479,6 +5488,10 @@ button.case-tag:hover {
   --management-line: #dfe6f0;
   --management-blue: #2563eb;
   --management-blue-soft: #edf4ff;
+  --conversation-button-size: 48px;
+  --conversation-button-inset: 20px;
+  --conversation-button-space: calc(var(--conversation-button-size) + var(--conversation-button-inset) + 10px);
+  --conversation-bottom-space: calc(var(--conversation-button-space) + env(safe-area-inset-bottom));
   display: grid;
   grid-template-columns: 76px minmax(0, 1fr);
   width: 100vw;
@@ -5486,6 +5499,61 @@ button.case-tag:hover {
   color: var(--management-ink);
   background: var(--management-bg);
   overflow: hidden;
+}
+
+.management-new-conversation {
+  position: fixed;
+  right: calc(var(--conversation-button-inset) + env(safe-area-inset-right));
+  bottom: calc(var(--conversation-button-inset) + env(safe-area-inset-bottom));
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  width: var(--conversation-button-size);
+  height: var(--conversation-button-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--cp-brand);
+  color: var(--primary-foreground);
+  box-shadow: 0 4px 14px rgb(29 78 216 / 24%), 0 1px 3px rgb(15 23 42 / 14%);
+  cursor: pointer;
+  transition: background-color .15s ease;
+}
+
+.management-new-conversation:hover { background: var(--cp-ink); }
+.management-new-conversation:focus-visible { outline: 3px solid var(--cp-blue); outline-offset: 3px; }
+
+/* Leave room for the shortcut beside persistent actions and below narrow composers. */
+.management-app .case-pagination,
+.management-app .case-map-controls,
+.task-result-cases dialog[open]:not(:modal) .case-drawer-panel .case-drawer-actions,
+.management-app .principle-inspector :is(.management-modal__footer, .case-candidate-save) {
+  padding-right: calc(var(--conversation-button-space) + env(safe-area-inset-right));
+}
+
+.management-app :is(.knowledge-page, .playlist-manager, .execution-case, .execution-task-list),
+.management-app :is(.principle-case-list, .task-result-cases) {
+  padding-bottom: var(--conversation-bottom-space);
+}
+
+@media (max-width: 1200px) {
+  .management-app {
+    --conversation-button-size: 44px;
+    --conversation-button-inset: 12px;
+  }
+  .management-stage:has(> .new-conversation) {
+    padding-bottom: var(--conversation-bottom-space);
+    background: var(--management-surface);
+  }
+  .principle-workbench[data-workspace-closed="true"] > .principle-chat {
+    padding-bottom: var(--conversation-bottom-space);
+  }
+}
+
+@media (max-width: 900px) {
+  .principle-workbench[data-mobile-pane="conversation"] > .principle-chat {
+    padding-bottom: var(--conversation-bottom-space);
+  }
 }
 
 .management-nav {
@@ -10771,7 +10839,7 @@ body.is-resizing-workbench {
   }
 }
 @container (max-width: 360px) {
-  .case-map-controls { padding-inline: 0; }
+  .management-app .case-map-controls { padding-inline: 0; padding-bottom: var(--conversation-bottom-space); }
   .case-map-controls i { display: none; }
   .case-map-controls button, .case-map-controls button.case-map-controls__details { width: 30px; }
 }
@@ -10909,26 +10977,6 @@ body.is-resizing-workbench {
 
 .new-conversation__library:hover {
   color: #1d4ed8;
-}
-
-.principle-new-conversation {
-  display: inline-flex;
-  min-height: 40px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 13px;
-  border: 1px solid #bfdbfe;
-  border-radius: 9px;
-  color: #1d4ed8;
-  background: #eff6ff;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.principle-new-conversation:hover {
-  border-color: #93c5fd;
-  background: #dbeafe;
 }
 
 .principle-brief-guidance {
@@ -11630,12 +11678,6 @@ body.is-resizing-workbench {
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
-}
-
-.principle-canvas-actions .principle-new-conversation {
-  border-color: #bfdbfe;
-  color: #1d4ed8;
-  background: #eff6ff;
 }
 
 .principle-workflow {
@@ -12732,7 +12774,7 @@ body.is-resizing-workbench {
 
 .execution-run-setup > button {
   position: sticky;
-  bottom: 12px;
+  bottom: var(--conversation-bottom-space);
   z-index: 2;
   box-shadow: 0 8px 24px rgb(37 99 235 / 24%);
 }
@@ -12894,6 +12936,9 @@ body.is-resizing-workbench {
 .principle-analysis-summary p { margin: 4px 0 0; color: #64748b; font-size: 12px; line-height: 1.45; }
 
 .principle-change-set-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 16px 10px; padding: 9px 11px; border: 1px solid #bfdbfe; border-radius: 8px; background: #eff6ff; color: #334155; font-size: 12px; }
+@media (min-width: 901px) {
+  .principle-chat [data-review-open="true"] { display: none; }
+}
 .principle-change-set-link button { padding: 5px 8px; border: 1px solid #93c5fd; border-radius: 6px; background: #fff; color: #1d4ed8; cursor: pointer; }
 
 .collection-changes { display: grid; gap: 11px; margin: 14px 18px; padding: 15px; border: 1px solid #dbe4ef; border-radius: 11px; background: #f8fafc; color: #1e293b; }
@@ -14387,9 +14432,6 @@ fieldset.principle-candidate-editor { border: 0; padding: 0; margin: 0; min-widt
 .conversation-review p, .conversation-review small { font-size: 11px; line-height: 1.6; }
 .conversation-review__items { max-height: 330px; overflow-y: auto; margin: 12px 0; }
 .conversation-review__items > details { padding: 8px 0; border-top: 1px solid #e1e8e2; }
-.conversation-review__diff { display: grid; gap: 4px; margin-top: 8px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.conversation-review__diff del { color: #8c4b44; background: #fff3f0; padding: 6px; }
-.conversation-review__diff ins { color: #346447; background: #edf6ed; padding: 6px; text-decoration: none; }
 .conversation-review__actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .conversation-review__actions button { cursor: pointer; padding: 6px 9px; border: 1px solid #cadbce; border-radius: 7px; background: #fff; color: #365b47; font-size: 11px; }
 .conversation-review__actions button:disabled { opacity: .5; cursor: not-allowed; }

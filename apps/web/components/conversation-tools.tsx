@@ -12,6 +12,7 @@ const knowledgeKey = "search_internal_knowledge";
 export type ToolCapabilities = {
   spaceId?: string;
   agent?: boolean;
+  directGeneration?: boolean;
   knowledge: boolean;
   dictation?: boolean;
   dictationFormat?: GenerationModelsDto["dictation_format"];
@@ -24,6 +25,8 @@ export function toolCapabilities(spaceId: string | undefined, result?: Generatio
   return {
     spaceId,
     agent: result?.workbench_agent_enabled,
+    directGeneration: result?.direct_generation_available ??
+      result?.models.some(model => model.provider === "Codex App Server"),
     dictation: result?.dictation_available,
     dictationFormat: result?.dictation_format,
     // Ordinary generation uses the local index. Codex reports the authorized MCP explicitly.
@@ -35,22 +38,22 @@ export function toolCapabilities(spaceId: string | undefined, result?: Generatio
   };
 }
 
-const reuseChanges = "casepilot:reuse-preference";
+const preferenceChanges = "casepilot:composer-preference";
 const memoryOnly = new Map<string, boolean>();
 
-function subscribeReuse(notify: () => void) {
+function subscribePreference(notify: () => void) {
   window.addEventListener("storage", notify);
-  window.addEventListener(reuseChanges, notify);
+  window.addEventListener(preferenceChanges, notify);
   return () => {
     window.removeEventListener("storage", notify);
-    window.removeEventListener(reuseChanges, notify);
+    window.removeEventListener(preferenceChanges, notify);
   };
 }
 
 // Only the preference persists. Sources, selections and tool permissions never come from storage.
-function useReusePreference(accountId: string, spaceId?: string) {
-  const key = `casepilot.prefer-existing.v1:${accountId}:${spaceId}`;
-  const enabled = useSyncExternalStore(subscribeReuse, () => {
+function usePreference(name: string, accountId: string, spaceId?: string) {
+  const key = `casepilot.${name}.v1:${accountId}:${spaceId}`;
+  const enabled = useSyncExternalStore(subscribePreference, () => {
     if (!spaceId) return false;
     if (memoryOnly.has(key)) return memoryOnly.get(key) === true;
     try { return localStorage.getItem(key) === "1"; } catch { return false; }
@@ -64,17 +67,18 @@ function useReusePreference(accountId: string, spaceId?: string) {
     } catch {
       memoryOnly.set(key, next);
     }
-    window.dispatchEvent(new Event(reuseChanges));
+    window.dispatchEvent(new Event(preferenceChanges));
   };
   return { enabled, change };
 }
 
 // Keep a draft's tool choices through the first upload, first send and collection handoff.
 export function useToolPreferences(accountId: string, spaceId?: string) {
-  const reuse = useReusePreference(accountId, spaceId);
+  const reuse = usePreference("prefer-existing", accountId, spaceId);
+  const plan = usePreference("review-points", accountId, spaceId);
   const [choice, setChoice] = useState<{spaceId?: string; conversationId?: string; names: string[]}>();
   return {
-    reuse,
+    reuse, plan,
     bindDraft(id: string) {
       setChoice(current => current && current.spaceId === spaceId && !current.conversationId
         ? { ...current, conversationId: id } : current);
@@ -111,6 +115,20 @@ export function composerTools(
     knowledge: capabilities?.knowledge, failed: capabilities?.failed };
 }
 
+export function PlanSwitch({ preference, disabled }: {
+  preference: ToolPreferences["plan"]; disabled: boolean;
+}) {
+  const { pick } = useI18n();
+  return <button type="button" className={styles.context} role="switch"
+    aria-checked={preference.enabled} disabled={disabled}
+    onClick={() => preference.change(!preference.enabled)}
+    title={pick("Turn on to review test points first. Otherwise simple requests go straight to drafts.",
+      "关闭时简单需求直接生成候选用例，开启后可先调整测试点和生成范围。")}>
+    <span className={styles.track} aria-hidden="true" />
+    {pick("Review test points first", "先确认测试点")}
+  </button>;
+}
+
 export function ContextPrepare({ checked, disabled, onToggle }: {
   checked: boolean; disabled: boolean; onToggle: () => void;
 }) {
@@ -121,7 +139,7 @@ export function ContextPrepare({ checked, disabled, onToggle }: {
       title={disabled && !checked ? pick("Available when drafting from requirements", "从需求新建时可用")
         : pick("Clarify requirements before drafting cases", "先梳理需求，确认后再生成用例")}>
       <span className={styles.track} aria-hidden="true" />
-      {pick("Context Prepare", "准备上下文")}
+      {pick("Clarify first", "先梳理需求")}
     </button>
   );
 }
@@ -174,7 +192,7 @@ export function ConversationTools({ tools, disabled, reuse, projectPicker, caseA
           aria-label={pick("Turn off preference for existing cases", "关闭优先复用已有用例")}
           title={pick("Turn off for this workspace", "关闭当前空间的复用偏好")}
           onClick={() => reuse.change(false)}>
-          {pick("Prefer existing", "优先复用")} <X size={13} aria-hidden="true" />
+          {tools.contextOnly ? pick("Reuse paused", "本轮暂停复用") : pick("Prefer existing", "优先复用")} <X size={13} aria-hidden="true" />
         </button>}
       </span>
       <Popover.Portal>

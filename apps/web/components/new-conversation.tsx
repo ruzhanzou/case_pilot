@@ -12,7 +12,7 @@ import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { LiveAgentProgress } from "@/components/live-agent-progress";
 import { useWorkbenchAgentRun } from "@/lib/use-workbench-agent-run";
 import {
-  composerTools, ContextPrepare, ConversationTools, toolCapabilities,
+  composerTools, ContextPrepare, ConversationTools, PlanSwitch, toolCapabilities,
   type ToolCapabilities, type ToolPreferences,
 } from "@/components/conversation-tools";
 import { WorkspaceScopeRecovery } from "@/components/workspace-scope-recovery";
@@ -69,10 +69,12 @@ import { Streamdown } from "streamdown";
 
 export type WorkspaceRequest =
   | { kind: "confirmed"; turn: ConversationTurnDto }
-  | { kind: "preview"; messageId: string; destination: ChatPreviewDestination }
+  | { kind: "preview"; messageId: string; destination: ChatPreviewDestination; directGeneration: boolean }
   | { kind: "manual"; destination: ChatPreviewDestination; onCreated?: (id: string) => void };
 
 type NewConversationProps = {
+  draftKey: string;
+  onDirtyChange: (dirty: boolean) => void;
   toolPreferences: ToolPreferences;
   spaceId?: string;
   spaceName: string;
@@ -84,11 +86,13 @@ type NewConversationProps = {
   onAgentRefresh: (conversationId: string, isCurrent?: () => boolean) => Promise<void>;
   onSend: (input: {
     observer?: ConversationRequestObserver;
+    draft: string;
     content: string;
     modelId: AgentModelId;
     useSpaceKnowledge: boolean;
     enabledToolNames: string[];
     contextBuildEnabled?: boolean;
+    directGeneration?: boolean;
     contextDepth?: ContextDepth;
     generationStrategy?: GenerationStrategy;
     preferExistingAssets?: boolean;
@@ -144,6 +148,8 @@ const coreIntents: ConversationIntent[] = [
 ];
 
 export function NewConversation({
+  draftKey,
+  onDirtyChange,
   toolPreferences,
   spaceId,
   spaceName,
@@ -175,7 +181,29 @@ export function NewConversation({
   const [dictating, setDictating] = useState(false);
   const [depth, setDepth] = useState<{scope: string; value: ContextDepth}>();
   const contextDepth = depth?.scope === draftScope ? depth.value : "standard";
-  const [prompt, setPrompt] = useState("");
+  // A new thread gets its ID on first upload or send. Other threads remount the
+  // composer, so only this transition should move the draft to another key.
+  const [prompt, setPrompt] = useState(() => {
+    try { return sessionStorage.getItem(draftKey) ?? ""; } catch { return ""; }
+  });
+  const previousDraftKey = useRef(draftKey);
+  useEffect(() => {
+    try {
+      if (prompt) sessionStorage.setItem(draftKey, prompt);
+      else sessionStorage.removeItem(draftKey);
+      if (previousDraftKey.current !== draftKey) sessionStorage.removeItem(previousDraftKey.current);
+      previousDraftKey.current = draftKey;
+    } catch {
+      if (!prompt) return;
+      onDirtyChange(true);
+      const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+      window.addEventListener("beforeunload", warn);
+      return () => {
+        onDirtyChange(false);
+        window.removeEventListener("beforeunload", warn);
+      };
+    }
+  }, [draftKey, prompt, onDirtyChange]);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const [pickerScope, setPickerScope] = useState<string>();
@@ -331,10 +359,11 @@ export function NewConversation({
     const content = strategyInstruction ? `${strategyInstruction}\n${prompt.trim()}` : prompt.trim();
     setPrompt("");
     void onSend({
-      observer: agentRun.createObserver(), content, modelId,
+      observer: agentRun.createObserver(), draft: prompt, content, modelId,
       useSpaceKnowledge: tools.useSpaceKnowledge, enabledToolNames: tools.enabledToolNames,
       contextDepth: prepareContext ? contextDepth : undefined,
       contextBuildEnabled: canPrepare ? prepareContext : undefined,
+      directGeneration: currentCapabilities?.directGeneration && !toolPreferences.plan.enabled,
       generationStrategy: preferExisting ? undefined : generationStrategy,
       preferExistingAssets: preferExisting && !prepareContext,
       internalProjectId: project.choice,
@@ -344,7 +373,7 @@ export function NewConversation({
       setOneTimeStrategy("generate");
       setSourceCollectionIds([]);
     }).catch(() => {
-      setPrompt(prompt);
+      setPrompt(current => current ? `${prompt}\n${current}` : prompt);
     });
   };
 
@@ -439,6 +468,7 @@ export function NewConversation({
             {sourceList}
           </details>}
         </ConversationTools>
+        {currentCapabilities?.directGeneration && <PlanSwitch preference={toolPreferences.plan} disabled={saving || sendingFiles || preparingCollection} />}
         {canPrepare && <ContextPrepare checked={prepareContext || preparingCollection}
           disabled={saving || sendingFiles || preparingCollection || !allowPrepare}
           onToggle={() => setPrepareScope(prepareContext ? undefined : draftScope)} />}
@@ -626,7 +656,7 @@ export function NewConversation({
                   )}
                   {message.role === "assistant" && message.status === "completed" && !conversation.collection_id &&
                     !collectionOperation && Boolean(message.metadata.chat_preview) && (
-                    <PreviewCollectionPicker value={message.metadata.chat_preview} messageId={message.id}
+                    <PreviewCollectionPicker directGeneration={!!currentCapabilities?.directGeneration && !toolPreferences.plan.enabled} value={message.metadata.chat_preview} messageId={message.id}
                       conversation={conversation} collections={collections} onOpenWorkspace={openWorkspace}
                       saving={saving || hasRunningAssistant || uploading || sendingFiles} />
                   )}
@@ -744,11 +774,13 @@ export function NewConversation({
           <p className="new-conversation__routing-note">
             {prepareContext
               ? pick("Choose a collection, then review requirements before generating cases.", "发送后先选择集合，核对整理出的需求后再生成用例。")
-              : currentCapabilities?.agent
-              ? pick("Review drafts before saving them as official cases. Search works without a collection.", "生成的候选用例经你采纳后才会入库。查询无需选择集合。")
+              : currentCapabilities?.directGeneration && toolPreferences.plan.enabled
+              ? pick("Review the test points before drafting cases. Search needs no collection.", "先确认测试点，再生成候选用例。查询无需选择集合。")
+              : currentCapabilities?.directGeneration
+              ? pick("Simple requests go straight to drafts. Only accepted cases are saved.", "简单需求直接生成候选用例，采纳后才会入库。查询无需选择集合。")
               : t("conversation.routing")}
           </p>
-          <div className="new-conversation__examples">
+          {!prompt.trim() && <div className="new-conversation__examples">
             <span>{t("conversation.examples")}</span>
             <div>
               {conversationExamples.map((example, index) => (
@@ -756,7 +788,7 @@ export function NewConversation({
                   type="button"
                   key={example.title}
                   onClick={() => {
-                    if (index === 2) setPrepareScope(undefined);
+                    if (index !== 0) setPrepareScope(undefined);
                     setOneTimeStrategy("generate");
                     setSourceCollectionIds([]);
                     setPrompt(t(exampleKeys[index][2]));
@@ -767,7 +799,7 @@ export function NewConversation({
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
         </div>
       )}
     </section>
@@ -782,6 +814,7 @@ type PickerProps = {
 };
 
 type PreviewPickerProps = PickerProps & {
+  directGeneration: boolean;
   messageId: string;
 };
 
@@ -849,7 +882,7 @@ function CollectionPicker(props:
           ? { collection_id: effectiveCollectionChoice }
           : { new_collection_name: newCollectionName.trim(), custom_fields: collectionFields.changes };
         await props.onOpenWorkspace("preview" in props
-          ? { kind: "preview", messageId: props.messageId, destination: target }
+          ? { kind: "preview", messageId: props.messageId, destination: target, directGeneration: props.directGeneration }
           : { kind: "manual", destination: target, onCreated: id => setDestination({ id, name: "" }) });
       } else {
         const turn = confirmedCollectionRef.current ?? await confirmConversationOperationCollection(props.operation.id, {
@@ -886,7 +919,9 @@ function CollectionPicker(props:
         )}</DialogDescription>
       </> : <>
       <strong>{requireNew ? pick("Name your new collection", "给新用例集命名") : t("conversation.confirmCollection")}</strong>
-      <p>{preview
+      <p>{preview && "directGeneration" in props && props.directGeneration
+        ? pick("Generate drafts in this collection. Only accepted cases are saved.", "选择集合后直接生成候选用例，采纳后才会入库。")
+        : preview
         ? pick("Review the test points before generating drafts. Only accepted cases are added to this collection.", "先在工作区审阅测试点，确认后生成候选用例。采纳后才会入库。")
         : preparingCollection
         ? pick("Confirm a collection to prepare the context. You can review it before generating cases.", "确认集合后将先整理需求，待你核对后再生成用例。")
@@ -953,6 +988,8 @@ function CollectionPicker(props:
           ? openingWorkbench ? pick("Opening workspace…", "正在打开工作台…") : pick("Confirming collection…", "正在确认集合…")
           : manual
           ? pick("Confirm and open workspace", "确认并进入工作区")
+          : preview && "directGeneration" in props && props.directGeneration
+          ? pick(`Generate drafts (${preview.count})`, `直接生成候选（${preview.count} 条）`)
           : preview
           ? pick(`Review test points (${preview.count})`, `审阅测试点（${preview.count} 个）`)
           : t("conversation.enterWorkbench")}

@@ -57,7 +57,7 @@ test('real review selection survives navigation; map target drives chat; QA and 
   expect(await readCases()).toEqual(cases);
   const saved = await (await page.request.get(`${api}/conversations/${cid}`)).json();
   expect(saved.context.selected_case_id).toBe(third.id);
-  await review.getByRole('button', { name: /Apply selected changes|应用已选修改/ }).click();
+  await review.getByRole('button', { name: /^(Accept all remaining|一键采纳全部待审阅用例)/ }).click();
   await expect(review).toHaveCount(0);
   await expect(page.locator(`[data-id="case-${third.id}"]`)).toContainText('选中库存用例的明确拒绝结果');
   const modified = await readCases();

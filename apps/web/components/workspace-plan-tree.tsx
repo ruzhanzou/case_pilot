@@ -59,10 +59,11 @@ function BranchLines() {
   return <svg className={styles.lines} preserveAspectRatio="none" ref={ref} aria-hidden="true"><path /><path /></svg>;
 }
 
-export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, activePointKey, grouping = "feature", showCount, help, scope }: {
+export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, activePointKey, grouping = "feature", showCount, help, scope, selectionAction }: {
   onInspect?: (pointKey: string) => void;
   activePointKey?: string;
   scope?: PointScope;
+  selectionAction?: (visibleKeys: ReadonlySet<string>) => ReactNode;
   showCount?: boolean;
   help?: string;
   planId: string;
@@ -298,7 +299,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
       {scope && <>
         <span role="status">{pick(`${scope.selected.size} of ${scope.eligible.size} selected`, `已选 ${scope.selected.size} / ${scope.eligible.size}`)}
           {hiddenSelected > 0 && pick(` · ${hiddenSelected} outside view`, ` · 其中 ${hiddenSelected} 个在当前视图外`)}</span>
-        {!designView && visibleKeys.size > 0 && visibleKeys.size < scope.eligible.size &&
+        {visibleKeys.size > 0 && visibleKeys.size < scope.eligible.size &&
           <button type="button" disabled={scope.disabled} onClick={() => scope.update(visibleKeys)}>{pick("Select only these", "仅选当前结果")}</button>}
         {designView ? <button type="button" disabled={scope.disabled || !visibleKeys.size} onClick={() => {
           const clear = [...visibleKeys].every(key => scope.selected.has(key));
@@ -313,6 +314,7 @@ export function WorkspacePlanTree({ planId, title, points, onLocate, onInspect, 
         <button type="button" disabled={scope.disabled || !scope.eligible.size} onClick={() => scope.update(scope.selected.size === scope.eligible.size
           ? new Set() : scope.eligible)}>{scope.selected.size === scope.eligible.size
           ? pick("Clear all", "全部取消") : pick("Select all", "全部选中")}</button>}
+        {selectionAction?.(visibleKeys)}
       </>}
     </div>}
     <PlanCanvas modulesOnly={modulesOnly} empty={!root.count} viewKey={JSON.stringify([branchId, search, depth])}

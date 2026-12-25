@@ -91,3 +91,42 @@ async def test_generated_drafts_survive_changes_to_rewrite_selection(monkeypatch
         assert after["context"]["workbench_selection"]["items"] == []
         assert after["operation_history"][1]["status"] == "cancelled"
         assert len((await client.get(listing)).json()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [True, False])
+async def test_simple_request_goes_directly_to_candidate_review(monkeypatch, bound):
+    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        account, collection, thread = await setup(client)
+        models = await client.get("/api/v1/generation-models")
+        assert models.json()["direct_generation_available"] is True
+        if not bound:
+            thread = (await client.post("/api/v1/conversations", json={
+                "space_id": account["spaces"][0]["id"],
+            })).json()
+        url = f"/api/v1/conversations/{thread['id']}"
+        turn = await client.post(url + "/messages", json={
+            "content": "为账号密码登录功能生成测试用例", "intent_override": "CASE_GENERATE",
+            "direct_generation": True,
+        })
+        assert turn.is_success, turn.text
+        if not bound:
+            op = turn.json()["operation_plan"]["operations"][0]
+            assert op["status"] == "awaiting_collection"
+            turn = await client.post(
+                f"/api/v1/conversation-operations/{op['id']}/confirm-collection",
+                json={"collection_id": collection["id"]},
+            )
+            assert turn.is_success, turn.text
+        action = turn.json()["action"]
+        assert action["type"] == "generation"
+        metadata = turn.json()["assistant_message"]["metadata"]
+        assert metadata["direct_generation"] and "brief_operation" not in metadata
+        await asyncio.to_thread(tasks.generate_test_cases.run, action["job_id"])
+        state = (await client.get(url)).json()
+        assert state["candidates"] and state["context"]["phase"] == "candidate_review"
+        assert not state["test_briefs"]
+        assert not any(m["metadata"].get("confirmation") for m in state["messages"])
+        assert (await client.get(f"/api/v1/collections/{collection['id']}/test-cases")).json() == []

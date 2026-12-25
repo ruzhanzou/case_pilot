@@ -74,7 +74,7 @@ test("ordinary chat routes tool results to query and review, with Context Build 
   const { requests, writes, source } = await mockWorkspace(page);
   await page.goto("/workbench/collections/books");
   const nav = page.locator(".principle-viewbar");
-  await expect(nav.getByRole("button")).toHaveText(["测试用例", "测试设计", "用例工作区", "上传文件", "Context"], { useInnerText: true });
+  await expect(nav.getByRole("button")).toHaveText(["测试用例", "测试设计", "用例工作区", "上传文件", "需求梳理"], { useInnerText: true });
   const filters = page.locator(".workbench-case-filter");
   await expect(filters.getByRole("group", { name: "按用例标签筛选" })).toHaveCount(0);
   await expect(filters.getByRole("button", { name: "审阅所选用例" })).toHaveCount(0);
@@ -88,9 +88,9 @@ test("ordinary chat routes tool results to query and review, with Context Build 
   await expect(page.getByRole("tab", { name: "用例脑图" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("tab", { name: "用例脑图" }).press("Home");
   await expect(list).toHaveAttribute("aria-selected", "true");
-  await nav.getByRole("button", { name: "Context", exact: true }).click();
+  await nav.getByRole("button", { name: "需求梳理", exact: true }).click();
   const pack = page.getByLabel("Context Pack", { exact: true });
-  await expect(pack.getByRole("switch", { name: /Context Build/ })).not.toBeChecked();
+  await expect(pack.getByRole("switch", { name: "先梳理需求" })).not.toBeChecked();
   await expect(pack).toContainText("共享需求 · 尚未发布");
   await expect(pack).toContainText("新设计仅使用本轮需求");
   await expect(pack).toContainText("0 份长期资料");
@@ -190,7 +190,7 @@ test("the generation shortcut in Tools opens the returned batch for review", asy
   await flow.getByRole("button", { name: "需求生成", exact: true }).click();
   await expect(page.getByRole("tab", { name: "用例审阅" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "候选结果" })).toContainText("拒绝重复预约");
-  expect(requests).toMatchObject([{ workbench_action: "generate" }]);
+  expect(requests).toMatchObject([{ workbench_action: "generate", direct_generation: true }]);
 });
 
 test("closing during a query keeps the reply in chat until its result link is clicked", async ({ page }) => {
@@ -276,7 +276,7 @@ test("an accepted message clears its saved draft even when the receipt arrives a
   try {
     await chat.press("Enter");
     await sending;
-    await page.locator(".principle-new-conversation").click();
+    await page.getByRole("button", { name: "新建对话", exact: true }).click();
     await expect(page.locator(".new-conversation__composer")).toBeVisible();
   } finally { release(); }
   await expect.poll(() => workspace.context.draft_text).toBe("");
@@ -330,7 +330,7 @@ test("leaving while send waits for a view save keeps the unsent draft without re
     await chat.fill("尚未提交的需求");
     await chat.press("Enter");
     await expect(chat).toHaveValue("");
-    await page.locator(".principle-new-conversation").click();
+    await page.getByRole("button", { name: "新建对话", exact: true }).click();
     await expect(page.locator(".new-conversation__composer")).toBeVisible();
   } finally { release(); }
   await page.goBack();
@@ -362,7 +362,7 @@ test("design filters keep counts and draft selection when collapsed, then reset 
   const area = page.getByRole("region", { name: "设计版本" });
   const toggle = area.getByRole("button", { name: /^筛选/ });
   const platform = area.getByRole("combobox", { name: "平台" });
-  const confirm = area.getByRole("button", { name: "确认并生成候选 (2)" });
+  const confirm = area.getByRole("button", { name: "生成候选用例 (2)" });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(platform).toBeHidden();
   await toggle.click();
@@ -370,7 +370,7 @@ test("design filters keep counts and draft selection when collapsed, then reset 
   await toggle.click();
   await expect(toggle).toHaveText("筛选 (1)");
   await expect(area.getByRole("status")).toHaveText("匹配 1 项");
-  await expect(confirm).toBeEnabled();
+  await expect(area.getByRole("button", { name: "按全部勾选生成 (2)" })).toBeEnabled();
   await area.getByRole("button", { name: "脑图", exact: true }).click();
   const points = area.locator('[data-kind="point"]');
   await expect(points).toHaveCount(1);
@@ -392,6 +392,108 @@ test("design filters keep counts and draft selection when collapsed, then reset 
   await expect(toggle).toHaveText("筛选");
   await expect(points).toHaveCount(1);
   await expect(confirm).toHaveCount(0);
+});
+
+test("design selection can narrow or clear across filters without merging hidden points", async ({ page }) => {
+  const { workspace } = await mockWorkspace(page);
+  const design = testDesign(1);
+  design.points.push(
+    { ...design.points[0], id: "TP-02", objective: "预约上限", risk: "P0" },
+    { ...design.points[0], id: "TP-03", objective: "预约冲突", risk: "P0" },
+    { ...design.points[0], id: "TP-04", objective: "预约期限", risk: "P0", question: "期限是几天？" },
+  );
+  design.total = design.points.length;
+  Object.assign(workspace.context, { designs: [design], active_view: "plan" });
+  await page.goto("/workbench/conversations/conversation");
+  const area = page.getByRole("region", { name: "设计版本" });
+  const button = (name: string) => area.getByRole("button", { name, exact: true });
+  await button("筛选").click();
+  await area.getByLabel("风险", { exact: true }).selectOption("P0");
+  await expect(area.getByText("筛选外已选 1 项")).toBeVisible();
+  await expect(button("按全部勾选生成 (3)")).toBeEnabled();
+  await button("合并当前所选 (2)").click();
+  await expect(area.locator("form")).toContainText("TP-02, TP-03");
+  await expect(area.getByLabel("验证目标")).toHaveValue("预约上限、预约冲突");
+  await button("取消").click();
+  await button("取消全选").click();
+  await expect(button("生成候选用例 (0)")).toBeDisabled();
+  await button("清空筛选").click();
+  await expect(area.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await button("全选").click();
+  await area.getByLabel("风险", { exact: true }).selectOption("P0");
+  await button("仅选当前结果").click();
+  await expect(button("生成候选用例 (2)")).toBeEnabled();
+  await expect(area.getByRole("checkbox", { name: "TP-04" })).not.toBeChecked();
+  await button("脑图").click();
+  await area.getByRole("searchbox").fill("预约冲突");
+  await expect(area.getByText(/其中 1 个在当前视图外/)).toBeVisible();
+  await expect(button("合并当前所选 (1)")).toBeDisabled();
+  await button("仅选当前结果").click();
+  await button("列表").click();
+  await button("清空筛选").click();
+  await expect(area.getByRole("checkbox", { name: "TP-03" })).toBeChecked();
+  await page.route("**/workspaces/conversation/design", route => route.fulfill({ json: workspace }));
+  const sent = page.waitForRequest("**/workspaces/conversation/design");
+  await button("生成候选用例 (1)").click();
+  expect((await sent).postDataJSON()).toMatchObject({ action: "confirm", selected: ["TP-03"] });
+});
+
+test("changing context depth preserves the request, answers and unsent clarification", async ({ page }) => {
+  const { workspace, requests } = await mockWorkspace(page);
+  const goal = "图书预约只测试读者操作";
+  const answer = "已登录的读者";
+  const draft = "上限为三本";
+  Object.assign(workspace.context, { active_view: "context", context_build_enabled: true,
+    context_pack: { mode: "requirement", depth: "standard", status: "waiting", version: 2,
+      goal, answers: [{ question: "哪些读者？", answer }], rounds: 2, sources: [], pins: [], lookups: [],
+      review: { scope: goal, question: "上限是几本？", facts: [], assumptions: [] } } });
+  await page.goto("/workbench/conversations/conversation");
+  const area = page.getByRole("region", { name: "Context Pack", exact: true });
+  const composer = page.locator(".principle-composer");
+  const chat = composer.getByRole("textbox", { name: "对话消息" });
+  await chat.fill(draft);
+  await area.getByRole("button", { name: "深入", exact: true }).click();
+  await expect(composer.locator('button[type="submit"]')).toBeDisabled();
+  await expect(composer).toContainText("按新深度重新梳理");
+  await expect(composer).not.toContainText("回车提交补充");
+  await chat.press("Enter");
+  await expect(chat).toHaveValue(draft);
+  await area.getByRole("button", { name: "标准", exact: true }).click();
+  await expect(composer).toContainText("回车提交补充");
+  await area.getByRole("button", { name: "深入", exact: true }).click();
+  await area.getByRole("button", { name: "按新深度重新梳理" }).click();
+  await expect.poll(() => requests).toMatchObject([{
+    content: [goal, answer, draft].join("\n"), workbench_action: "build_context",
+    context_pack_version: 2, context_depth: "deep", context_restart: true,
+  }]);
+});
+
+test("requirements review matches the generation mode and keeps partial scope explicit", async ({ page }) => {
+  const { workspace, requests } = await mockWorkspace(page);
+  const pack = { mode: "requirement", depth: "standard", status: "ready", version: 2, partial: false,
+    goal: "预约图书", rounds: 2, answers: [], sources: [], pins: [], lookups: [],
+    review: { scope: "预约图书", verified_scope: "仅已登录读者", facts: [], assumptions: [] } };
+  Object.assign(workspace.context, { active_view: "context", context_build_enabled: true, context_pack: pack });
+  await page.goto("/workbench/conversations/conversation");
+  const area = page.getByRole("region", { name: "Context Pack", exact: true });
+  const composer = page.locator(".principle-composer");
+  const reviewFirst = page.getByRole("switch", { name: "先确认测试点" });
+  await expect(area.getByRole("button", { name: "确认需求并生成候选" })).toBeEnabled();
+  await expect(composer).toContainText("回车确认需求并生成候选");
+  await reviewFirst.click();
+  await expect(area.getByRole("button", { name: "确认需求并生成测试点" })).toBeEnabled();
+  await expect(composer).toContainText("回车确认需求并生成测试点");
+  await reviewFirst.click();
+  pack.partial = true;
+  await page.reload();
+  const confirm = area.getByRole("button", { name: "仅按已明确范围生成候选" });
+  await expect(confirm).toBeEnabled();
+  await composer.getByRole("textbox", { name: "对话消息" }).press("Enter");
+  expect(requests).toEqual([]);
+  await confirm.click();
+  await expect.poll(() => requests).toMatchObject([{
+    workbench_action: "generate", context_pack_version: 2, context_confirm_partial: true, direct_generation: true,
+  }]);
 });
 
 test("historical design receipts link only to a matching visible version", async ({ page }) => {
@@ -431,7 +533,7 @@ test("design confirmation respects a manual close and keeps its result accessibl
   await page.goto("/workbench/conversations/conversation");
   const sent = page.waitForRequest("**/workspaces/conversation/design");
   try {
-    await page.getByRole("button", { name: /确认并生成候选/ }).click();
+    await page.getByRole("button", { name: /生成候选用例/ }).click();
     await sent;
     await page.getByRole("button", { name: "关闭工作区", exact: true }).click();
   } finally { release(); }
@@ -449,7 +551,7 @@ test("shared Context operations identify the collection and project shown with t
     context_history: [{ ...pack, version: 1, published: true }] });
   await page.route("**/workspaces/conversation/context/**", route => route.fulfill({ json: workspace }));
   await page.goto("/workbench/conversations/conversation");
-  await page.locator(".principle-viewbar").getByRole("button", { name: "Context", exact: true }).click();
+  await page.locator(".principle-viewbar").getByRole("button", { name: "需求梳理", exact: true }).click();
   const publish = page.waitForRequest("**/context/2/publish");
   await page.getByRole("button", { name: /确认共享版本 V2/ }).click();
   const expected = { expected_collection_id: "books", expected_project_id: "library" };

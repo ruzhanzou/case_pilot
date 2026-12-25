@@ -5,6 +5,7 @@ import { extensions } from "@/extensions/installed";
 import { createCaseWorkbook, downloadExcel, resolveExportCases } from "@/lib/excel-export";
 import { accountLabel, listTestCases } from "@/lib/casepilot-api";
 import { CaseMindMap } from "@/components/case-mind-map";
+import type { PlaylistSeed } from "@/components/playlist-picker";
 import {
   CollectionStatusBadge,
 } from "@/components/collection-status-badge";
@@ -49,6 +50,7 @@ type CaseLibraryProps = {
   cases: TestCaseDto[];
   selectedCase: TestCaseDto | null;
   initialCaseId?: string;
+  initialSearch?: string;
   loading: boolean;
   importingCollectionId?: string;
   onSelectCollection: (collectionId: string) => void;
@@ -59,7 +61,7 @@ type CaseLibraryProps = {
   onCreateCase: (module?: string) => void;
   onCreateCaseInline: (input: TestCaseInput) => Promise<void>;
   onOpenWorkbench: () => void;
-  onStartExecution: () => void;
+  onStartExecution: (seed?: PlaylistSeed) => void;
   onSelectCase: (caseId: string) => void;
   onEditCase: (testCase: TestCaseDto) => void;
   onSaveCase: (testCase: TestCaseDto, input: TestCaseInput) => Promise<void>;
@@ -72,6 +74,7 @@ export function CaseLibrary({
   cases,
   selectedCase,
   initialCaseId,
+  initialSearch,
   loading,
   importingCollectionId,
   onSelectCollection,
@@ -93,7 +96,14 @@ export function CaseLibrary({
     const value = selectedCollection?.custom_fields?.[key];
     return typeof value === "string" && value ? [{ key, label: label[locale], value }] : [];
   });
-  const [query, setQuery] = useState("");
+  const [enteredQuery, setQuery] = useState<string>();
+  // The collection index also matches collection metadata. Only carry a case hit
+  // into the list, after its permission-checked cases have arrived.
+  const initialTerm = initialSearch?.trim() ?? "";
+  const term = initialTerm.toLocaleLowerCase();
+  const query = enteredQuery ?? (term && cases.some(item =>
+    item.case_key.toLocaleLowerCase().includes(term) || item.title.toLocaleLowerCase().includes(term))
+    ? initialTerm : "");
   const [filters, setFilters] = useState(emptyCaseFilters);
   const [filterCollection, setFilterCollection] = useState(selectedCollection?.id);
   const [collectionQuery, setCollectionQuery] = useState("");
@@ -117,7 +127,7 @@ export function CaseLibrary({
     setFilterCollection(selectedCollection?.id);
     if (filterCollection) setDetailOpen(false);
     setFilters(emptyCaseFilters);
-    setQuery("");
+    if (filterCollection) setQuery("");
     setCurrentPage(1);
   }
   const filteredCases = useMemo(() => {
@@ -125,6 +135,15 @@ export function CaseLibrary({
       (viewMode !== "list" || matchesCaseFilters(item, filters)));
   }, [cases, query, filters, viewMode]);
   const hasFilters = Boolean(query.trim()) || (viewMode === "list" && filters.conditions.some(row => row.value.trim()));
+  const startExecution = (scope: PlaylistSeed["scope"]) => {
+    const displayed = scope === "filtered" ? filteredCases : cases;
+    if (!selectedCollection || !displayed.length || loading) return;
+    onStartExecution({
+      collectionId: selectedCollection.id,
+      scope,
+      cases: displayed.map(({ id, current_revision_id }) => ({ id, current_revision_id })),
+    });
+  };
   const exportCases = async (scope: "all" | "filtered") => {
     if (!selectedCollection) return;
     const displayed = scope === "filtered" ? filteredCases : cases;
@@ -311,7 +330,21 @@ export function CaseLibrary({
               </div>
             )}
           </div>
-          {selectedCollection && <>
+          {selectedCollection && <div className={hasFilters
+            ? "grid max-w-full grid-cols-2 gap-1.5 @3xl:flex [&_button]:w-full [&_button]:px-1! [&_button]:text-xs! @3xl:[&_button]:w-auto @3xl:[&_button]:px-2!"
+            : "contents"}>
+            {hasFilters && <>
+              <button type="button" className="management-button management-button--execution"
+                disabled={loading || !filteredCases.length || importingCollectionId === selectedCollection.id}
+                onClick={() => startExecution("filtered")}>
+                <Play size={16} />{pick(`Run matches (${filteredCases.length})`, `执行筛选结果（${filteredCases.length}）`)}
+              </button>
+              <button type="button" className="management-button"
+                disabled={loading || !cases.length || importingCollectionId === selectedCollection.id}
+                onClick={() => startExecution("all")}>
+                {pick(`Run all (${cases.length})`, `执行全部（${cases.length}）`)}
+              </button>
+            </>}
             {hasFilters && <ExcelExportButton
               key={selectedCollection.id + "-filtered"}
               disabled={loading || !filteredCases.length || importingCollectionId === selectedCollection.id}
@@ -326,7 +359,7 @@ export function CaseLibrary({
               label={pick(`Export all to Excel (${cases.length})`, `导出全部 Excel（${cases.length}）`)}
               onExport={() => exportCases("all")}
             />
-          </>}
+          </div>}
           <div className="case-library__header-actions">
             {selectedCollection && (
               <>
@@ -338,14 +371,14 @@ export function CaseLibrary({
                 >
                   <Sparkles size={16} /> {pick("Open workspace", "进入/继续工作区")}
                 </button>
-                <button
+                {!hasFilters && <button
                   className="management-button management-button--execution"
                   type="button"
-                  onClick={onStartExecution}
+                  onClick={() => onStartExecution()}
                   title={pick("Run a Playlist", "创建 Playlist 执行")}
                 >
                   <Play size={16} /> {pick("Run a Playlist", "创建 Playlist 执行")}
-                </button>
+                </button>}
                 <button
                   className="management-button"
                   type="button"

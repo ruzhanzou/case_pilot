@@ -732,4 +732,5 @@ class CodexCaseDrafts:
         }
         return propose(db, conversation, job, self.snapshots, self.mode, receipt,
                        approved_preview=approved_preview,
+                       direct_generation=getattr(self.bridge.payload, "direct_generation", False),
                        redesign=getattr(self.bridge.payload, "redesign", None))
