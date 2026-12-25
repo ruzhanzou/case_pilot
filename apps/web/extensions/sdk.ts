@@ -17,6 +17,8 @@ export type WorkbenchScope = {
   mode: "create" | "workspace";
   conversationId?: string;
   collectionId?: string;
+  /** Opens the bound collection through the workspace's unsaved-edit guard. */
+  openCurrentCollection?: () => void;
   /** Server selection revision. Null means no usable selection snapshot. */
   selectionVersion: number | null;
   /** Saving or reconciling. Never act on a cached selection during this interval. */

@@ -12,6 +12,11 @@ test("搜索用例后进入集合，返回时保留页签、关键词、分页�
   const responses: Record<string, unknown> = {
     "/auth/me": { id: "tester", display_name: "甲", spaces: [{ id: "space", name: "测试空间", role: "owner" }] },
     "/spaces/space/collections": [collection], "/collections/suite": collection, "/collections/suite/test-cases": cases,
+    "/generation-models": { models: [{ id: "auto", label: "Auto" }], default_model_id: "auto" },
+    "/collections/suite/workspace": {
+      id: "thread", space_id: "space", collection_id: "suite", status: "active", context: {},
+      messages: [], test_briefs: [], candidates: [], workflow_runs: [], operation_history: [],
+    },
   };
   await page.route("**/api/v1/**", route => {
     const { pathname, searchParams } = new URL(route.request().url());
@@ -32,6 +37,9 @@ test("搜索用例后进入集合，返回时保留页签、关键词、分页�
   const casesSearch = page.getByLabel("搜索用例资产", { exact: true });
   await expect(casesSearch).toHaveValue("取消预约");
   await expect(page.locator(".case-table tbody tr")).toHaveCount(1);
+  await page.getByRole("button", { name: "进入/继续工作区" }).click();
+  await page.getByRole("button", { name: "返回用例集合" }).click();
+  await expect(casesSearch).toHaveValue("取消预约");
   await page.getByRole("button", { name: "返回用例资产" }).click();
   await expect(page.getByRole("tab", { name: "FR" })).toHaveAttribute("aria-selected", "true");
   await expect(search).toHaveValue("取消预约");

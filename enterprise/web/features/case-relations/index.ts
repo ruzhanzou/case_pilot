@@ -1,5 +1,6 @@
 import type { CaseImportField, CollectionField } from "@/extensions/sdk";
 import { lazy } from "react";
+import { BackToCollectionButton } from "./action";
 import { slug, title } from "./navigation";
 
 const frNumber = {
@@ -25,6 +26,7 @@ const collectionFr = {
 } satisfies CollectionField;
 
 export const caseRelations = {
+  action: { id: "back-to-collection", component: BackToCollectionButton },
   frNumber,
   collectionFr,
   route: {

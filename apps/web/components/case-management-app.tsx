@@ -1262,9 +1262,13 @@ export function CaseManagementApp({
 
   const openCollection = (collectionId: string, position?: CollectionListPosition) => {
     if (!confirmDiscardPageChanges()) return;
-    if (extension?.libraryHome && typeof page === "object") lastLibraryView.current = page.segments;
-    setLibraryVisit(extension?.libraryHome && typeof page === "object" && position && activeSpaceId
-      ? { spaceId: activeSpaceId, listPath: casePilotPath(page), collectionId, position } : undefined);
+    if (extension?.libraryHome && typeof page === "object") {
+      lastLibraryView.current = page.segments;
+      setLibraryVisit(position && activeSpaceId
+        ? { spaceId: activeSpaceId, listPath: casePilotPath(page), collectionId, position } : undefined);
+    } else if (page !== "workbench" || libraryVisit?.collectionId !== collectionId || libraryVisit.spaceId !== activeSpaceId) {
+      setLibraryVisit(undefined);
+    }
     router.push(casePilotPath({ page: "library", collectionId }), { scroll: false });
   };
 

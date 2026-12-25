@@ -34,6 +34,7 @@ test("the case asset entry lists collections by FR and opens their cases", async
   const other = page.getByRole("tab", { name: "Other", exact: true });
   await page.goto("/workbench");
   await expect(sidebar.getByRole("button").nth(2)).toHaveAccessibleName("用例资产管理");
+  await expect(button("返回用例集合")).toHaveCount(0);
   await expect(assets.locator(".lucide-layers")).toBeVisible();
   await expect(assets).toContainText("用例资产");
   await expect(sidebar.locator(".lucide-network")).toHaveCount(0);
@@ -81,6 +82,10 @@ test("the case asset entry lists collections by FR and opens their cases", async
   const timestamp = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/;
   await expect(row.locator("time")).toHaveText([timestamp, timestamp]);
   await row.getByRole("cell", { name: "2", exact: true }).click();
+  await expect(page).toHaveURL(`/cases/${id}`);
+  await button("进入/继续工作区").click();
+  await expect(page).toHaveURL(`/workbench/collections/${id}`);
+  await page.locator(".principle-canvas-actions").getByRole("button", { name: "返回用例集合" }).click();
   await expect(page).toHaveURL(`/cases/${id}`);
   await expect(page.getByLabel("搜索用例资产", { exact: true })).toHaveValue("");
   await page.getByRole("button", { name: /取消预约$/ }).click();

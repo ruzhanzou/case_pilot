@@ -4170,6 +4170,7 @@ export function CaseWorkbench({
             {renderActions?.({
               mode: "workspace",
               collectionId: selectedCollection.id,
+              openCurrentCollection: onOpenLibrary,
               conversationId: workspace?.id ?? conversationId,
               ...extensionSelection(
                 acknowledgedSelection, playlistCases, selectedCollection.id,

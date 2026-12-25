@@ -40,8 +40,9 @@ Docker 构建分别复制 `enterprise/web` 和 `enterprise/api`。变更后重�
 入口默认导出符合 [WebExtensions](../apps/web/extensions/sdk.ts) 的对象。内部组件可按功能拆分到同目录，
 再由入口汇总。工作台按钮和页面可以单独注册。
 
-- 每个按钮使用唯一的 `id`，按声明顺序展示。按钮组件可以调用 `openPage(slug, ...segments)`，
-  也可以直接请求 API。窄屏工具栏会隐藏带图标按钮里的 `span`，建议同时提供图标、`title` 和 `aria-label`。
+- 每个按钮使用唯一的 `id`，按声明顺序展示。按钮组件可以调用 `openPage(slug, ...segments)` 打开扩展页面，
+  也可以直接请求 API。集合工作区还提供 `openCurrentCollection()`，经未保存编辑确认后打开当前集合详情。
+  窄屏工具栏会隐藏带图标按钮里的 `span`，建议同时提供图标、`title` 和 `aria-label`。
 - 所有组件都能读取 `accountId`、`spaceId`、`spaceRole`、`locale`。按钮额外获得
   [WorkbenchScope](../apps/web/extensions/sdk.ts) 中的会话、集合、选择及忙碌状态。
 - 页面声明顶级 `slug`、中英文 `title` 和 `component`。独立页面提供 `icon` 就会增加侧栏入口。
