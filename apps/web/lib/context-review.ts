@@ -45,17 +45,13 @@ export function contextRows(review: NonNullable<ContextPack["review"]>, pick: Pi
   const targets = (review.targets ?? []).map(target => ({
     id: target.id,
     capability: row(target.id, target.capability),
-    fields: [
-      ...target.materials.map(m => row(roles[m.role] + " · " + m.id, m)),
-      ...target.exclusions.map(item => row(pick("Excluded", "暂不包含"), item)),
-    ],
+    fields: target.materials.map(m => row(roles[m.role] + " · " + m.id, m)),
+    exclusions: target.exclusions.map(item => row(pick("Excluded", "暂不包含"), item)),
     rules: (review.rules ?? []).filter(rule => rule.target_id === target.id).map(rule => ({
       id: rule.id,
       ready: verified.has(rule.id),
-      summary: [
-        rule.given.map(f => f.text).join(" · ") || rule.when?.text,
-        rule.criterion?.text || rule.observe?.text,
-      ].filter(Boolean).join(" → "),
+      criterion: rule.criterion && row(pick("Pass criterion", "通过标准"), rule.criterion),
+      trigger: rule.when?.text || rule.given.map(f => f.text).join(" · "),
       status: verified.has(rule.id) ? pick("Ready for review", "可确认") : pick("Needs input", "待补充"),
       materials: [
         rule.input_ids.length && roles.input + " " + rule.input_ids.join(", "),
@@ -66,7 +62,6 @@ export function contextRows(review: NonNullable<ContextPack["review"]>, pick: Pi
         ...rule.given.map(item => row(pick("Given", "条件"), item)),
         row(pick("Trigger", "触发"), rule.when),
         row(pick("Observe", "观察项"), rule.observe),
-        row(pick("Pass criterion", "通过标准"), rule.criterion),
       ],
     })),
   }));
@@ -96,10 +91,11 @@ export function contextHistoryLines(pack: ContextPack, pick: PickLabel) {
     review.scope, ...details.map(d => d.text), ...facts.map(f => f.text), ...exclusions, ...review.assumptions,
     ...targets.flatMap(target => [
       line(target.capability),
-      ...target.fields.map(f => target.id + " · " + line(f)),
+      ...[...target.fields, ...target.exclusions].map(f => target.id + " · " + line(f)),
       ...target.rules.flatMap(rule => {
         const prefix = target.id + " · " + rule.id + " · ";
-        return [prefix + rule.status + " · " + rule.materials, ...rule.fields.map(f => prefix + line(f))];
+        return [prefix + rule.status + " · " + rule.materials, ...rule.fields.map(f => prefix + line(f)),
+          prefix + line(rule.criterion ?? { label: pick("Pass criterion", "通过标准"), text: pick("Unspecified", "未明确") })];
       }),
     ]),
     ...otherGaps.map(g => [g.affected, g.description].filter(Boolean).join(" · ")),

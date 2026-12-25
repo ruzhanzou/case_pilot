@@ -107,13 +107,7 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
     waiting ? pick("Submit answer", "提交补充") : pick("Review requirements", "梳理需求");
   const missingInput = mode === "assets" && !selected || mode === "excel" && !excelCount;
 
-  return <section className={styles.panel} aria-label="Context Pack">
-    <header className={styles.row}>
-      <h2>{pick("Requirements review", "需求梳理")}</h2>
-      {here && <span className={styles.badge} data-status={here.status}>v{here.version} · {status[here.status]}</span>}
-      {codex && <ContextSwitch enabled={enabled} disabled={disabled} onToggle={onToggle} />}
-    </header>
-    {codex && enabled && <>
+  const settings = <>
       <div className={styles.depth}>
         <DepthPicker value={depth} change={onDepth} disabled={disabled} />
         <div className={styles.counters}>
@@ -122,6 +116,26 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
           <span aria-label={pick("Model calls used", "已用模型调用次数")}>{pick("Model calls", "模型调用")} {here?.rounds ?? 0} / 15</span>
         </div>
       </div>
+      <div className={styles.modes}>
+        {modes.map(item => <button key={item.id} type="button" aria-pressed={item.id === mode} disabled={disabled}
+          onClick={() => onMode(item.id)}><item.icon size={15} />{item.title}</button>)}
+      </div>
+  </>;
+  const depthName = {
+    quick: pick("Quick", "快速"), standard: pick("Standard", "标准"), deep: pick("Deep", "深入"),
+  }[depth];
+
+  return <section className={styles.panel} aria-label="Context Pack">
+    <header className={styles.row}>
+      <h2>{pick("Requirements review", "需求梳理")}</h2>
+      {here && <span className={styles.badge} data-status={here.status}>v{here.version} · {status[here.status]}</span>}
+      {codex && <ContextSwitch enabled={enabled} disabled={disabled} onToggle={onToggle} />}
+    </header>
+    {codex && enabled && <>
+      {review && !depthChanged ? <details className={styles.settings}>
+        <summary>{pick("Review settings", "梳理设置")} · {modes.find(item => item.id === mode)?.title} · {depthName}</summary>
+        {settings}
+      </details> : settings}
       {depthChanged && <p className={styles.hint} role="status">{pick(
         "Rebuild at the new depth to include the original request, previous answers and your current draft.",
         "按新深度重新梳理时，会保留原需求、已提交的补充和当前输入。")}</p>}
@@ -131,16 +145,6 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
         : mcp
           ? pick("Check the available sources and clarify missing rules in chat.", "先核对已有资料，缺少的规则可在对话中补充。")
           : pick("Describe your testing goal in chat.", "请在对话中说明测试目标。")}</p>}
-      {here?.status === "ready" && !used && !here.partial && !depthChanged && !correcting && <p className={styles.hint}>
-        {directGeneration ? pick("Check the rules below before drafting cases. Only accepted cases are saved to the collection.",
-          "请核对下方规则。确认后生成候选用例，采纳后才会入库。") :
-          pick("Review the rules below. Confirming generates test points for you to select before drafting cases.",
-            "请核对下方规则。确认后先生成测试点，再由你勾选要生成候选用例的范围。")}
-      </p>}
-      <div className={styles.modes}>
-        {modes.map(item => <button key={item.id} type="button" aria-pressed={item.id === mode} disabled={disabled}
-          onClick={() => onMode(item.id)}><item.icon size={15} />{item.title}</button>)}
-      </div>
       {mode === "requirement" && !review && <div className={styles.row}>
         <button type="button" disabled={disabled} onClick={onUpload}>{pick("Attach requirements or screenshots", "上传需求或截图")}</button>
       </div>}
@@ -156,6 +160,10 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
     </p> : null}
     {versions}
     {codex && enabled && <div className={styles.actions}>
+      {here?.status === "ready" && !used && !here.partial && !depthChanged && !correcting && <small>
+        {directGeneration ? pick("Only accepted drafts are saved.", "候选用例采纳后才会入库。") :
+          pick("Confirm to select test points before drafting.", "确认后先生成测试点，再勾选生成用例。")}
+      </small>}
       {enabled && here?.status === "limited" ? <small>{pick("Start over or switch Context off.", "请重新构建或关闭需求梳理。")}</small>
         : !canStart && !missingInput && !waiting && !depthChanged ? <small>{pick("Enter a requirement in chat.", "在对话框填写需求。")}</small> : null}
       {enabled && here && (here.status !== "stale" || !!here.rebuild_input) && <button type="button"

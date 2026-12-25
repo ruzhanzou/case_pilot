@@ -85,13 +85,13 @@ test("the same transcript can be an output and an input, and each rule keeps its
   const speaker = targets.find(s => s.querySelector("h3")?.textContent?.includes("Identify speaker"));
   const task = targets.find(s => s.querySelector("h3")?.textContent?.includes("Assign task"));
   assert.ok(speaker && task, "Expected both capabilities");
-  assert.match(speaker.textContent!, /Output.*Transcript.*Spelling.*R2.*Needs input.*Two speakers.*Import recording.*Speaker ID/);
+  assert.match(speaker.textContent!, /R2.*Needs input.*Two speakers.*Import recording.*Speaker ID.*Spelling.*Output.*Transcript/);
   assert.doesNotMatch(speaker.textContent!, /Task owner/);
   assert.match(task.textContent!, /Input.*Transcript.*Output.*Notes.*Reference.*Annotated sample.*Spec.*Page 9.*Dependency.*Directory/);
-  assert.match(task.textContent!, /R1.*Ready.*Single speaker.*Generate notes.*Task owner.*Assign to Alex.*Reply 1.*Alex/);
+  assert.match(task.textContent!, /R1.*Ready.*Assign to Alex.*Single speaker.*Generate notes.*Task owner.*Reply 1.*Alex/);
   assert.equal(container.textContent!.split("Assign to Alex").length, 2);
   assert.equal(container.textContent!.split("Which file?").length, 2);
-  assert.match(container.textContent!, /R2.*Which file\?.*Which environment\?.*How many\?/);
+  assert.match(container.textContent!, /Which file\?.*R2.*Which environment\?.*How many\?/);
 });
 
 test("only rules in the verified set are shown as ready, even when every field has a value", async () => {
@@ -130,7 +130,7 @@ test("the whole group can be deferred in one reply and single-question versions 
   await click("Transcript");
   assert.equal(draft, "Transcript");
   await render(h(ContextSummary, { pack: base }));
-  assert.match(container.textContent!, /Meeting notes.*Assign to Alex.*Which file\?/);
+  assert.match(container.textContent!, /Meeting notes.*Which file\?.*Assign to Alex/);
 });
 
 test("history identifies changed criteria and records user replies separately from model calls", async () => {
@@ -223,12 +223,12 @@ test("long reviews put questions and pending branches first, with evidence one e
   const branches = [...container.querySelectorAll("summary")].filter(s => /^R\d+/.test(s.textContent!));
   assert.deepEqual(branches.map(s => s.textContent!.match(/^R\d+/)![0]), ["R2", "R4", "R1", "R3"]);
   const summary = branches[2];
-  assert.match(summary.textContent!, /Ready.*Single speaker.*Assign to Alex/);
+  assert.match(summary.textContent!, /Ready.*Assign to Alex.*Generate notes/);
   const details = summary.closest("details")!;
   assert.equal(details.open, false);
   await act(async () => summary.click());
   assert.ok(details.open);
-  assert.match(details.textContent!, /Generate notes.*Task owner.*Assign to Alex.*Reply 1/);
+  assert.match(details.textContent!, /Assign to Alex.*Single speaker.*Generate notes.*Task owner.*Reply 1/);
   await act(async () => summary.click());
   assert.equal(details.open, false);
 });
@@ -238,10 +238,10 @@ test("a three-rule review still shows each criterion without extra clicks", asyn
   const rules = pack.review!.rules!;
   rules.push({ ...rules[0], id: "R3", criterion: fact("Assign to Pat") });
   await render(h(ContextSummary, { pack }));
-  const criteria = [...container.querySelectorAll("dd")].filter(d => d.textContent?.includes("Assign to Pat"));
+  const criteria = [...container.querySelectorAll("summary strong")].filter(d => d.textContent?.includes("Assign to Pat"));
   assert.equal(criteria.length, 1);
-  assert.equal(criteria[0].closest("details"), null);
-  assert.match(container.textContent!, /Assign to Pat.*Which file\?/);
+  assert.equal(criteria[0].closest("details")?.open, false);
+  assert.match(container.textContent!, /Which file\?.*Assign to Pat/);
 });
 
 test("a long list of deferred gaps does not push the current question or rule summaries below it", async () => {
@@ -383,4 +383,49 @@ test("a quick background-only review shows what is missing once without asking a
   assert.match(container.textContent!, /项目用途.*用户/);
   assert.equal(container.textContent!.split("项目背景").length, 2);
   assert.doesNotMatch(container.textContent!, /[?？]/);
+});
+
+test("a short review lists open questions before rules and keeps reference notes secondary", async () => {
+  const pack = structured();
+  pack.review!.project_kind = "external";
+  pack.review!.knowledge_notes = ["Reference only"];
+  await render(projectPanel({ pack }), "zh-CN");
+  const article = container.querySelector("article")!;
+  assert.match(article.textContent!, /测试目标.*Which file\?.*Which environment\?.*How many\?.*Identify speaker.*Assign to Alex.*Reference only/);
+  const notes = article.querySelector("aside")!.closest("details");
+  assert.equal(notes?.open, false);
+  assert.match(notes!.querySelector("summary")!.textContent!, /模型知识.*仅供参考/);
+  const settings = button("深入").closest("details");
+  assert.equal(settings?.open, false);
+  assert.match(settings!.querySelector("summary")!.textContent!, /梳理设置.*需求生成.*标准/);
+  assert.ok(!button("去对话补充").closest("details"));
+});
+
+test("a ready review exposes the verdict without blank sections and keeps source details available", async () => {
+  const pack = structured();
+  pack.status = "ready";
+  Object.assign(pack.review!, { question: "", questions: [], gaps: [], verified_rule_ids: ["R1"] });
+  pack.review!.targets!.shift();
+  pack.review!.rules!.pop();
+  await render(projectPanel({ pack, canStart: true }));
+  const article = container.querySelector("article")!;
+  assert.doesNotMatch(article.textContent!, /Open items|0 pending/);
+  const summary = article.querySelector("details > summary strong")!;
+  assert.equal(summary?.textContent, "Assign to Alex");
+  const details = summary.closest("details")!;
+  assert.equal(details.open, false);
+  await act(async () => summary.closest("summary")!.click());
+  assert.equal(details.open, true);
+  assert.match(details.textContent!, /Single speaker.*Generate notes.*Task owner.*Reply 1/);
+  assert.ok(button("Confirm requirements and generate test points"));
+});
+
+test("long FR lists cannot displace the active question and keep original evidence", async () => {
+  const pack = structured();
+  pack.review!.details = ["First item", "Second item"].map(text => ({ field: "fr", text, source: "doc" }));
+  await render(h(ContextSummary, { pack }));
+  const notes = [...container.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent === "Feature requirements · 2");
+  assert.equal(notes?.open, false);
+  assert.match(notes!.textContent!, /First item.*Spec.*Page 9.*Second item/);
+  assert.match(container.textContent!, /Which file\?.*First item/);
 });

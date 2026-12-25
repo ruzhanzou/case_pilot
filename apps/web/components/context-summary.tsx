@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageCircleQuestion } from "lucide-react";
+import { ChevronDown, MessageCircleQuestion } from "lucide-react";
 import type { ContextDepth, ContextDetailField, ContextPack } from "@/lib/casepilot-api";
 import { contextQuestions, contextRows, contextSource } from "@/lib/context-review";
 import { useI18n } from "@/lib/i18n";
@@ -100,8 +100,7 @@ export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; 
   const structured = targets.length > 0;
   const rules = targets.flatMap(target => target.rules);
   const ready = rules.filter(rule => rule.ready).length;
-  const compact = rules.length > 3;
-  if (compact) {
+  if (rules.length > 1) {
     // Order only these display rows. Keep the supplied rule IDs and question numbering intact.
     const asked = new Set(questions.flatMap(q => q.gap?.blocks ?? []));
     const rank = (rule: typeof rules[number]) => asked.has(rule.id) ? 0 : rule.ready ? 2 : 1;
@@ -109,9 +108,13 @@ export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; 
     targets.sort((a, b) => priority(a) - priority(b));
     for (const target of targets) target.rules.sort((a, b) => rank(a) - rank(b));
   }
-  const identity = ["platform", "product", "feature", "fr", "version"];
+  const identity = ["platform", "product", "feature", "version"];
+  // FR can contain a whole requirements list, rather than a single short identifier.
+  const requirements = details.filter(d => d.field === "fr");
+  const groupRequirements = requirements.length > 1 || (requirements[0]?.text.length ?? 0) > 24;
+  if (!groupRequirements) identity.push("fr");
   const content = (Object.keys(labels) as ContextDetailField[]).filter(field =>
-    !identity.includes(field) && !["included", "impact"].includes(field));
+    !identity.includes(field) && !["fr", "included", "impact"].includes(field));
   const updated = (...keys: string[]) => keys.some(k => pack.changed?.includes(k)) &&
     <small className={styles.updated}>{pick("Updated", "已更新")}</small>;
   function source(id?: string) {
@@ -125,11 +128,14 @@ export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; 
     <div key={i}><dt>{row.label}</dt><dd>{row.text}{source(row.source)}</dd></div>);
   const showScope = !structured || exclusions.length > 0 || details.some(d => d.field === "included" || d.field === "impact");
   const priorities = {blocking: pick("Blocking", "阻塞"), important: pick("Important", "重要"), optional: pick("Optional", "可选")};
-  const gapInfo = (gap: typeof otherGaps[number], question?: string) => <p key={gap.key} className={styles.gap}>
+  const gapInfo = (gap: typeof otherGaps[number], question?: string) => <div key={gap.key} className={styles.gap}>
     <span data-rank={gap.priority}>{priorities[gap.priority]}{gap.affected && " · " + gap.affected}</span>
     {gap.conflict && pick("Conflicting sources", "依据冲突")}
-    {gap.description !== question && (gap.conflict ? " · " : "") + gap.description}
-    {pack.deferred?.includes(gap.key) && pick(" (deferred)", "（暂不确定）")}</p>;
+    {pack.deferred?.includes(gap.key) && pick(" (deferred)", "（暂不确定）")}
+    {gap.description !== question && (question && !gap.conflict ?
+      <details><summary>{pick("Why this matters", "查看原因")}</summary><p>{gap.description}</p></details> :
+      <p>{gap.description}</p>)}
+  </div>;
   const remaining = otherGaps.length + review.assumptions.length;
   const unreadImages = !!pack.unread_images?.length && <p className={styles.question} role="status">
     {pick("Screenshots not read", "未能读取截图")} · {pack.unread_images.join("、")}</p>;
@@ -137,13 +143,14 @@ export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; 
     {otherGaps.map(g => gapInfo(g))}
     {review.assumptions.map((item, i) => <p className={styles.gap} key={i}><span>{pick("Unverified", "待核实")}</span>{item}</p>)}
   </>;
-  const openItems = <section>
-    <h3>{!structured && "05　"}{pick("Open items", "待补充")} · {questions.length + remaining}{updated("gaps", "assumptions")}</h3>
+  const openItems = (questions.length + remaining > 0 || !!pack.unread_images?.length) && <section>
+    <h3>{pick("Open items", "待补充")} · {questions.length + remaining}{updated("gaps", "assumptions")}</h3>
     {questions.map(({key, question, gap}, i) => <div key={key} className={styles.question}>
       <MessageCircleQuestion size={16} />
-      <div>{questions.length > 1 && (i + 1) + ". "}{question}{gap && gapInfo(gap, question)}</div>
+      <div><strong>{questions.length > 1 && (i + 1) + ". "}{question}</strong>
+        {gap && gapInfo(gap, question)}</div>
     </div>)}
-    {compact && remaining > 3 ? <details>
+    {remaining > 3 ? <details>
       <summary>{pick("Other open items", "其他待核实项")} · {remaining}</summary>
       {otherItems}
     </details> : otherItems}
@@ -164,66 +171,88 @@ export function ContextSummary({ pack, directGeneration }: { pack: ContextPack; 
       <ContextEvidence pack={pack} />
     </article>;
   }
-  const hasProjectDetails = !!project.background || project.notes.length > 0;
+  const pending = rules.length - ready;
   return <article className={styles.summary}>
     <div className={styles.identity}>
-      {project.label && !hasProjectDetails && <span>{project.label}</span>}
+      {project.label && !project.background && !project.notes.length && <span>{project.label}</span>}
       {details.filter(d => identity.includes(d.field)).map((d, i) =>
       <span key={i} title={pick(...labels[d.field])}>{d.text}</span>)}</div>
-    {hasProjectDetails && <section>
-      <h3>{[project.label, project.background && pick("Project background", "项目背景")].filter(Boolean).join(" · ")}
+    {project.background && <section>
+      <h3>{[project.label, pick("Project background", "项目背景")].filter(Boolean).join(" · ")}
         {updated("project_kind", "project_background", "knowledge_notes")}</h3>
-      {project.background && <div>{project.background.text}{source(project.background.source)}</div>}
-      {!!project.notes.length && <aside className={styles.knowledge}>
-        <strong>{project.noteLabel}</strong>
-        <ul>{project.notes.map(note => <li key={note}>{note}</li>)}</ul>
-      </aside>}
+      <div>{project.background.text}{source(project.background.source)}</div>
     </section>}
     <section>
-      <h3>{!structured && "01　"}{pick("Test objective", "测试目标")}{updated("scope", "targets", "rules")}</h3>
+      <h3>{pick("Test objective", "测试目标")}{updated("scope", "targets", "rules")}</h3>
       <p className={styles.scope}>{review.scope}</p>
       {structured && <p className={styles.totals}>{pick(
-        `${targets.length} test ${targets.length === 1 ? "target" : "targets"} · ${ready} ${ready === 1 ? "rule" : "rules"} ready · ${rules.length - ready} pending`,
-        `${targets.length} 项待测能力 · ${ready} 条规则可确认 · ${rules.length - ready} 条待补充`,
+        `${targets.length} test ${targets.length === 1 ? "target" : "targets"} · ${ready} ${ready === 1 ? "rule" : "rules"} ready` + (pending ? ` · ${pending} pending` : ""),
+        `${targets.length} 项待测能力 · ${ready} 条规则可确认` + (pending ? ` · ${pending} 条待补充` : ""),
       )}</p>}
       {pack.partial && <p className={styles.question}>{directGeneration
         ? pick("Draft only the confirmed scope", "仅按已明确范围生成候选") : pick("Design only the confirmed scope", "仅设计已明确范围")}
         {review.verified_scope && " · " + review.verified_scope}</p>}
     </section>
-    {compact && openItems}
+    {openItems}
     {targets.map(target => <section key={target.id}>
-      <h3>{target.id} · {target.capability.text}{source(target.capability.source)}</h3>
-      <dl>{fields(target.fields)}</dl>
-      {target.rules.map(rule => {
-        const badge = <span className={styles.badge} data-status={rule.ready ? "ready" : "waiting"}>{rule.status}</span>;
-        const body = <dl>{fields(rule.fields)}</dl>;
-        return compact ? <details key={pack.version + rule.id} className={styles.fold}>
-          <summary>{rule.id} {badge} <span className={styles.excerpt}>{rule.summary}</span></summary>
-          <small>{rule.materials}</small>
-          {body}
-        </details> : <div key={rule.id} className={styles.rule}>
-          <h4>{rule.id}{badge}<small>{rule.materials}</small></h4>
-          {body}
-        </div>;
-      })}
+      <h3>{target.rules.length > 0 && pick("Pass criteria", "通过标准")}
+        <span className={styles.capability}>{target.id} · {target.capability.text}</span>
+        {source(target.capability.source)}
+      </h3>
+      {target.rules.map(rule => <details key={pack.version + rule.id} className={styles.fold}>
+        <summary>
+          <span className={styles.ruleId}>{rule.id}
+            <span className={styles.badge} data-status={rule.ready ? "ready" : "waiting"}>{rule.status}</span>
+          </span>
+          <span className={styles.verdict}>
+            <strong>{rule.criterion?.text ?? pick("Pass criterion needed", "通过标准待补充")}</strong>
+            {rule.trigger && rule.trigger !== rule.criterion?.text && <span>{rule.trigger}</span>}
+          </span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        <dl>
+          {fields(rule.fields)}
+          {rule.criterion?.source && <div>
+            <dt>{pick("Criterion source", "标准来源")}</dt>
+            <dd>{source(rule.criterion.source) ?? rule.criterion.source}</dd>
+          </div>}
+        </dl>
+        <small>{rule.materials}</small>
+      </details>)}
+      {target.exclusions.length > 0 && <dl>{fields(target.exclusions)}</dl>}
+      {target.fields.length > 0 && <details className={styles.materials}>
+        <summary>{pick("Test materials", "测试资料与依赖")} · {target.fields.length}</summary>
+        <dl>{fields(target.fields)}</dl>
+      </details>}
     </section>)}
+    {groupRequirements && <details>
+      <summary>{pick("Feature requirements", "功能需求")} · {requirements.length}</summary>
+      <ul>{requirements.map((row, i) => <li key={i}>{row.text}{source(row.source)}</li>)}</ul>
+    </details>}
     {details.some(d => content.includes(d.field)) && <section>
-      <h3>{structured ? pick("Additional details", "补充信息") : "02　" + pick("What to test", "测试内容")}{updated("details")}</h3>
+      <h3>{structured ? pick("Additional details", "补充信息") : pick("What to test", "测试内容")}{updated("details")}</h3>
       <dl>{lines(content)}</dl>
     </section>}
     {(!structured || facts.length > 0) && <section>
-      <h3>{!structured && "03　"}{pick("Rules and constraints", "业务规则与限制")}{updated("facts", "constraints")}</h3>
+      <h3>{pick("Rules and constraints", "业务规则与限制")}{updated("facts", "constraints")}</h3>
       <ul>{facts.map((row, i) => <li key={i}>{row.text}{source(row.source)}</li>)}</ul>
       {!facts.length && <p className={styles.hint}>{pick("No additional rules", "暂无补充规则")}</p>}
     </section>}
     {showScope && <section>
-      <h3>{!structured && "04　"}{pick("Scope", "测试范围")}{updated("exclusions")}</h3>
+      <h3>{pick("Scope", "测试范围")}{updated("exclusions")}</h3>
       <dl>{lines(["included", "impact"])}
         {!structured && !details.some(d => d.field === "included") && <div><dt>{pick("In scope", "包含")}</dt><dd>{review.verified_scope || review.scope}</dd></div>}
         {(!structured || exclusions.length > 0) && <div><dt>{pick("Excluded", "暂不包含")}</dt><dd>{exclusions.join(" · ") || pick("Unspecified", "未指定")}</dd></div>}
       </dl>
     </section>}
-    {!compact && openItems}
+    {!!project.notes.length && <section>
+      <details>
+        <summary>{project.label} · {project.noteLabel}{updated("knowledge_notes")}</summary>
+        <aside className={styles.knowledge}>
+          <ul>{project.notes.map(note => <li key={note}>{note}</li>)}</ul>
+        </aside>
+      </details>
+    </section>}
     <ContextEvidence pack={pack} />
   </article>;
 }
