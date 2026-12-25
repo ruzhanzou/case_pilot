@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID, uuid4
 
+from casepilot_agent.context_scope import valid_rule_ids
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
@@ -38,6 +39,7 @@ class Point(BaseModel):
     kind: str = Field(default="功能", max_length=40)
     question: str = Field(default="", max_length=400)
     executable: bool = True
+    rule_ids: list[str] = Field(default_factory=list)
 
 
 class DesignRequest(BaseModel):
@@ -138,7 +140,8 @@ def mark_design_review(conv, brief):
 
 
 def _input(point):
-    return {k: point[k] for k in Point.model_fields}
+    # Designs saved before structured Context have no rule binding.
+    return {k: point.get(k, []) if k == "rule_ids" else point[k] for k in Point.model_fields}
 
 
 def _context_summary(lines):
@@ -174,7 +177,8 @@ def _design(snapshots, report, historical=False, *, from_context=False):
             objective = snapshot.get("test_point")
             if not objective or objective.strip() == snapshot.get("title"):
                 objective = f"{module[:100]} · {trigger.strip()[:100]} → {expected.strip()[:150]}"
-            key = (module, objective, len(points) if historical else None)
+            key = (module, objective, frozenset(snapshot.get("rule_ids", [])),
+                   len(points) if historical else None)
             prefix = "TP-extra-" if report else "TP-"
             pid = identities.setdefault(key, f"{prefix}{len(points) + 1:02}")
             targets[pid] = objective
@@ -198,6 +202,7 @@ def _design(snapshots, report, historical=False, *, from_context=False):
                     expected=expected[:2000],
                     risk=snapshot["priority"],
                     kind=snapshot["case_type"],
+                    rule_ids=report.get(pid, snapshot).get("rule_ids", []),
                 ).model_dump()
         specs.append({"ids": ids, "spec": snapshot})
     return list(points.values()), specs
@@ -218,6 +223,10 @@ def propose(db, conv, job, snapshots, mode, receipt, *, approved_preview=False, 
             else row for row in snapshots
         ]
     points, specifications = _design(snapshots, plan, from_context=bool(review))
+    if "verified_rule_ids" in review and any(
+        not valid_rule_ids(p["rule_ids"], review["verified_rule_ids"]) for p in points
+    ):
+        raise HTTPException(422, "missing_or_invalid_rule_ids")
     provenance = {}
     if redesign:
         parent = latest_brief(db, conv, lock=True)
@@ -326,6 +335,11 @@ def _materialize(db, conv, brief, selected):
             "design_version": brief.version,
             "test_point": " · ".join(points[k]["objective"] for k in ids),
         }
+        # Human edits rebuild the example. Resolve its rule bindings from the approved
+        # points, including the edition in which those IDs have meaning.
+        rules = list(dict.fromkeys(rid for key in ids for rid in points[key].get("rule_ids", [])))
+        if rules:
+            snap.update(rule_ids=rules, context_pack_version=data["context_version"])
         TestCaseCreate.model_validate(snap)
         candidate = WorkspaceCandidate(
             conversation_id=conv.id,
@@ -353,7 +367,8 @@ def _materialize(db, conv, brief, selected):
             **phase,
             "design_version": brief.version,
             "test_points": {
-                key: {"objective": point["objective"]}
+                key: {"objective": point["objective"],
+                      **({"rule_ids": point["rule_ids"]} if point.get("rule_ids") else {})}
                 for key, point in points.items() if key in approved
             },
         }
@@ -372,7 +387,17 @@ def _revise(db, conv, previous, items):
         raise HTTPException(422, "planning_selection_invalid")
     data = previous.design
     originals = {point["id"]: _input(point) for point in _points(previous)}
-    points = [p.model_dump() for p in items]
+    allowed = (data["input"].get("context_pack") or {}).get("review", {}).get("verified_rule_ids")
+    points = []
+    for item in items:
+        point = item.model_dump()
+        original = originals.get(item.id, {})
+        if "rule_ids" not in item.model_fields_set and original:
+            point["rule_ids"] = original["rule_ids"]
+        if (point != original and (point["rule_ids"] or original.get("rule_ids"))
+                and not valid_rule_ids(point["rule_ids"], allowed or [])):
+            raise HTTPException(422, "missing_or_invalid_rule_ids")
+        points.append(point)
     same = {p["id"] for p in points if originals.get(p["id"]) == p}
     examples = [row for row in data["examples"] if set(row["ids"]) <= same]
     reusable = {k for row in examples for k in row["ids"]}

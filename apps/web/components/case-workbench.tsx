@@ -2188,14 +2188,16 @@ export function CaseWorkbench({
     if (contextBusy || waitingForFiles || savingContext || imageBlocked) return;
     const sameMode = pack?.mode === mode;
     const waiting = sameMode && (pack.status === "waiting" || pack.status === "blocked");
-    if (contextEnabled && waiting && !restart && !prompt.trim()) {
+    const finishEarly = contextEnabled && confirmPartial && !restart && sameMode &&
+      pack.status === "waiting" && !!pack.review?.verified_rule_ids?.length && !prompt.trim() && !depthChanged;
+    if (contextEnabled && waiting && !restart && !prompt.trim() && !finishEarly) {
       openContext();
       focusComposer();
       return;
     }
-    if (!restart && mode === contextMode && !canStartContext) return;
+    if (!restart && mode === contextMode && !canStartContext && !finishEarly) return;
     const update = !restart && sameMode && correcting;
-    const building = contextEnabled && (readyMode !== mode || restart || update);
+    const building = contextEnabled && !finishEarly && (readyMode !== mode || restart || update);
     if (!building && pack?.partial && !confirmPartial) {
       openContext();
       return;
@@ -2205,7 +2207,8 @@ export function CaseWorkbench({
       : prompt.trim();
     const original = restart && sameMode && pack.goal
       ? [pack.goal, ...pack.answers.map(row => row.answer)].join("\n") : "";
-    const instruction = supplemental || original || (readyMode === mode
+    const instruction = finishEarly ? pick("Design confirmed scope only.", "仅设计已明确范围。") :
+      supplemental || original || (readyMode === mode
       ? pick("Generate drafts using this context.", "按当前 Context Pack 生成待审用例。")
       : mode === "requirement" ? pick("Use the attached requirements.", "依据所附需求生成待审用例。")
       : mode === "excel" ? pick("Draft cases from the Excel examples.", "参考 Excel 生成新用例。")
@@ -2215,7 +2218,7 @@ export function CaseWorkbench({
     showConversation();
     return runShortcut(action, instruction, contextEnabled ? {
       contextPackVersion: pack?.version ?? 0, contextMode: mode, contextDepth,
-      contextConfirmPartial: !building && pack?.partial && confirmPartial || undefined,
+      contextConfirmPartial: finishEarly || !building && pack?.partial && confirmPartial || undefined,
       contextRestart: building && (restart || (!waiting && !update)),
     } : undefined);
   };
@@ -3674,10 +3677,8 @@ export function CaseWorkbench({
                   : <small>V{result.version} · {unavailableDesign}</small>)}
                 {result?.type === "context_pack" && result.version === currentPack?.version &&
                   inContextMode && contextWaiting && currentPack && !pendingMessage && !depthChanged &&
-                  <ContextQuestion pack={currentPack} disabled={contextBusy} answer={text => {
-                    const draft = prompt.trim();
-                    const choices = [...(currentPack.review?.options ?? []), pick("Not sure", "暂不确定")];
-                    editPrompt(choices.includes(draft) ? text : [draft, text].filter(Boolean).join("\n"));
+                  <ContextQuestion pack={currentPack} disabled={contextBusy} draft={prompt} answer={text => {
+                    editPrompt(text);
                     focusComposer();
                   }} />}
                 {contextEnabled && result?.type === "context_pack" && pack && result.version === pack.version &&
@@ -4712,6 +4713,7 @@ export function CaseWorkbench({
             </CaseTaskWorkspace></div>
             {viewMode === "context" && workspace && <WorkspaceContext
               pack={pack} correcting={correcting} depth={contextDepth} onDepth={changeDepth}
+              internalProjectBound={!!editionScope.expected_project_id && !project.changed}
               onReuse={row => void workflowAction(async () => {
                 const updated = await readWorkspaceSnapshot(() => reuseContext(workspace.id, row.version, pack?.version ?? 0, editionScope));
                 if (updated) setContextChoice({ scope: contextScope, mode: row.mode });

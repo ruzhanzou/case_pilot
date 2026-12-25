@@ -13,6 +13,7 @@ import styles from "./design-review.module.css";
 type Point = {
   id: string; module: string; objective: string; trigger: string; expected: string;
   platform: string; risk: string; kind: string; question: string; executable: boolean;
+  rule_ids?: string[];
 };
 type Item = Point & {
   source: string; version_source?: number; context_source?: number;
@@ -26,8 +27,8 @@ export type Design = {
 };
 export type DesignChange = { action: "revise"; points: Point[] } | { action: "confirm"; selected: string[] };
 
-function editable({ id, module, objective, trigger, expected, platform, risk, kind, question, executable }: Point): Point {
-  return { id, module, objective, trigger, expected, platform, risk, kind, question, executable };
+function editable({ id, module, objective, trigger, expected, platform, risk, kind, question, executable, rule_ids }: Point): Point {
+  return { id, module, objective, trigger, expected, platform, risk, kind, question, executable, rule_ids };
 }
 
 // Keep the plan and its IDs intact. A single module can use its actual test types
@@ -118,7 +119,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
   const add = (base?: Item) => {
     setRemove([]);
     setEdit({ id: "TP-" + crypto.randomUUID().slice(0,8), module: current?.module ?? "",
-      objective: "", trigger: base?.trigger ?? "", expected: base?.expected ?? "",
+      objective: "", trigger: base?.trigger ?? "", expected: base?.expected ?? "", rule_ids: base?.rule_ids,
       risk: base?.risk ?? "P1", platform: current?.platform ?? pick("All", "通用"),
       kind: current?.kind ?? pick("Functional", "功能"), question: "", executable: true });
   };
@@ -246,6 +247,7 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
           <h3>{current.objective}</h3>
           {mode === 0 && <><small>{current.platform} · {current.kind} · {current.risk} · V{current.version_source}
               {current.context_source ? " / Context V" + current.context_source : ""}</small>
+            {!!current.rule_ids?.length && <p>{pick("Context rules", "关联规则")} · {current.rule_ids.join(", ")}</p>}
             <h4>{fields.trigger}</h4><p>{current.trigger}</p><h4>{fields.expected}</h4><p>{current.expected}</p>
             {current.question && <p>{fields.question} · {current.question}</p>}</>}
           {mode !== 2 && <><h4>{pick("Candidates","候选用例")} · {current.candidates.length}</h4>
@@ -263,7 +265,9 @@ export function DesignReview({ designs, busy, onChange, onLocate, onRedesign, in
             <button type="button" onClick={() => add(current)}>{pick("Split","拆分")}</button>
             {(!map || draft) && <button type="button" disabled={selected.length < 2 || busy} onClick={() => {
               setRemove(selected.slice(1).map(p => p.id));
+              const rules = [...new Set(selected.flatMap(p => p.rule_ids ?? []))];
               setEdit({...editable(selected[0]), objective:selected.map(p => p.objective).join("、"),
+                rule_ids: rules.length ? rules : undefined,
                 trigger:selected.map(p => p.trigger).join("；"), expected:selected.map(p => p.expected).join("；")});
             }}>{pick("Merge selected","合并所选")}</button>}
             <button type="button" disabled={busy || points.length < 2} onClick={() => save(points.filter(p => p !== current))}>{pick("Delete","删除")}</button>

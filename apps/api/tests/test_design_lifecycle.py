@@ -53,6 +53,54 @@ async def test_fallback_objective_preserves_action_and_result():
     assert points[0]["objective"] == "过期凭证不可取件"
 
 
+async def test_rule_bindings_survive_redesign_and_revision_without_merging_distinct_rules(
+    sandbox,  # noqa: F811
+):
+    client, post, cid, _, wid = sandbox
+    endpoint = f"/workspaces/{wid}/design"
+    review = {"verified_rule_ids": ["R1", "R3"]}
+
+    def stage(rows, plan, redesign=None):
+        job = SimpleNamespace(
+            id=uuid4(), input_payload={"reference_binding": {}, "context_pack": {"review": review}},
+            output_payload={"codex_phase_review": {"test_points": plan}},
+        )
+        with get_session_factory()() as db:
+            conv = db.get(Conversation, UUID(wid))
+            propose(db, conv, job, rows, "generate", {"type": "generation", "mode": "generate"},
+                    redesign=redesign)
+            db.commit()
+
+    def example(title, **links):
+        return {"title": title, "module": "支付", "priority": "P1", "case_type": "功能",
+                "test_point": "核对退款", "steps": [{"action": title, "expected": "返回结果"}],
+                **links}
+
+    stage([example("原路退款", rule_ids=["R1"]), example("退款到余额", rule_ids=["R3"])], {})
+    original = (await client.get(endpoint + "s")).json()["designs"][-1]
+    assert [row.get("rule_ids") for row in original["points"]] == [["R1"], ["R3"]]
+    stage([example("重新原路退款", test_point_ids=["TP-3"])],
+          {"TP-3": {"objective": "核对原路退款", "rule_ids": ["R1"]}},
+          SimpleNamespace(version=1, point_id="TP-01"))
+    updated = (await client.get(endpoint + "s")).json()["designs"][-1]
+    assert updated["points"][0] == original["points"][1]
+    assert updated["points"][1]["rule_ids"] == ["R1"]
+
+    # Older editors omit the rule field. An explicit forged link must not be persisted.
+    points = [{k: p[k] for k in Point.model_fields if k != "rule_ids"} for p in updated["points"]]
+    points[1]["risk"] = "P0"
+    revise = {"collection_id": cid, "version": 2, "action": "revise", "points": points}
+    invalid = {**revise, "points": [points[0], {**points[1], "rule_ids": ["R2"]}]}
+    rejected = await client.post(endpoint, json=invalid)
+    assert rejected.status_code == 422
+    edited = await post(endpoint, revise)
+    assert [p["rule_ids"] for p in edited["context"]["designs"][-1]["points"]] == [["R3"], ["R1"]]
+    state = await post(endpoint, {
+        "collection_id": cid, "version": 3, "action": "confirm", "selected": ["TP-01"],
+    })
+    assert state["candidates"][0]["snapshot"]["rule_ids"] == ["R1"]
+
+
 async def test_reordered_phase_examples_preserve_distinct_ids_through_local_redesign(
     sandbox,  # noqa: F811
 ):

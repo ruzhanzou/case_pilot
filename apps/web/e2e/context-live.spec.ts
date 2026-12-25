@@ -41,16 +41,26 @@ test("ASR final transcript keeps the sample, comparison and pass rule distinct",
   const turn = await (await response).json();
   expect(turn.action.status).toBe("ready");
   await expect(pack).toContainText("1 / 15");
-  for (const field of ["输入样本", "输出产物", "对照基准", "判定口径", "预期行为"]) {
-    await expect(pack.getByText(field, {exact: true})).toBeVisible();
+  await expect(pack).toContainText("追问轮次 0 / 3");
+  for (const field of [/^输入 · M\d+$/, /^产物 · M\d+$/, /^验收对照 · M\d+$/, /^观察项$/, /^通过标准$/]) {
+    await expect(pack.getByText(field)).toBeVisible();
   }
   const saved = await state();
   const review = saved.context.context_pack.review;
   expect(review.question).toBe("");
-  expect(review.details).toEqual(expect.arrayContaining([
-    expect.objectContaining({field: "reference", text: expect.stringContaining("逐字稿"), source: "goal"}),
-    expect.objectContaining({field: "measurement", text: expect.stringContaining("标点"), source: "goal"}),
+  expect(review.targets).toHaveLength(1);
+  expect(review.rules).toHaveLength(1);
+  const [rule] = review.rules;
+  expect(review.verified_rule_ids).toEqual([rule.id]);
+  expect(rule.target_id).toBe(review.targets[0].id);
+  expect(review.targets[0].materials).toEqual(expect.arrayContaining([
+    expect.objectContaining({id: rule.input_ids[0], role: "input", text: expect.stringContaining("录音"), source: "goal"}),
+    expect.objectContaining({id: rule.output_id, role: "output", text: expect.stringMatching(/最终|终稿/), source: "goal"}),
+    expect.objectContaining({id: rule.reference_ids[0], role: "reference", text: expect.stringContaining("逐字稿"), source: "goal"}),
   ]));
+  expect(rule.criterion.source).toBe("goal");
+  expect(rule.criterion.text).toContain("标点");
+  expect(rule.criterion.text).toContain("逐字");
   expect(saved.candidates).toHaveLength(0);
   expect(saved.context.designs).toHaveLength(0);
   await page.screenshot({ animations: "disabled", path: info.outputPath("asr-context.png") });
@@ -104,9 +114,13 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
       const question = await submit(() => input.press("Enter"), "build_context");
       expect(question.action.status).toBe("waiting");
       await expect(pack).toContainText("待补充");
+      await expect(pack).toContainText("追问轮次 1 / 3");
+      const group = (await state()).context.context_pack.review.questions;
+      expect(group.length).toBeGreaterThan(0);
+      expect(group.length).toBeLessThanOrEqual(3);
       if (voice) {
         await expect(pack).toContainText("1 / 15");
-        await expect(chat.getByRole("button", {name: "暂不确定"})).toBeVisible();
+        await expect(chat.getByRole("button", {name: /^(整组)?暂不确定$/})).toBeVisible();
       }
       await page.screenshot({ animations: "disabled", path: info.outputPath("clarify.png") });
       await input.fill(rule);
@@ -114,6 +128,8 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
       expect(ready.action.status).toBe("ready");
       await expect(pack).toContainText("v2 · 待核对");
       const preview = await state();
+      expect(preview.context.context_pack.user_rounds).toBe(1);
+      expect(preview.context.context_pack.review.verified_rule_ids.length).toBeGreaterThan(0);
       expect(preview.context.context_pack.review.test_points).toBeUndefined();
       expect(preview.candidates).toHaveLength(0);
       expect(preview.context.designs).toHaveLength(0);
@@ -142,6 +158,12 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
     await expect(rows).toHaveCount(1);
     const saved = await state();
     const candidate = saved.candidates[0].snapshot;
+    if (build) {
+      const point = designed.context.designs[0].points[0];
+      expect(point.rule_ids.length).toBeGreaterThan(0);
+      expect(saved.context.context_pack.review.verified_rule_ids).toEqual(expect.arrayContaining(point.rule_ids));
+      expect(candidate.rule_ids).toEqual(expect.arrayContaining(point.rule_ids));
+    }
     const official = await page.request.get(api + "/collections/" + collection.id + "/test-cases");
     const cases = await official.json();
     writeFileSync(info.outputPath("evidence.json"), JSON.stringify({
@@ -156,3 +178,39 @@ for (const scenario of ["VoiceAI", "clarify", "direct"]) {
     await page.screenshot({ animations: "disabled", path: info.outputPath(build ? "result.png" : "direct.png") });
   });
 }
+
+test("confirm only the independent rule while another verdict is still open", async ({page}, info) => {
+  test.setTimeout(360_000);
+  const { input, toggle, pack, state } = await openLiveContext(page, "说话人归属");
+  await toggle.click();
+  await input.fill("导入双人访谈录音，核对最终转写稿中每句的说话人编号。编号已对齐。" +
+    "轮流发言的每句编号必须与人工标注一致。重叠发言也要单独验证，但采用本产品特有的判定规则。");
+  const response = () => page.waitForResponse(r => r.url().endsWith("/messages") &&
+    r.request().method() === "POST", {timeout: 180_000});
+  const first = response();
+  await input.press("Enter");
+  expect((await (await first).json()).action.status).toBe("waiting");
+  const review = (await state()).context.context_pack.review;
+  expect(review.verified_rule_ids).toHaveLength(1);
+  expect(review.rules.length).toBeGreaterThan(1);
+  const confirm = pack.getByRole("button", {name: "仅设计已明确范围", exact: true});
+  await expect(confirm).toBeEnabled();
+  await page.screenshot({animations: "disabled", path: info.outputPath("partial.png")});
+  const submitted = response();
+  await confirm.click();
+  const turn = await submitted;
+  expect(turn.request().postDataJSON()).toMatchObject({
+    workbench_action: "generate", context_pack_version: 1, context_confirm_partial: true,
+  });
+  expect((await turn.json()).action.type).toBe("test_design");
+  const saved = await state();
+  expect(saved.context.context_pack).toMatchObject({
+    partial: true, status: "ready", user_rounds: 1, published: true, answers: [],
+  });
+  expect(saved.context.context_pack.review.gaps.length).toBeGreaterThan(0);
+  const points = saved.context.designs[0].points;
+  expect(points.length).toBeGreaterThan(0);
+  for (const point of points) expect(point.rule_ids).toEqual(review.verified_rule_ids);
+  expect(saved.candidates).toHaveLength(0);
+  writeFileSync(info.outputPath("partial.json"), JSON.stringify({review, points}, null, 2));
+});

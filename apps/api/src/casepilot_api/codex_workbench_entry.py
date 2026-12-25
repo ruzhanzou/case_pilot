@@ -89,7 +89,12 @@ current requirements and test points on demand. Use read_test_points for the wor
 test plan (测试计划) and read_context for enabled Context unless already supplied this turn.
 Match the requested point IDs, platform, exclusions and corrections. Plans, summaries
 and examples guide scope only. Verify original evidence for changed expectations.
+When verified_rule_ids are supplied, design only within those rules. In stage_case_drafts,
+provide the applicable rule_ids per case, separate from step evidence_ids.
 Never use assumptions, unresolved gaps or an unpublished edit as approved requirements.
+Treat project_background as user context. For an internal project, do not import
+public product behavior. External knowledge_notes can explain terminology or guide
+test methods. Never cite these notes as a source of product facts or pass criteria.
 """
 _DESIGN_EDIT = """For explicit plan or Context edits, read the current artifact this turn.
 Stage one sparse update_test_points or update_context with the observed base_version.
@@ -307,7 +312,6 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     tools = [
         *_planning_tools(bridge),
         *(from_workbench_spec(spec) for spec in specs),
-        review_only(drafts.generation_tool(cancelled)),
         review_only(revisions.tool()),
         review_only(drafts.coverage.tool()),
         drafts.evidence_tool(),
@@ -348,7 +352,10 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
         from casepilot_api.codex_context_build import generation_context, publish
 
         pack = generation_context(bridge)
-        publish(bridge.db, bridge.conversation, bridge.account, payload.context_pack_version)
+        publish(
+            bridge.db, bridge.conversation, bridge.account, payload.context_pack_version,
+            confirm_partial=payload.context_confirm_partial,
+        )
         drafts.pack = pack
         messages.insert(-1, {
             "role": "system_observation", "context_pack": pack,
@@ -366,6 +373,9 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
                         "Otherwise send the user to Context for review or confirmation. "
                         "Edits, queries and filling verified gaps remain available.",
         })
+    if builder is None:
+        # A bound edition limits the rule IDs accepted by the draft tool.
+        tools.append(review_only(drafts.generation_tool(cancelled)))
     if action and not builder:
         # A UI shortcut is an explicit scope. Never expose unrelated writes or tools.
         allowed = {"get_workspace_context", "query_assets", "search_case_assets", "get_case_asset"}
@@ -458,6 +468,7 @@ effect=prepare with its receipt. Use the user's language. Never claim changes we
         instructions += bridge.asset_preference
     instructions += internal_project_guidance(
         bridge.project_name, building_context=builder is not None,
+        project_kind=(drafts.pack or {}).get("review", {}).get("project_kind"),
     )
     if shared:
         from casepilot_api.codex_threads import CollectionThread

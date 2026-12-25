@@ -14,7 +14,7 @@ from casepilot_api import codex_context_build as context
 from casepilot_api import design_lifecycle as design
 from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.collection_references import assert_reference_binding
-from casepilot_api.context_review import ContextReview, Line, StrictModel
+from casepilot_api.context_review import ContextReview, Line, RuleId, StrictModel
 from casepilot_api.design_evidence import validate_job
 from casepilot_api.models import ContextEdition
 from casepilot_api.schemas import TestCaseCreate
@@ -40,8 +40,9 @@ class _PointPatch(StrictModel):
 
 
 class _ContextEdit(StrictModel):
-    section: Literal["facts", "constraints", "details"]
+    section: Literal["facts", "constraints", "details", "when", "observe", "criterion"]
     index: int | None = Field(default=None, ge=0)
+    rule_id: RuleId | None = None
     text: Line
 
 
@@ -128,6 +129,18 @@ def _revise_context(bridge, data, patch):
     targets = set()
     for edit in patch.edits:
         _quote(bridge, edit.text)
+        if edit.section in {"when", "observe", "criterion"}:
+            rule = next((r for r in review.get("rules", []) if r["id"] == edit.rule_id), None)
+            key = (edit.section, edit.rule_id)
+            if rule is None or key in targets or edit.index is not None:
+                raise HTTPException(422, "context_index_invalid")
+            targets.add(key)
+            if rule[edit.section]["text"] == edit.text:
+                raise HTTPException(422, "draft_unchanged")
+            rule[edit.section] = {"text": edit.text, "source": source}
+            continue
+        if edit.rule_id is not None:
+            raise HTTPException(422, "context_index_invalid")
         rows, i = review[edit.section], edit.index
         if i is not None:
             if i >= len(data["review"][edit.section]) or (edit.section, i) in targets:
@@ -151,7 +164,10 @@ def _revise_context(bridge, data, patch):
                 ids.append(source)
             else:
                 rows[i], ids[i] = edit.text, source
-    ContextReview.model_validate({**review, "query": ""})
+    if "rules" in review:
+        review = context.recheck_review({**data, "review": review, "answers": answers})
+    else:
+        ContextReview.model_validate({**review, "query": ""})
     changed = [key for key in review if review[key] != data["review"][key]]
     return {
         **data,
@@ -200,6 +216,7 @@ class DesignTools:
             CodexTool(
                 "update_context",
                 "Stage edits to a ready Context read this turn, without publishing. "
+                "For a structured branch edit when, observe or criterion by rule_id, no index. "
                 "Use exact current user quotes. Replace by zero-based index, omit index to "
                 "append a fact or constraint.",
                 _ContextPatch.model_json_schema(),

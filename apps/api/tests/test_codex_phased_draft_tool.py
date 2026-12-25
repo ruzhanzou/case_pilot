@@ -5,9 +5,13 @@ from uuid import uuid4
 import pytest
 from casepilot_agent.codex_generation_phases import generate_with_phases
 from casepilot_agent.codex_voice_generation import VOICE_SKILL_IDS
+from test_codex_candidate_sync import sandbox  # noqa: F401
+from test_codex_context_build import attach_server, context_req
 from test_codex_workflow import draft
+from test_context_rules import fact, transcript
 
 from casepilot_api import codex_workbench_drafts as module
+from casepilot_api.design_lifecycle import Point
 
 
 def build(monkeypatch, *, blocking):
@@ -166,6 +170,101 @@ def test_direct_tool_rejects_malformed_objectives(invalid):
     outcome = drafts.generation_tool().handler({"cases": [case], "review_notes": []})
     assert outcome["error_code"] == "generation_output_invalid"
     assert not drafts.snapshots
+
+
+def test_direct_design_only_stages_verified_rules_and_keeps_step_evidence_separate():
+    bridge = SimpleNamespace(
+        payload=SimpleNamespace(content="生成用例", workbench_action="generate",
+                                context_pack_version=7),
+        conversation=SimpleNamespace(context={}, collection_id=uuid4()),
+        authorize=lambda: None, current_payload=lambda: None, reference_binding={},
+        durable_run=SimpleNamespace(root_message_id=uuid4()),
+    )
+    drafts = module.CodexCaseDrafts(bridge, SimpleNamespace(codex_voice_skill_root=""))
+    drafts.pack = {"goal": "静音时不提醒", "answers": [], "origin": str(uuid4()),
+                   "review": {"verified_rule_ids": ["R1", "R3"]}}
+    tool = drafts.generation_tool()
+    item = tool.input_schema["$defs"]["_Case"]
+    assert "rule_ids" in item["required"]
+    assert item["properties"]["rule_ids"]["items"]["enum"] == ["R1", "R3"]
+    case = {**draft("静音"), "test_point": "验证静音时不提醒"}
+    for links in ({}, {"rule_ids": []}, {"rule_ids": ["R1", "R2"]}, {"rule_ids": ["R1", "R1"]},
+                  {"rule_ids": "R1"}, {"rule_ids": [{}]}):
+        outcome = tool.handler({"cases": [{**case, **links}], "review_notes": []})
+        assert outcome["error_code"] == "missing_or_invalid_rule_ids"
+        assert drafts.result is None and not drafts.snapshots
+    outcome = tool.handler({"cases": [{**case, "rule_ids": ["R3"]}], "review_notes": []})
+    assert outcome["status"] == "staged"
+    assert drafts.snapshots[0]["rule_ids"] == ["R3"]
+    assert drafts.snapshots[0]["step_evidence_ids"] == [["REQ-1"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shortcut", [False, True])
+async def test_bound_design_cannot_stage_unlinked_examples_from_chat_or_shortcut(
+    sandbox, monkeypatch, shortcut,  # noqa: F811
+):
+    client, post, cid, _, wid = sandbox
+    send, workspace = f"/conversations/{wid}/messages", f"/workspaces/{wid}"
+    assert (await client.patch(workspace, json={
+        "context_build_enabled": True, "expected_collection_id": cid,
+    })).is_success
+    review = transcript()
+    review["rules"][1]["criterion"] = fact("标出两人的编号")
+    attach_server(monkeypatch, lambda *_: review)
+    await post(send, context_req("说话人归属，轮流时逐句对照人工标注，重叠时标出两人的编号"))
+    payload = {"content": "根据已确认需求生成重叠发言场景"}
+    if shortcut:
+        payload.update(workbench_action="generate", context_pack_version=1)
+    else:
+        await post(workspace + "/context/1/publish", {
+            "expected_collection_id": cid, "expected_project_id": None,
+        })
+
+    attempts = []
+
+    def handler(_text, call):
+        case = {**draft("重叠说话人"), "rule_ids": ["R2"], "steps": [
+            {"action": "导入重叠发言录音", "expected": "标出两人的编号", "evidence_ids": ["REQ-1"]},
+        ]}
+
+        def stage(key, **updates):
+            result = call({"tool": "stage_case_drafts", "callId": key,
+                           "arguments": {"cases": [{**case, **updates}], "review_notes": []}})
+            attempts.append(result.get("error_code") or result.get("status"))
+
+        if not shortcut:
+            stage("blind")
+            context = call({"tool": "read_context", "callId": "read", "arguments": {}})
+            assert context["review"]["verified_rule_ids"] == ["R1", "R2"]
+        stage("unlinked")
+        stage("forged", test_point="重叠", rule_ids=["R3"])
+        stage("ok", test_point="重叠时标出两人")
+        return dict(kind="action", message="待确认", effect="prepare", receipt_ids=[])
+
+    attach_server(monkeypatch, handler)
+    result = await post(send, payload)
+    assert attempts == [
+        *([] if shortcut else ["context_pack_not_ready"]),
+        "generation_output_invalid", "missing_or_invalid_rule_ids", "staged",
+    ]
+    assert result["action"]["context_pack_version"] == 1
+    state = (await client.get(f"/conversations/{wid}")).json()
+    point = state["context"]["designs"][-1]["points"][0]
+    assert point["rule_ids"] == ["R2"]
+    assert state["candidates"][0]["snapshot"]["rule_ids"] == ["R2"]
+    # A manual edit creates a new verification example, still linked to the same edition.
+    changed = {k: point[k] for k in Point.model_fields}
+    changed["risk"] = "P0"
+    await post(workspace + "/design", {
+        "collection_id": cid, "action": "revise", "version": 1, "points": [changed],
+    })
+    edited = await post(workspace + "/design", {
+        "collection_id": cid, "action": "confirm", "version": 2, "selected": [point["id"]],
+    })
+    snapshot = edited["candidates"][-1]["snapshot"]
+    assert snapshot["priority"] == "P0" and snapshot["rule_ids"] == ["R2"]
+    assert snapshot.get("context_pack_version") == 1
 
 
 def test_schema_hints_exclude_values_and_arbitrary_field_names():

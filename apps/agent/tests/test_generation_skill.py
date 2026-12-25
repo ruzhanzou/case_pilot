@@ -2,7 +2,27 @@ from pathlib import Path
 
 import pytest
 
-from casepilot_agent.skills import load_test_case_generation_skill, voice_design_guidance
+from casepilot_agent.skills import (
+    internal_project_guidance,
+    load_test_case_generation_skill,
+    voice_design_guidance,
+)
+
+
+@pytest.mark.parametrize("project", [None, "untrusted project name"])
+def test_only_context_building_asks_for_user_supplied_project_background(project):
+    build = internal_project_guidance(project, building_context=True)
+    assert "project_background" in build and "goal" in build and "answer:1" in build
+    assert "knowledge_notes" in build and "project_kind" in build
+    assert "untrusted project name" not in build
+    direct = internal_project_guidance(project)
+    assert "project_background" not in direct
+    if project:
+        assert "public namesakes" in build and "public namesakes" in direct
+        assert "requested Context depth" in build
+    else:
+        assert "unspecified" in build and "external" in build and "internal" in build
+        assert direct == ""
 
 
 def test_runtime_loads_the_repository_skill_as_its_single_source() -> None:

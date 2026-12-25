@@ -1700,8 +1700,25 @@ export type ContextDetailField = "product" | "feature" | "fr" | "platform" | "ve
   "speaker" | "input_role" | "input_method" | "input_sample" | "utterance" | "timing" | "acoustics" | "dialogue" | "trigger" |
   "output_artifact" | "reference" | "measurement" | "expected" | "included" | "impact";
 
+export type ContextFact = { text: string; source: string };
+export type ContextTarget = {
+  id: string;
+  capability: ContextFact;
+  materials: (ContextFact & { id: string; role: "input" | "output" | "reference" | "dependency" })[];
+  exclusions: ContextFact[];
+};
+export type ContextRule = {
+  id: string; target_id: string;
+  given: ContextFact[]; when: ContextFact | null;
+  input_ids: string[]; output_id: string | null; reference_ids: string[];
+  observe: ContextFact | null; criterion: ContextFact | null;
+};
+export type ContextClarification = { key: string; question: string; options: string[] };
+
 export type ContextPack = {
   depth?: ContextDepth;
+  user_rounds?: number;
+  max_user_rounds?: number | null;
   changed?: string[];
   deferred?: string[];
   partial?: boolean;
@@ -1715,11 +1732,18 @@ export type ContextPack = {
   updated_at: string;
   review?: {
     scope: string; facts: string[]; assumptions: string[]; question: string;
+    project_kind?: "internal" | "external" | "unspecified";
+    project_background?: ContextFact | null;
+    knowledge_notes?: string[];
     constraints?: string[]; exclusions?: string[]; test_points?: string[];
     details?: { field: ContextDetailField; text: string; source: string }[];
     fact_sources?: string[]; constraint_sources?: string[]; options?: string[];
     verified_scope?: string;
-    gaps?: { key: string; priority: "blocking" | "important" | "optional"; description: string; conflict: boolean }[];
+    targets?: ContextTarget[];
+    rules?: ContextRule[];
+    verified_rule_ids?: string[];
+    questions?: ContextClarification[];
+    gaps?: { key: string; priority: "blocking" | "important" | "optional"; description: string; conflict: boolean; blocks?: string[] }[];
   };
   answers: { question: string; answer: string }[];
   sources: { id?: string; label: string; locator: string }[];

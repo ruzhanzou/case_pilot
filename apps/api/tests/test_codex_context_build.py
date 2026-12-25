@@ -163,6 +163,7 @@ async def test_context_distinguishes_dense_screenshot_from_unread_files(
     await post(path + "/messages", context_req("核对截图中的任务名"))
     pack = (await c.get(path)).json()["context"]["context_pack"]
     assert pack["rounds"] == 3
+    assert pack["user_rounds"] == 0
     assert len(pack["sources"]) == 1 and pack["sources"][0]["locator"] == "screenshot"
     assert sorted([pack["sources"][0]["label"], *pack["unread_images"]]) == [
         "screen-0.png", "screen-1.png", "screen-2.png"
@@ -203,6 +204,7 @@ async def test_context_shows_remaining_attachment_scope_without_extra_model_roun
     result = await post(path + "/messages", context_req("梳理会议提醒"))
     first, second = calls
     assert result["action"]["rounds"] == 2
+    assert (await client.get(path)).json()["context"]["context_pack"]["user_rounds"] == 0
     assert len(first["documents"]) == 6 and len(second["documents"]) == 1
     assert "静音规则" in second["documents"][0]["content"]
     for i, payload in enumerate(calls):
@@ -316,7 +318,9 @@ async def test_context_human_then_excel(sandbox, monkeypatch, tmp_path, template
     )
     assert result["action"]["candidate_count"] == 1
     assert result["action"]["review_notes"] == ["参考 examples.xlsx。"]
-    (row,) = (await c.get(path)).json()["candidates"]
+    state = (await c.get(path)).json()
+    (row,) = state["candidates"]
+    assert state["context"]["context_history"][0]["user_rounds"] == 1
     assert row["snapshot"]["context_pack_version"] == 2
     assert row["snapshot"]["preconditions"] == ["已配置主题。", f"设备（E-{'f' * 32}）"]
     step_ids = row["snapshot"]["step_evidence_ids"][0]
@@ -456,21 +460,260 @@ async def test_context_mcp_loop(sandbox, monkeypatch, limit):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_human_questions_stop_after_fifteen(sandbox, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("question", ["重放时如何提醒？", ""])
+async def test_quick_checks_searchable_rules_without_a_user_turn(
+    sandbox, monkeypatch, question,  # noqa: F811
+):
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    monkeypatch.setattr(entry, "knowledge_mcp_tool", lambda *_: runtime.CodexTool(
+        "search_internal_knowledge", "search", {"type": "object"},
+        lambda _: {"hits": [{"title": "指南", "excerpt": "录音重放"}]},
+    ))
+    attach_server(monkeypatch, lambda *_: {
+        **review("重放时如何提醒？", "重放"), "question": question,
+    })
+    result = await post(path + "/messages", context_req(
+        "会议提醒", context_depth="quick", use_space_knowledge=True,
+    ))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["status"] == "blocked"
+    assert pack["rounds"] == 2 and len(pack["lookups"]) == 1
+    assert pack["user_rounds"] == pack["max_user_rounds"] == 0
+    assert not pack["review"]["question"] and not pack["review"]["questions"]
+    assert "重放时如何提醒" not in result["assistant_message"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_correction_without_prior_question_does_not_spend_a_user_turn(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    responses = iter([review(), review("希望如何处理重放？")])
+    attach_server(monkeypatch, lambda *_: next(responses))
+    await post(path + "/messages", context_req("现场发言时提醒"))
+    await post(path + "/messages", context_req("增加重放场景", 1))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["rounds"] == 2
+    assert pack["status"] == "waiting" and pack["user_rounds"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["", "仅验证现场提醒"])
+async def test_standard_stops_asking_after_three_turns_and_restart_resets(
+    sandbox, monkeypatch, scope,  # noqa: F811
+):
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    inputs = []
+
+    def respond(text, _):
+        inputs.append(json.loads(text.split("Input data:\n")[-1]))
+        return {**review(f"情形 {len(inputs)} 如何提醒？"), "verified_scope": scope}
+
+    attach_server(monkeypatch, respond)
+    for version in range(4):
+        await post(path + "/messages", context_req(f"补充 {version}", version))
+        pack = (await c.get(path)).json()["context"]["context_pack"]
+        if version < 3:
+            assert pack["status"] == "waiting"
+            assert pack["user_rounds"] == version + 1
+    assert pack["status"] == ("ready" if scope else "blocked")
+    assert pack["partial"] is bool(scope)
+    assert pack["review"]["gaps"] and not pack["review"]["questions"]
+    assert not pack["review"]["question"] and not pack["review"]["options"]
+    assert pack["user_rounds"] == pack["max_user_rounds"] == 3
+    assert pack["rounds"] == 4
+    assert [row["remaining_user_rounds"] for row in inputs] == [3, 2, 1, 0]
+    await post(path + "/messages", context_req("新的提醒需求", 4, context_restart=True))
+    new = (await c.get(path)).json()["context"]["context_pack"]
+    assert new["status"] == "waiting" and new["user_rounds"] == new["rounds"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["重放提醒，静音不提醒，稍后再提醒一次", "暂不确定"])
+async def test_grouped_questions_share_one_reply_and_skip_repeated_decisions(
+    sandbox, monkeypatch, answer,  # noqa: F811
+):
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    prompts = {
+        "replay": "重放时如何提醒？", "mute": "静音时如何提醒？", "repeat": "提醒几次？",
+        "timeout": "超时如何处理？", "optional": "要显示什么颜色？",
+    }
+    gaps = [
+        dict(key=k, priority="optional" if k == "optional" else "blocking",
+             description=q, conflict=False)
+        for k, q in prompts.items()
+    ]
+    questions = [
+        dict(key=k, question=prompts[k], options=["开启", "关闭", "暂不确定"])
+        for k in ("optional", "replay", "replay", "mute", "repeat", "timeout")
+    ]
+    attach_server(monkeypatch, lambda *_: {
+        **review(), "gaps": gaps, "questions": questions, "verified_scope": "",
+    })
+    first = await post(path + "/messages", context_req("梳理提醒规则"))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["status"] == "waiting" and pack["user_rounds"] == 1
+    group = pack["review"]["questions"]
+    assert [q["key"] for q in group] == ["replay", "mute", "repeat"]
+    assert group[0]["options"] == ["开启", "关闭"]
+    asked = first["assistant_message"]["content"]
+    assert all(asked.count(text) == 1 for text in list(prompts.values())[:3])
+    assert "超时" not in asked and "颜色" not in asked
+    await post(path + "/messages", context_req(answer, 1))
+    second = (await c.get(path)).json()["context"]["context_pack"]
+    assert second["user_rounds"] == 2
+    assert len(second["answers"]) == 1
+    assert second["answers"][0]["question"] == asked
+    assert second["answers"][0]["answer"] == answer
+    assert second["review"]["question"] == "超时如何处理？"
+    assert [q["key"] for q in second["review"]["questions"]] == ["timeout"]
+    if answer == "暂不确定":
+        assert set(second["deferred"]) == {"replay", "mute", "repeat"}
+    else:
+        assert not second["deferred"]
+
+
+@pytest.mark.asyncio
+async def test_numbered_reply_defers_only_that_question_and_leaves_an_unanswered_one_open(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    questions = [
+        dict(key="replay", question="重放时如何提醒？", options=[]),
+        dict(key="mute", question="静音时如何提醒？", options=[]),
+        dict(key="repeat", question="提醒几次？", options=[]),
+    ]
+    data = {
+        **review(), "questions": questions,
+        "gaps": [
+            dict(key=q["key"], priority="blocking", description=q["question"], conflict=False)
+            for q in questions
+        ],
+    }
+    replies = iter([data, data, review()])
+    attach_server(monkeypatch, lambda *_: next(replies))
+    await post(path + "/messages", context_req("梳理提醒规则"))
+    await post(path + "/messages", context_req("1. 提醒\n2. 暂不确定", 1))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["deferred"] == ["mute"]
+    assert pack["status"] == "waiting" and pack["review"]["question"] == "提醒几次？"
+    await post(path + "/messages", context_req("一次", 2))
+    final = (await c.get(path)).json()["context"]["context_pack"]
+    assert final["user_rounds"] == 2 and final["partial"]
+    assert [gap["key"] for gap in final["review"]["gaps"]] == final["deferred"] == ["mute"]
+
+
+@pytest.mark.asyncio
+async def test_first_single_question_survives_a_server_detected_missing_rule(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    from test_context_rules import transcript
+
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    data = transcript()
+    data.update(
+        question="轮流发言要怎样评分？", options=["逐句", "整段"],
+        gaps=[dict(
+            key="score", priority="blocking", description="评分单位", conflict=False,
+            blocks=["R1"],
+        )],
+    )
+    attach_server(monkeypatch, lambda *_: data)
+    await post(path + "/messages", context_req("测试说话人识别"))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["review"]["question"] == "轮流发言要怎样评分？"
+    assert pack["review"]["options"] == ["逐句", "整段"]
+    assert [q["key"] for q in pack["review"]["questions"]] == ["score", "rule-R2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_scope", ["omitted", "wider_conflict"])
+async def test_deferred_rule_cannot_ignore_a_wider_conflict_or_leave_a_dangling_reference(
+    sandbox, monkeypatch, changed_scope,  # noqa: F811
+):
+    from test_context_rules import transcript
+
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    changed = transcript()
+    if changed_scope == "omitted":
+        changed["rules"].pop()
+    else:
+        changed["gaps"] = [dict(
+            key="rule-R2", priority="blocking", conflict=True, description="判定冲突", blocks=["*"],
+        )]
+    replies = iter([transcript(), changed])
+    attach_server(monkeypatch, lambda *_: next(replies))
+    await post(path + "/messages", context_req("测试重叠发言和轮流发言"))
+    await post(path + "/messages", context_req("暂不确定", 1))
+    pack = (await c.get(path)).json()["context"]["context_pack"]
+    assert pack["deferred"] and not pack["review"]["question"]
+    assert pack["review"]["gaps"][0]["blocks"] == ["*"]
+    assert pack["status"] == "blocked" and not pack["review"]["verified_rule_ids"]
+
+
+@pytest.mark.asyncio
+async def test_later_reply_can_explicitly_resolve_a_skipped_rule_alongside_another(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    from test_context_rules import fact, transcript
+
+    c, post, _, _, wid = sandbox
+    path = f"/conversations/{wid}"
+    follow_up = transcript()
+    follow_up["rules"][0]["criterion"] = None
+    corrected = transcript()
+    corrected["rules"][0]["criterion"] = fact("逐句对照", "answer:2")
+    corrected["rules"][1]["criterion"] = fact("同时标出两人", "answer:2")
+    replies = iter([transcript(), follow_up, corrected])
+    attach_server(monkeypatch, lambda *_: next(replies))
+    await post(path + "/messages", context_req("测试重叠发言和轮流发言"))
+    await post(path + "/messages", context_req("暂不确定", 1))
+    second = (await c.get(path)).json()["context"]["context_pack"]
+    assert second["deferred"] == ["rule-R2"]
+    assert second["status"] == "waiting" and "轮流" in second["review"]["question"]
+    await post(path + "/messages", context_req("轮流时逐句对照，重叠时同时标出两人", 2))
+    result = (await c.get(path)).json()["context"]["context_pack"]
+    assert result["status"] == "ready" and not result["partial"] and not result["deferred"]
+    assert result["review"]["verified_rule_ids"] == ["R1", "R2"]
+
+
+def test_only_unsure_numbered_answers_cannot_support_a_rule():
+    from casepilot_api.codex_context_build import _source_ids
+
+    answers = [
+        {"answer": "1. 暂不确定\n2. 不知道"},
+        {"answer": "整组暂不确定"},
+        {"answer": "1. Not sure\n2. No reminder"},
+    ]
+    assert _source_ids("requirement", answers, []) == {"goal", "answer:3"}
+
+
+@pytest.mark.asyncio
+async def test_deep_questions_stop_after_fifteen_model_calls(sandbox, monkeypatch):  # noqa: F811
     c, post, _, _, wid = sandbox
     monkeypatch.setattr(get_settings(), "codex_knowledge_mcp_url", "")
     questions = iter(f"第 {i} 项的预期行为是什么？" for i in range(15))
     attach_server(monkeypatch, lambda *_: review(next(questions)))
     path = f"/conversations/{wid}"
     for index in range(15):
-        msg = await post(path + "/messages", context_req(f"补充 {index}", index))
+        msg = await post(
+            path + "/messages", context_req(f"补充 {index}", index, context_depth="deep")
+        )
         assert msg["action"]["status"] == ("waiting" if index < 14 else "limited")
     state = (await c.get(path)).json()
     pack = state["context"]["context_pack"]
     assert pack["rounds"] == 15 and len(pack["answers"]) == 14
+    assert pack["user_rounds"] == 14 and pack["max_user_rounds"] is None
     assert pack["review"]["question"] == ""
     assert not state["candidates"]
-    assert "15 轮上限" in msg["assistant_message"]["content"]
+    assert "15 次模型调用" in msg["assistant_message"]["content"]
     denied = await c.post(path + "/messages", json=context_req("继续", 15))
     assert denied.status_code == 409
 

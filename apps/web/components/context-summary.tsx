@@ -2,6 +2,7 @@
 
 import { MessageCircleQuestion } from "lucide-react";
 import type { ContextDepth, ContextDetailField, ContextPack } from "@/lib/casepilot-api";
+import { contextQuestions, contextRows, contextSource } from "@/lib/context-review";
 import { useI18n } from "@/lib/i18n";
 import styles from "./workspace-context.module.css";
 
@@ -24,8 +25,8 @@ export function DepthPicker({ value, change, disabled, compact }: {
   const { pick } = useI18n();
   const names = {quick: pick("Quick", "快速"), standard: pick("Standard", "标准"), deep: pick("Deep", "深入")};
   const hints = {
-    quick: pick("Resolve blockers to testing the input and result", "只追问影响输入与结果判断的关键信息"),
-    standard: pick("Clarify inputs, outputs, comparison rules and key branches", "明确输入、输出、判定依据与关键分支"),
+    quick: pick("Use available evidence without follow-up questions", "按现有依据梳理，不再追问"),
+    standard: pick("Clarify key rules in up to 3 rounds of 3 questions each", "核实关键规则，最多 3 轮，每轮最多 3 问"),
     deep: pick("Check edge cases, interactions and recovery", "进一步核实判定边界、组合风险与恢复规则"),
   };
   const title = pick("Context depth", "梳理深度");
@@ -41,16 +42,53 @@ export function DepthPicker({ value, change, disabled, compact }: {
   </div>;
 }
 
-export function ContextQuestion({ pack, disabled, answer }: {
-  pack: ContextPack; disabled: boolean; answer: (text: string) => void;
+export function ContextQuestion({ pack, draft, disabled, answer }: {
+  pack: ContextPack; draft: string; disabled: boolean; answer: (text: string) => void;
 }) {
   const { pick } = useI18n();
   const review = pack.review;
-  if (!review?.question || pack.status !== "waiting") return null;
+  if (!review || pack.status !== "waiting") return null;
+  const questions = contextQuestions(review);
+  if (!questions.length) return null;
+  const multiple = questions.length > 1;
+  const unsure = pick("Not sure", "暂不确定");
+  // The assistant message already lists the questions. Only copy user selections into
+  // the draft, since the next message is treated as evidence for the test rules.
+  const options = questions.map((q, i) => [...q.options, unsure].map(value => ({
+    label: multiple && value === unsure ? pick("Not sure about this one", "本题暂不确定") : value,
+    text: multiple ? (i + 1) + ". " + value.replace(/\s*\n\s*/g, " ") : value,
+  })));
+  const chosen: string[] = [];
+  const edited = new Set<number>();
+  const notes = ["暂不确定", "Not sure"].includes(draft.trim()) ? "" : draft.split("\n").filter(line => {
+    const index = options.findIndex(group => group.some(option => option.text === line));
+    if (index < 0) {
+      // Respect the numbered formats accepted by the server, including handwritten replies.
+      const number = multiple && /^([1-3])(?:\.(?!\d)|[、:：)）])/.exec(line.trim());
+      if (number) edited.add(Number(number[1]) - 1);
+      return true;
+    }
+    chosen[index] = line;
+    return false;
+  }).join("\n").trim();
+  const choose = (index: number, choice: string) => {
+    const next = [...chosen];
+    next[index] = choice;
+    answer([notes, ...next].filter(Boolean).join("\n"));
+  };
   return <section className={styles.reply} aria-label={pick("Clarification", "补充信息")}>
-    <div>{[...(review.options ?? []), pick("Not sure", "暂不确定")].map(item =>
-      <button key={item} type="button" disabled={disabled} onClick={() => answer(item)}>{item}</button>)}</div>
-    <small>{pick("Choose to edit, or reply in your own words.", "点选后可编辑，也可以直接输入或口述。")}</small>
+    {questions.map((question, i) => <div key={question.key} role="group" aria-label={question.question}>
+      {multiple && <strong>{i + 1}.</strong>}
+      {multiple && !question.options.length && <span>{pick("Type your answer in chat", "在对话框填写答案")}</span>}
+      {options[i].map(({label, text}) => <button key={text} type="button" disabled={disabled || edited.has(i)}
+        aria-pressed={chosen[i] === text} onClick={() => choose(i, text)}>{label}</button>)}
+    </div>)}
+    {multiple && <div><button type="button" disabled={disabled || !!notes} onClick={() => answer(unsure)}>
+      {pick("Not sure about this group", "整组暂不确定")}</button></div>}
+    <small>{multiple ? notes
+      ? pick("Edit the numbered reply in chat. Clear typed notes to defer all questions.", "可按编号编辑后一起发送。清空手写内容后可整组暂不确定。")
+      : pick("Choose or type answers by number, then edit and send one reply.", "点选或按编号填写答案，可在对话框编辑后一起发送。")
+      : pick("Choose to edit, or reply in your own words.", "点选后可编辑，也可以直接输入或口述。")}</small>
   </section>;
 }
 
@@ -58,7 +96,19 @@ export function ContextSummary({ pack }: { pack: ContextPack }) {
   const {pick} = useI18n();
   const review = pack.review;
   if (!review) return null;
-  const details = review.details ?? [];
+  const { project, targets, details, exclusions, facts, otherGaps, questions } = contextRows(review, pick);
+  const structured = targets.length > 0;
+  const rules = targets.flatMap(target => target.rules);
+  const ready = rules.filter(rule => rule.ready).length;
+  const compact = rules.length > 3;
+  if (compact) {
+    // Order only these display rows. Keep the supplied rule IDs and question numbering intact.
+    const asked = new Set(questions.flatMap(q => q.gap?.blocks ?? []));
+    const rank = (rule: typeof rules[number]) => asked.has(rule.id) ? 0 : rule.ready ? 2 : 1;
+    const priority = (target: typeof targets[number]) => Math.min(2, ...target.rules.map(rank));
+    targets.sort((a, b) => priority(a) - priority(b));
+    for (const target of targets) target.rules.sort((a, b) => rank(a) - rank(b));
+  }
   const identity = ["platform", "product", "feature", "fr", "version"];
   const content = (Object.keys(labels) as ContextDetailField[]).filter(field =>
     !identity.includes(field) && !["included", "impact"].includes(field));
@@ -66,53 +116,121 @@ export function ContextSummary({ pack }: { pack: ContextPack }) {
     <small className={styles.updated}>{pick("Updated", "已更新")}</small>;
   function source(id?: string) {
     if (!id) return null;
-    const index = id.startsWith("answer:") ? Number(id.slice(7)) : 0;
-    const ref = pack.sources?.find(s => s.id === id);
-    const label = id === "goal" ? pick("Request", "原始需求") : index
-      ? pick("Reply ", "用户补充 ") + index : ref?.label;
-    const detail = id === "goal" ? pack.goal : index ? pack.answers?.[index - 1]?.answer : ref?.locator;
+    const { label, detail } = contextSource(pack, id, pick);
     return label ? <details className={styles.source}><summary>{label}</summary>{detail}</details> : null;
   }
   const lines = (fields: ContextDetailField[]) => fields.flatMap(field => details.filter(d => d.field === field)
     .map((d, i) => <div key={field + i}><dt>{pick(...labels[field])}</dt><dd>{d.text}{source(d.source)}</dd></div>));
-  const gaps = review.gaps ?? [];
+  const fields = (rows: typeof targets[number]["fields"]) => rows.map((row, i) =>
+    <div key={i}><dt>{row.label}</dt><dd>{row.text}{source(row.source)}</dd></div>);
+  const showScope = !structured || exclusions.length > 0 || details.some(d => d.field === "included" || d.field === "impact");
   const priorities = {blocking: pick("Blocking", "阻塞"), important: pick("Important", "重要"), optional: pick("Optional", "可选")};
+  const gapInfo = (gap: typeof otherGaps[number], question?: string) => <p key={gap.key} className={styles.gap}>
+    <span data-rank={gap.priority}>{priorities[gap.priority]}{gap.affected && " · " + gap.affected}</span>
+    {gap.conflict && pick("Conflicting sources", "依据冲突")}
+    {gap.description !== question && (gap.conflict ? " · " : "") + gap.description}
+    {pack.deferred?.includes(gap.key) && pick(" (deferred)", "（暂不确定）")}</p>;
+  const remaining = otherGaps.length + review.assumptions.length;
+  const unreadImages = !!pack.unread_images?.length && <p className={styles.question} role="status">
+    {pick("Screenshots not read", "未能读取截图")} · {pack.unread_images.join("、")}</p>;
+  const otherItems = <>
+    {otherGaps.map(g => gapInfo(g))}
+    {review.assumptions.map((item, i) => <p className={styles.gap} key={i}><span>{pick("Unverified", "待核实")}</span>{item}</p>)}
+  </>;
+  const openItems = <section>
+    <h3>{!structured && "05　"}{pick("Open items", "待补充")} · {questions.length + remaining}{updated("gaps", "assumptions")}</h3>
+    {questions.map(({key, question, gap}, i) => <div key={key} className={styles.question}>
+      <MessageCircleQuestion size={16} />
+      <div>{questions.length > 1 && (i + 1) + ". "}{question}{gap && gapInfo(gap, question)}</div>
+    </div>)}
+    {compact && remaining > 3 ? <details>
+      <summary>{pick("Other open items", "其他待核实项")} · {remaining}</summary>
+      {otherItems}
+    </details> : otherItems}
+    {unreadImages}
+  </section>;
+  if (project.pending) {
+    const description = review.gaps?.find(g => g.key === "project_background")?.description;
+    const prompt = questions.find(q => q.key === "project_background")?.question
+      || (description !== review.scope && description)
+      || pick("You can continue after describing the project's purpose and its users.", "说明项目用途和目标用户后，即可继续梳理需求。");
+    return <article className={styles.summary}>
+      <section>
+        <h3>{project.label} · {pick("Start with the project background", "先补充项目背景")}</h3>
+        <p className={styles.question}><MessageCircleQuestion size={16} />
+          {prompt}{pack.deferred?.includes("project_background") && pick(" (deferred)", "（暂不确定）")}</p>
+        {unreadImages}
+      </section>
+      <ContextEvidence pack={pack} />
+    </article>;
+  }
+  const hasProjectDetails = !!project.background || project.notes.length > 0;
   return <article className={styles.summary}>
-    <div className={styles.identity}>{details.filter(d => identity.includes(d.field)).map((d, i) =>
+    <div className={styles.identity}>
+      {project.label && !hasProjectDetails && <span>{project.label}</span>}
+      {details.filter(d => identity.includes(d.field)).map((d, i) =>
       <span key={i} title={pick(...labels[d.field])}>{d.text}</span>)}</div>
-    <section>
-      <h3>01　{pick("Test objective", "测试目标")}{updated("scope")}</h3>
-      <p className={styles.scope}>{review.scope}</p>
-      {pack.partial && <p className={styles.question}>{pick("Design only the confirmed scope", "仅设计已明确范围")} · {review.verified_scope}</p>}
-    </section>
-    {details.some(d => content.includes(d.field)) && <section>
-      <h3>02　{pick("What to test", "测试内容")}{updated("details")}</h3>
-      <dl>{lines(content)}</dl>
+    {hasProjectDetails && <section>
+      <h3>{[project.label, project.background && pick("Project background", "项目背景")].filter(Boolean).join(" · ")}
+        {updated("project_kind", "project_background", "knowledge_notes")}</h3>
+      {project.background && <div>{project.background.text}{source(project.background.source)}</div>}
+      {!!project.notes.length && <aside className={styles.knowledge}>
+        <strong>{project.noteLabel}</strong>
+        <ul>{project.notes.map(note => <li key={note}>{note}</li>)}</ul>
+      </aside>}
     </section>}
     <section>
-      <h3>03　{pick("Rules and constraints", "业务规则与限制")}{updated("facts", "constraints")}</h3>
-      <ul>{review.facts.map((row, i) => <li key={i}>{row}{source(review.fact_sources?.[i])}</li>)}
-        {review.constraints?.map((row, i) => <li key={"c"+i}>{row}{source(review.constraint_sources?.[i])}</li>)}</ul>
-      {!review.facts.length && !review.constraints?.length && <p className={styles.hint}>{pick("No additional rules", "暂无补充规则")}</p>}
+      <h3>{!structured && "01　"}{pick("Test objective", "测试目标")}{updated("scope", "targets", "rules")}</h3>
+      <p className={styles.scope}>{review.scope}</p>
+      {structured && <p className={styles.totals}>{pick(
+        `${targets.length} test ${targets.length === 1 ? "target" : "targets"} · ${ready} ${ready === 1 ? "rule" : "rules"} ready · ${rules.length - ready} pending`,
+        `${targets.length} 项待测能力 · ${ready} 条规则可确认 · ${rules.length - ready} 条待补充`,
+      )}</p>}
+      {pack.partial && <p className={styles.question}>{pick("Design only the confirmed scope", "仅设计已明确范围")}
+        {review.verified_scope && " · " + review.verified_scope}</p>}
     </section>
-    <section>
-      <h3>04　{pick("Scope", "测试范围")}{updated("exclusions")}</h3>
+    {compact && openItems}
+    {targets.map(target => <section key={target.id}>
+      <h3>{target.id} · {target.capability.text}{source(target.capability.source)}</h3>
+      <dl>{fields(target.fields)}</dl>
+      {target.rules.map(rule => {
+        const badge = <span className={styles.badge} data-status={rule.ready ? "ready" : "waiting"}>{rule.status}</span>;
+        const body = <dl>{fields(rule.fields)}</dl>;
+        return compact ? <details key={pack.version + rule.id} className={styles.fold}>
+          <summary>{rule.id} {badge} <span className={styles.excerpt}>{rule.summary}</span></summary>
+          <small>{rule.materials}</small>
+          {body}
+        </details> : <div key={rule.id} className={styles.rule}>
+          <h4>{rule.id}{badge}<small>{rule.materials}</small></h4>
+          {body}
+        </div>;
+      })}
+    </section>)}
+    {details.some(d => content.includes(d.field)) && <section>
+      <h3>{structured ? pick("Additional details", "补充信息") : "02　" + pick("What to test", "测试内容")}{updated("details")}</h3>
+      <dl>{lines(content)}</dl>
+    </section>}
+    {(!structured || facts.length > 0) && <section>
+      <h3>{!structured && "03　"}{pick("Rules and constraints", "业务规则与限制")}{updated("facts", "constraints")}</h3>
+      <ul>{facts.map((row, i) => <li key={i}>{row.text}{source(row.source)}</li>)}</ul>
+      {!facts.length && <p className={styles.hint}>{pick("No additional rules", "暂无补充规则")}</p>}
+    </section>}
+    {showScope && <section>
+      <h3>{!structured && "04　"}{pick("Scope", "测试范围")}{updated("exclusions")}</h3>
       <dl>{lines(["included", "impact"])}
-        {!details.some(d => d.field === "included") && <div><dt>{pick("In scope", "包含")}</dt><dd>{review.verified_scope || review.scope}</dd></div>}
-        <div><dt>{pick("Excluded", "暂不包含")}</dt><dd>{review.exclusions?.join(" · ") || pick("Unspecified", "未指定")}</dd></div>
+        {!structured && !details.some(d => d.field === "included") && <div><dt>{pick("In scope", "包含")}</dt><dd>{review.verified_scope || review.scope}</dd></div>}
+        {(!structured || exclusions.length > 0) && <div><dt>{pick("Excluded", "暂不包含")}</dt><dd>{exclusions.join(" · ") || pick("Unspecified", "未指定")}</dd></div>}
       </dl>
-    </section>
-    <section>
-      <h3>05　{pick("Open items", "待补充")} · {gaps.length + review.assumptions.length}{updated("gaps", "assumptions")}</h3>
-      {review.question && <div className={styles.question}><MessageCircleQuestion size={16} />{review.question}</div>}
-      {gaps.map(g => <p key={g.key} className={styles.gap}>
-        <span data-rank={g.priority}>{priorities[g.priority]}</span>
-        {g.conflict && pick("Conflicting sources · ", "依据冲突 · ")}
-        {g.description}{pack.deferred?.includes(g.key) && pick(" (deferred)", "（暂不确定）")}</p>)}
-      {review.assumptions.map((item, i) => <p className={styles.gap} key={i}><span>{pick("Unverified", "待核实")}</span>{item}</p>)}
-      {!!pack.unread_images?.length && <p className={styles.question} role="status">
-        {pick("Screenshots not read", "未能读取截图")} · {pack.unread_images.join("、")}</p>}
-    </section>
+    </section>}
+    {!compact && openItems}
+    <ContextEvidence pack={pack} />
+  </article>;
+}
+
+function ContextEvidence({ pack }: { pack: ContextPack }) {
+  const { pick } = useI18n();
+  const review = pack.review;
+  return <>
     <details><summary>{pick("Request and evidence", "原始需求与参考依据")}</summary>
       <p>{pack.goal}</p>
       {pack.sources?.map((s, i) => <p key={i}>{s.label} · {s.locator}</p>)}
@@ -127,7 +245,7 @@ export function ContextSummary({ pack }: { pack: ContextPack }) {
           ? row.references.map(r => [r.title, r.revision, r.locator].filter(Boolean).join(" · ")).join("\n")
           : row.titles.join(" / ") || pick("No results", "无匹配")}
       </p>)}</details>}
-    {!!review.test_points?.length && <details><summary>{pick("Previous test points", "已有测试点")}</summary>
+    {!!review?.test_points?.length && <details><summary>{pick("Previous test points", "已有测试点")}</summary>
       <ul>{review.test_points.map((item, i) => <li key={i}>{item}</li>)}</ul></details>}
-  </article>;
+  </>;
 }

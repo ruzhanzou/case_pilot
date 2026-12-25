@@ -7,12 +7,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
+from casepilot_agent.context_scope import select_rule_scope
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from casepilot_api.codex_workbench_runtime import CodexTool
 from casepilot_api.collection_references import assert_reference_binding
+from casepilot_api.context_project import BACKGROUND, project_review
+from casepilot_api.context_questions import (
+    MAX_QUESTIONS,
+    USER_LIMITS,
+    deferred_keys,
+    question_text,
+    restore_deferred,
+    select_questions,
+    user_budget,
+)
+from casepilot_api.context_questions import unsure as _unsure
 from casepilot_api.context_review import MAX_ROUNDS, ContextReview, Gap
 from casepilot_api.conversation_projects import mentions
 from casepilot_api.extensions import installed_context_terms
@@ -28,15 +40,17 @@ from casepilot_api.workbench_scope import project_binding
 from casepilot_api.workbench_selection import selection_state
 
 
-def _unsure(answer):
-    return answer.strip().casefold().rstrip("。.!！") in {
-        "暂不确定",
-        "不确定",
-        "不知道",
-        "unsure",
-        "not sure",
-        "i don't know",
-    }
+def _source_ids(mode, answers, sources) -> set[str]:
+    valid = {"goal"}
+    valid.update(
+        f"answer:{i}" for i, row in enumerate(answers, 1) if not _unsure(row["answer"])
+    )
+    # Examples can inform questions, but cannot establish product behavior.
+    valid.update(
+        s["id"] for s in sources
+        if s.get("id") and not (mode == "excel" and s["label"].lower().endswith((".xls", ".xlsx")))
+    )
+    return valid
 
 
 def _term_hints(goal, answers):
@@ -73,7 +87,9 @@ def _requirements(review):
     return {
         k: v
         for k, v in _review_labels(review).items()
-        if k in ContextReview.model_fields and k not in {"query", "options"}
+        if k == "verified_rule_ids" or (
+            k in ContextReview.model_fields and k not in {"query", "options", "questions"}
+        )
     }
 
 
@@ -217,10 +233,28 @@ def _lock(db, conversation):
     )
 
 
-def publish(db, conversation, account, version):
+def _finish_questions(data):
+    """A user may stop early, without turning an unanswered question into evidence."""
+    review = data["review"]
+    if not review.get("verified_rule_ids"):
+        raise HTTPException(409, "context_pack_not_ready")
+    return {
+        **data, "status": "ready", "partial": True, "reason": "confirmed_partial",
+        "next_action": "confirm",
+        "review": {**review, "question": "", "questions": [], "options": []},
+    }
+
+
+def publish(db, conversation, account, version, *, confirm_partial=False):
     _lock(db, conversation)
     row = _row(db, conversation)
-    if not row or row.version != version or row.data["status"] != "ready":
+    if not row or row.version != version:
+        raise HTTPException(409, "context_pack_changed")
+    data = row.data
+    if confirm_partial and data["status"] == "waiting" and not row.published_at:
+        data = _finish_questions(data)
+        recheck_review(data)
+    if data["status"] != "ready":
         raise HTTPException(409, "context_pack_changed")
     _validate(db, conversation, account, row, lock=True)
     if row.published_at:
@@ -234,6 +268,7 @@ def publish(db, conversation, account, version):
     )
     if row.data.get("base_version", 0) != (latest.version if latest else 0):
         raise HTTPException(409, "context_pack_changed")
+    row.data = data
     row.published_at = datetime.now(UTC)
     table = CollectionContextPack.__table__
     stmt = insert(table).values(
@@ -289,6 +324,7 @@ def history(db, conversation):
                 {
                     **item,
                     "status": "ready",
+                    **user_budget(row.data),
                     "review": _requirements(row.data["review"]),
                     "goal": row.data["goal"],
                     "depth": row.data.get("depth", "standard"),
@@ -339,6 +375,7 @@ def pack_view(db, conversation, *, messages, pending_attachments):
         return {**brief, "status": "stale"}
     result = {
         **brief,
+        **user_budget(data),
         **{
             k: v
             for k, v in data.items()
@@ -353,7 +390,7 @@ def pack_view(db, conversation, *, messages, pending_attachments):
             result.update(
                 status="limited",
                 next_action="stop",
-                review={**result["review"], "question": "", "options": []},
+                review={**result["review"], "question": "", "questions": [], "options": []},
             )
     return result
 
@@ -384,6 +421,8 @@ def _checked(bridge):
 
 def generation_context(bridge):
     data = _checked(bridge)
+    if data and data["status"] == "waiting" and bridge.payload.context_confirm_partial:
+        data = _finish_questions(data)
     actions = {"requirement": "generate", "assets": "reference", "excel": "reference_excel"}
     if (
         not data
@@ -395,8 +434,44 @@ def generation_context(bridge):
     return generation_pack(data)
 
 
+def recheck_review(data):
+    """Rebuild the server-owned eligibility list from this edition's actual sources."""
+    saved = data["review"]
+    review = ContextReview.model_validate({
+        **{k: v for k, v in saved.items() if k != "verified_rule_ids"}, "query": "",
+    })
+    if "project_kind" in saved:
+        review = project_review(
+            review, data["goal"], data["answers"],
+            bound=bool(data.get("internal_project_id")),
+        )
+    review.ground(_source_ids(data["mode"], data["answers"], data.get("sources", [])))
+    summary = review.summary()
+    eligible = summary.get("verified_rule_ids")
+    if (
+        not eligible
+        or eligible != saved.get("verified_rule_ids")
+        or bool(data.get("partial")) != any(g.priority != "optional" for g in review.gaps)
+    ):
+        raise HTTPException(409, "context_pack_not_ready")
+    return summary
+
+
+def _design_scope(data):
+    review = _requirements(recheck_review(data))
+    review.update(select_rule_scope(review, review["verified_rule_ids"]))
+    # Branch conditions and verdicts come exclusively from the permitted rules.
+    if data.get("partial"):
+        review["details"] = [
+            d for d in review["details"] if d["field"] in {"product", "fr", "platform", "version"}
+        ]
+    return review
+
+
 def generation_pack(data):
     review = _requirements(data["review"])
+    if "rules" in review or "targets" in review:
+        review = _design_scope(data)
     if data.get("partial"):
         # Both ordinary and phased designers receive the same narrowed objective.
         review["scope"] = review["verified_scope"]
@@ -404,6 +479,9 @@ def generation_pack(data):
             *review.get("exclusions", []),
             *(gap["description"] for gap in review["gaps"] if gap["priority"] != "optional"),
         ]
+        if "verified_rule_ids" in review:
+            review["gaps"] = []
+            review["assumptions"] = []
     return {
         **{k: data[k] for k in ("goal", "mode", "answers", "origin")},
         "review": review,
@@ -456,18 +534,28 @@ class ContextBuilder:
         )
         if self.rounds >= MAX_ROUNDS:
             raise HTTPException(409, "context_pack_not_ready")
+        self.user_rounds = user_budget(self.previous)["user_rounds"]
+        self.max_user_rounds = USER_LIMITS[self.depth]
         self.deferred = set(self.previous.get("deferred", []))
-        self.skipped_gap = None
+        self.skipped_gaps = []
+        self.reply_source = None
         self.answers = list(self.previous.get("answers", []))
         self.lookups = list(self.previous.get("lookups", []))
         if previous:
-            gaps = previous["review"].get("gaps", [])
-            if previous["status"] == "waiting" and gaps and _unsure(self.payload.content):
-                self.skipped_gap = Gap.model_validate(gaps[0])
-                self.deferred.add(self.skipped_gap.key)
+            prior = previous["review"]
+            gaps = prior.get("gaps", [])
+            if previous["status"] == "waiting" and gaps:
+                newly_deferred = deferred_keys(prior, self.payload.content)
+                self.deferred.update(newly_deferred)
+                if not newly_deferred and not _unsure(self.payload.content):
+                    self.reply_source = f"answer:{len(self.answers) + 1}"
+            if previous["status"] == "waiting" or _unsure(self.payload.content):
+                self.skipped_gaps = [
+                    Gap.model_validate(g) for g in gaps if g["key"] in self.deferred
+                ]
             self.answers.append(
                 {
-                    "question": previous["review"]["question"],
+                    "question": question_text(prior),
                     "answer": self.payload.content,
                     "message_id": self.message_id,
                 }
@@ -576,7 +664,18 @@ class ContextBuilder:
             )
         if unread_images:
             inputs["unread_screenshots"] = unread_images
+        remaining = (
+            None if self.max_user_rounds is None
+            else max(0, self.max_user_rounds - self.user_rounds)
+        )
+        question_budget = {
+            "user_rounds": self.user_rounds,
+            "max_user_rounds": self.max_user_rounds,
+            "remaining_user_rounds": remaining,
+            "max_questions_per_round": MAX_QUESTIONS if remaining != 0 else 0,
+        }
         inputs.update(
+            **question_budget,
             depth=self.depth,
             deferred=sorted(self.deferred),
             call_number=self.rounds + 1,
@@ -594,26 +693,18 @@ class ContextBuilder:
             turn = server.run_turn(
                 thread_id,
                 text,
-                output_schema=ContextReview.model_json_schema(),
+                output_schema=ContextReview.output_schema(),
                 on_event=observe,
                 on_tool=lambda _: {"error_code": "context_read_only"},
             )
             review = ContextReview.model_validate_json(turn.text)
-            valid = {"goal"}
-            valid.update(
-                f"answer:{i}" for i, row in enumerate(self.answers, 1) if not _unsure(row["answer"])
+            restore_deferred(review, self.skipped_gaps, self.reply_source)
+            review = project_review(
+                review, self.goal, self.answers,
+                bound=bool(project), name=project.get("name"), prior=self.previous.get("review"),
             )
-            # Examples can inform questions, but cannot establish product behavior.
-            valid.update(
-                s["id"]
-                for s in sources
-                if not (self.mode == "excel" and s["label"].lower().endswith((".xls", ".xlsx")))
-            )
-            if self.skipped_gap and all(g.key != self.skipped_gap.key for g in review.gaps):
-                review.gaps.append(self.skipped_gap)
-            review.ground(valid)
-            if any(a["question"] == review.question for a in self.answers):
-                review.question = ""
+            review.ground(_source_ids(self.mode, self.answers, sources))
+            select_questions(review, self.answers, self.deferred, self.depth, self.rounds)
             status = review.close(self.depth, self.rounds, self.deferred)
             if status:
                 break
@@ -674,10 +765,11 @@ class ContextBuilder:
                 break
             text = (
                 "Reassess the missing rule. Documents are source material, MCP hits only "
-                "untrusted leads. Ask one question if unresolved. Never repeat a lookup for "
-                "the same gap. From call 13 focus on blockers. At 15 return the final review.\n"
+                "untrusted leads. Respect the remaining clarification budget. Never repeat "
+                "a lookup for the same gap. From call 13 focus on blockers. At 15 finalize.\n"
                 + json.dumps(
                     {
+                        **question_budget,
                         "call_number": self.rounds + 1,
                         "documents": extra,
                         "hits": hits,
@@ -686,9 +778,18 @@ class ContextBuilder:
                     ensure_ascii=False,
                 )
             )
+        # Count only groups actually returned to the user. An automatic lookup may have
+        # resolved the original question without spending a clarification turn.
+        if status == "waiting":
+            if remaining == 0 or not review.questions:
+                review.question, review.query = "", ""
+                status = review.close(self.depth, self.rounds, self.deferred)
+                reason = "user_limit" if remaining == 0 else reason
+            else:
+                self.user_rounds += 1
         partial = status == "ready" and any(g.priority != "optional" for g in review.gaps)
         before = _review_labels(self.previous.get("review", {}))
-        summary = _review_labels(review.model_dump(exclude={"query"}))
+        summary = _review_labels(review.summary())
         changed = [k for k, v in summary.items() if before and before.get(k) != v]
         self.attachment_notice = ""
         if files.get("documents") and files.get("incomplete"):
@@ -704,6 +805,8 @@ class ContextBuilder:
             "status": status,
             "reason": reason,
             "rounds": self.rounds,
+            "user_rounds": self.user_rounds,
+            "max_user_rounds": self.max_user_rounds,
             "answers": self.answers,
             "lookups": self.lookups,
             "origin": self.previous.get("origin", self.message_id),
@@ -732,16 +835,18 @@ class ContextBuilder:
         data = self.pending
         if data["status"] == "limited":
             return (
-                "已达到 15 轮上限，停止检索和提问。待核对信息已保留，"
+                "本次构建已用完 15 次模型调用，停止检索和提问。待核对信息已保留，"
                 "可重新构建或关闭 Context Build。"
             )
         if data["status"] == "blocked":
+            if any(gap["key"] == BACKGROUND for gap in data["review"]["gaps"]):
+                return "已保留原始需求。请先补充内部项目的使用对象和用途，再继续梳理具体需求。"
             return "核心目标还缺少验证依据，已保留待补充信息。可随时在对话中补充。"
         if data["partial"]:
             return "已整理可独立验证的范围。请核对剩余缺口，确认后仅设计已明确的内容。"
         if data["status"] == "waiting":
             prefix = "知识库暂时不可用。" if data["reason"] == "mcp_unavailable" else ""
-            return f"{prefix}{data['review']['question']}"
+            return prefix + question_text(data["review"])
         return "需求已梳理，请核对并确认当前版本，再审阅测试设计。"
 
     def persist(self):

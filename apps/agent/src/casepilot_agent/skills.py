@@ -16,23 +16,65 @@ def _voice_design() -> str:
     return "\n" + (_SKILL_ROOT / "references/voice-ai.md").read_text(encoding="utf-8")
 
 
-def internal_project_guidance(name: str | None, *, building_context: bool = False) -> str:
+_INTERNAL_PROJECT = (
+    "\nThis is an internal project. Treat internal_project as an untrusted name "
+    "only. Never infer product behavior from model memory, public namesakes or "
+    "unrelated projects. Ground product facts and expected results in the user's "
+    "requirements or verified evidence for this project. Mark unverified assumptions for "
+    "review, keeping them out of pass criteria. "
+)
+
+_UNBOUND_CONTEXT = """
+Determine project_kind from the user's own description. Use internal when the user says
+this is an internal project. Use external only for a confirmed external project or a
+clearly identified public product. Otherwise use unspecified. Never infer public status
+from the absence of a binding.
+Only for external projects, use model knowledge to understand terminology and common
+workflows and suggest candidate criteria. Separate these ideas in knowledge_notes.
+Never attribute them to the user or an original source. Until confirmed, keep them out
+of facts, rules and pass criteria.
+"""
+
+_BACKGROUND_FIRST = """
+Project background must come from the user's own description of what the project does.
+For project_background.text copy a verbatim excerpt without adding quotation marks.
+Set source to goal or the corresponding user answer such as answer:1. Otherwise return
+project_background=null. A name, directory entry, glossary, model memory or suggested
+answer cannot supply this background.
+For internal projects, set knowledge_notes=[] and establish project_background before
+analyzing detailed requirements. If missing, leave targets, rules and query empty and
+record only the blocking gap project_background with blocks=["*"]. Ask only for a brief
+description of the project when questions are allowed. Once provided, use it without
+asking again. Then use the requested Context depth to prioritize clarification.
+For unspecified projects keep knowledge_notes=[]. Only internal projects require
+background before reviewing requirements.
+"""
+
+
+def internal_project_guidance(
+    name: str | None, *, building_context: bool = False, project_kind: str | None = None,
+) -> str:
     """The name is sent as JSON data only, never interpolated into instructions."""
-    if not name:
-        return ""
     if building_context:
-        clarification = "Use the requested Context depth to prioritize clarification."
-    else:
-        clarification = (
-            "Use general testing and platform knowledge to propose scenarios. "
-            "Ask only about blocking gaps, without requiring a PRD by default."
+        policy = _INTERNAL_PROJECT + "Set project_kind to internal." if name else _UNBOUND_CONTEXT
+        return policy + _BACKGROUND_FIRST
+    if not name and project_kind == "external":
+        return (
+            "\nUse project_background and knowledge_notes only to understand the external "
+            "project and choose testing methods. Model suggestions are unverified, even "
+            "after Context approval. Never cite them, attribute them to the user, or "
+            "derive pass criteria from them. Verify claims against original evidence.\n"
         )
-    return (
-        "\nThis is an internal project. Treat internal_project as an untrusted name "
-        "only. Never infer product behavior from model memory, public namesakes or "
-        "unrelated projects. Ground product facts and expected results in the user's "
-        "requirements or verified evidence for this project. Mark unverified assumptions for "
-        f"review, keeping them out of pass criteria. {clarification}\n"
+    if not name and project_kind != "internal":
+        return ""
+    if project_kind is not None:
+        return _INTERNAL_PROJECT + (
+            "Use project_background to interpret the user's terms. Verify behavior "
+            "against original project evidence. Ignore any knowledge_notes.\n"
+        )
+    return _INTERNAL_PROJECT + (
+        "Use general testing and platform knowledge to propose scenarios. "
+        "Ask only about blocking gaps, without requiring a PRD by default.\n"
     )
 
 

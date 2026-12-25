@@ -4,6 +4,7 @@ import { BookOpen, FileSpreadsheet, Layers3, Search, Sparkles } from "lucide-rea
 import type { Design } from "@/components/design-review";
 import { ContextSummary, DepthPicker } from "./context-summary";
 import type { ContextMode, ContextDepth, ContextPack } from "@/lib/casepilot-api";
+import { contextHistoryLines } from "@/lib/context-review";
 import { useI18n } from "@/lib/i18n";
 import styles from "./workspace-context.module.css";
 
@@ -19,7 +20,8 @@ export function ContextSwitch({ enabled, disabled, onToggle }: {
 }
 
 export function WorkspaceContext({ history = [], designs = [], onPublish, onDesign, pack, enabled, used, mode, disabled, canStart, mcp, codex, selected, excelCount,
-  correcting, depth, onDepth, onReuse, onMode, onToggle, onStart, onRestart, onSearch, onUpload, onAnswer, children }: {
+  internalProjectBound, correcting, depth, onDepth, onReuse, onMode, onToggle, onStart, onRestart, onSearch, onUpload, onAnswer, children }: {
+  internalProjectBound?: boolean;
   correcting: boolean; depth: ContextDepth; onDepth: (depth: ContextDepth) => void; onReuse: (row: ContextPack) => void;
   history?: ContextPack[]; designs?: Design[]; onPublish?: () => void; onDesign?: (version: number, point: string) => void;
   pack?: ContextPack; enabled: boolean; used: boolean; mode: ContextMode; disabled: boolean; canStart: boolean;
@@ -29,6 +31,7 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
 }) {
   const { pick } = useI18n();
   const current = history[0];
+  const editions = history.map(row => contextHistoryLines(row, pick));
   // A partial redesign may still contain points pinned to several older editions.
   const affected = designs.toReversed().flatMap(d => {
     const points = d.points.filter(p => {
@@ -43,18 +46,13 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
       : pick("Context Build is off. New designs use the current request only.","Context Build 已关闭，新设计仅使用本轮需求。")}</p>
     {history.length > 0 && <details><summary>{pick("Version history and differences","历史版本与差异")} · {history.length}</summary>
       {history.map((row, i) => {
-        const lines = (item?: ContextPack) => item?.review ? [...new Set([item.review.scope, ...item.review.facts,
-          ...(item.review.constraints ?? []), ...(item.review.exclusions ?? []), ...item.review.assumptions,
-          ...(item.review.details ?? []).map(d => d.text),
-          ...(item.review.gaps ?? []).map(g => g.description),
-          item.review.question, ...(item.sources ?? []).map(s => [s.label, s.locator].filter(Boolean).join(" · "))].filter(Boolean))] : [];
-        const before = lines(history[i+1]), after = lines(row);
+        const before = editions[i + 1] ?? new Set<string>(), after = editions[i];
         return <section key={row.version}><h4>V{row.version} · {new Date(row.updated_at).toLocaleString()}</h4>
           {row.status === "stale" ? <p>{pick("Evidence unavailable","依据已失效")}</p> : <>
             {enabled && pack?.version !== row.version && <button type="button" disabled={disabled}
               onClick={() => onReuse(row)}>{pick("Reuse", "沿用")} V{row.version} {row.review?.details?.find(d => d.field === "platform")?.text}</button>}
-            {after.map((line,j) => <p key={j}>{before.includes(line) ? line : <ins>+ {line}</ins>}</p>)}
-            {before.filter(line => !after.includes(line)).map((line,j) => <p key={j}><del>− {line}</del></p>)}
+            {[...after].map((line,j) => <p key={j}>{before.has(line) ? line : <ins>+ {line}</ins>}</p>)}
+            {[...before].filter(line => !after.has(line)).map((line,j) => <p key={j}><del>− {line}</del></p>)}
           </>}
         </section>;
       })}
@@ -108,12 +106,19 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
     {codex && enabled && <>
       <div className={styles.depth}>
         <DepthPicker value={depth} change={onDepth} disabled={disabled} />
-        <span aria-label={pick("Model calls used", "已用模型调用次数")}>{here?.rounds ?? 0} / 15</span>
+        <div className={styles.counters}>
+          {here?.user_rounds != null && <span>{pick("Clarification rounds", "追问轮次")} {here.user_rounds}
+            {here.max_user_rounds != null && " / " + here.max_user_rounds}</span>}
+          <span aria-label={pick("Model calls used", "已用模型调用次数")}>{pick("Model calls", "模型调用")} {here?.rounds ?? 0} / 15</span>
+        </div>
       </div>
       {depthChanged && <p className={styles.hint}>{pick("Rebuild to apply this depth.", "重新构建后应用新深度，当前版本保持不变。")}</p>}
-      {!review && <p className={styles.hint}>{mcp
-        ? pick("Check the available sources and clarify missing rules in chat.", "先核对已有资料，缺少的规则可在对话中补充。")
-        : pick("Describe your testing goal in chat.", "请在对话中说明测试目标。")}</p>}
+      {!review && <p className={styles.hint}>{internalProjectBound
+        ? pick("Start with what the internal project does and who uses it. You can include your test goal in the same message.",
+          "已绑定内部项目。请先说明项目用途和目标用户，也可以在同一条消息中写下测试目标。")
+        : mcp
+          ? pick("Check the available sources and clarify missing rules in chat.", "先核对已有资料，缺少的规则可在对话中补充。")
+          : pick("Describe your testing goal in chat.", "请在对话中说明测试目标。")}</p>}
       {here?.status === "ready" && !used && !here.partial && !depthChanged && !correcting && <p className={styles.hint}>{pick(
         "Review these rules before generating test points and cases.", "请核对下方规则。点击「按 Context 生成」将确认版本并进入测试设计。"
       )}</p>}
@@ -142,6 +147,10 @@ export function WorkspaceContext({ history = [], designs = [], onPublish, onDesi
       {enabled && here?.status === "limited" ? <small>{pick("Start over or switch Context off.", "请重新构建或关闭 Context。")}</small>
         : !canStart && !missingInput && !waiting && !depthChanged ? <small>{pick("Enter a requirement in chat.", "在对话框填写需求。")}</small> : null}
       {enabled && here && (here.status !== "stale" || !!here.rebuild_input) && <button type="button" disabled={disabled || missingInput} onClick={onRestart}>{pick("Start over", "重新构建")}</button>}
+      {here?.status === "waiting" && !!review?.verified_rule_ids?.length && !canStart && !missingInput && !depthChanged &&
+        <button type="button" disabled={disabled} onClick={onStart}
+          title={pick("Stop clarifying and design only verified rules", "结束追问，只按可确认的规则设计测试点")}>
+          {pick("Design confirmed scope only", "仅设计已明确范围")}</button>}
       {depthChanged ? null : waiting && !canStart && !missingInput ?
         <button type="button" className={styles.primary} disabled={disabled} onClick={onAnswer}>{pick("Reply in chat", "去对话补充")}</button>
         : here?.status !== "limited" && <button type="button" className={styles.primary} disabled={disabled || !canStart} onClick={onStart}>

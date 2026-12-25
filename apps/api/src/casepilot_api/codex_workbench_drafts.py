@@ -18,6 +18,7 @@ from casepilot_agent.codex_voice_generation import (
     build_generation_request,
     validate_generation_output,
 )
+from casepilot_agent.context_scope import rule_ids_schema, valid_rule_ids
 from casepilot_agent.contracts import MAX_CASE_PRECONDITIONS, MAX_CASE_STEPS
 from casepilot_agent.skills import voice_design_guidance
 from fastapi import HTTPException
@@ -233,6 +234,12 @@ class CodexCaseDrafts:
             "description": "用一句话描述本用例的测试点，写明触发条件和有依据的可观察结果。",
         }
         item["required"].append("test_point")
+        allowed = (self.pack or {}).get("review", {}).get("verified_rule_ids")
+        if allowed is not None:
+            item["properties"]["rule_ids"] = rule_ids_schema(allowed)
+            item["required"].append("rule_ids")
+        elif not self.action and self.bridge.conversation.context.get("context_build_enabled"):
+            item["properties"]["rule_ids"] = rule_ids_schema(None)
         if self.action in (None, "reference_excel"):
             item["properties"]["excel_reference_id"] = {
                 "type": "string", "pattern": "^E-[a-f0-9]{32}$",
@@ -485,11 +492,17 @@ class CodexCaseDrafts:
         rows = args.get("cases")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return {"error_code": "generation_output_invalid"}
-        points, examples = [], []
+        points, examples, rule_links = [], [], []
+        allowed = (self.pack or {}).get("review", {}).get("verified_rule_ids")
         excel_refs = self.excel_refs()
         args["cases"] = []
         for row in rows:
             case = dict(row)
+            if allowed is not None:
+                links = case.pop("rule_ids", None)
+                if not valid_rule_ids(links, allowed):
+                    return {"error_code": "missing_or_invalid_rule_ids"}
+                rule_links.append(links)
             if "excel_reference_id" in case:
                 key = case.pop("excel_reference_id")
                 if (self.mode != "reference_excel" or not isinstance(key, str)
@@ -499,7 +512,7 @@ class CodexCaseDrafts:
             else:
                 examples.append(None)
             point = case.pop("test_point", "")
-            if "test_point" in row and (
+            if (allowed is not None or "test_point" in row) and (
                 not isinstance(point, str) or not point.strip() or len(point) > 400
             ):
                 return {"error_code": "generation_output_invalid"}
@@ -522,9 +535,9 @@ class CodexCaseDrafts:
                                "Use priority P0, P1 or P2. No drafts saved.",
                 }
             return {"error_code": error.code}
-        return self._stage_result(result, points, examples)
+        return self._stage_result(result, points, examples, rule_links=rule_links)
 
-    def _stage_result(self, result, points=None, examples=None, *, features=None):
+    def _stage_result(self, result, points=None, examples=None, *, features=None, rule_links=None):
         if self.requested_count is not None and len(result.cases) != self.requested_count:
             return {
                 "error_code": "requested_case_count_mismatch",
@@ -538,6 +551,15 @@ class CodexCaseDrafts:
             snapshots = self._validate_persistable_cases(result, examples)
         except ValidationError:
             return {"error_code": "generation_candidate_schema_invalid"}
+        if rule_links:
+            for snapshot, ids in zip(snapshots, rule_links, strict=True):
+                snapshot["rule_ids"] = ids
+        elif self.phase_report and self.pack and "verified_rule_ids" in self.pack["review"]:
+            plan = self.phase_report["test_points"]
+            for snapshot in snapshots:
+                snapshot["rule_ids"] = list(dict.fromkeys(
+                    rid for key in snapshot["test_point_ids"] for rid in plan[key]["rule_ids"]
+                ))
         self.bridge.current_payload()
         case_gaps = self.gaps
         if self.mode == "fill_gaps":
