@@ -14,17 +14,17 @@ export function LegacyRelationsPage(props: ExtensionPageProps) {
 }
 
 export function CaseRelationsPage({
-  accountId, spaceId, segments, locale, openPage, openCollection, onCreateCollection,
+  accountId, spaceId, segments, locale, openPage, openCollection, onCreateCollection, collectionListPosition,
 }: ExtensionPageProps) {
   const zh = locale === "zh-CN";
   const tab = tabs.find(value => value === segments[0]) ?? "all";
-  const [search, setSearch] = useState("");
-  const [offset, setOffset] = useState(0);
+  const [search, setSearch] = useState(collectionListPosition?.search ?? "");
+  const [offset, setOffset] = useState(collectionListPosition?.offset ?? 0);
   const query = search.trim();
   const placeholder = zh ? "搜索全部集合、FR 编号、用例标题或编号" : "Search all collections, FR numbers, case titles or IDs";
   const visit = (id: string) => {
     rememberCollection(accountId, spaceId, id);
-    openCollection(id);
+    openCollection(id, { search, offset });
   };
 
   return (

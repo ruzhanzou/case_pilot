@@ -82,6 +82,7 @@ test("the case asset entry lists collections by FR and opens their cases", async
   await expect(row.locator("time")).toHaveText([timestamp, timestamp]);
   await row.getByRole("cell", { name: "2", exact: true }).click();
   await expect(page).toHaveURL(`/cases/${id}`);
+  await expect(page.getByLabel("搜索用例资产", { exact: true })).toHaveValue("");
   await page.getByRole("button", { name: /取消预约$/ }).click();
   await expect(page).toHaveURL(`/cases/${id}/${caseItem.id}`);
   await expect(page.locator(".case-detail")).toContainText("取消预约");
@@ -92,6 +93,8 @@ test("the case asset entry lists collections by FR and opens their cases", async
   await button("保存修改").click();
   await expect(dialog).toHaveCount(0);
   await button("返回用例资产").click();
+  await expect(page.getByRole("searchbox")).toHaveValue(number);
+  await page.getByRole("searchbox").clear();
   await expect(page.getByRole("group", { name: "最近打开" }).getByRole("button", { name: collection })).toBeVisible();
   await expect(link).toBeVisible();
   await fr.click();
