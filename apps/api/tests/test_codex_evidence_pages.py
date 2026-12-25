@@ -147,7 +147,9 @@ def test_literal_miss_guides_one_short_search_without_consuming_evidence(attachm
 def test_excel_pages_scope_and_per_turn_budget(attachments):
     files = {"rules": ["spec"], "book.xlsx": [f"{i}: rule" for i in range(20)]}
     reader = attachments(files, excel=True)
-    tool = CodexCaseDrafts.evidence_tool(SimpleNamespace(evidence=reader, voice_guidance_sent=True))
+    tool = CodexCaseDrafts.evidence_tool(SimpleNamespace(
+        evidence=reader, voice_guidance_sent=True, action="reference_excel",
+    ))
     assert {"document_id", "cursor", "query"} <= tool.input_schema["properties"].keys()
     first = tool.handler({})
     assert [row["document"] for row in first["excerpts"][:2]] == ["book.xlsx", "rules"]
@@ -217,7 +219,9 @@ def test_long_parent_can_resume_across_turns_without_cursors_or_prior_evidence(a
     reader = attachments({"rules": ["first", text]})
     bridge = reader.bridge
     document_id = str(bridge.conversation_document_ids[0])
-    tool = CodexCaseDrafts.evidence_tool(SimpleNamespace(evidence=reader, voice_guidance_sent=True))
+    tool = CodexCaseDrafts.evidence_tool(SimpleNamespace(
+        evidence=reader, voice_guidance_sent=True, action=None,
+    ))
     args = {"document_id": document_id}
     seen = []
     for spans in (15, 31):

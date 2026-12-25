@@ -3,6 +3,7 @@
 import { FileText } from "lucide-react";
 import { memo } from "react";
 import { candidateBrief } from "@/lib/candidate-planning";
+import { baseCaseAction } from "@/lib/workspace-case-tags";
 import { pointAction } from "@/lib/planning-consumption";
 import type { ConversationDto, SourceRefDto, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
@@ -20,8 +21,9 @@ export function CandidateSource({ candidate, conversation }: { candidate: Worksp
   });
   const refs = sources.length ? sources : candidate.snapshot.source_refs ?? [];
   // The drawer retains the original request. Keep the row for document and case references.
+  const examples = candidate.snapshot.reference_cases ?? [];
   const labels = [...new Set([
-    ...(candidate.snapshot.reference_cases ?? []).map(example => example.label),
+    ...examples.map(example => example.label),
     ...refs.filter(ref => !ref.locator?.startsWith("conversation_message:"))
       .map(ref => [ref.label, ref.locator].filter(Boolean).join(" / ")),
   ].filter(Boolean))];
@@ -32,7 +34,9 @@ export function CandidateSource({ candidate, conversation }: { candidate: Worksp
   if (!labels.length) return null;
   return <span className="task-source-document" title={labels.join("；")}>
     {adopted && pick("Source · ", "来源 · ")}
-    {labels[0]}{labels.length > 1 ? ` +${labels.length - 1}` : ""}
+    {examples.length > 1
+      ? pick(`${examples.length} reference cases`, `共参考 ${examples.length} 条用例`)
+      : labels[0] + (labels.length > 1 ? ` +${labels.length - 1}` : "")}
   </span>;
 }
 
@@ -66,8 +70,11 @@ export const CaseSource = memo(function CaseSource({ item, provenance, candidate
     ? (Array.isArray(origin.collections) ? origin.collections : []).map((c: { name: string }) => c.name).join("、") || (excel ? reference.source_label || pick("Excel attachment", "Excel 附件") : pick("Case management", "用例管理"))
     : refs.join("；") || item?.source || pick("Not recorded", "未记录来源");
   const manual = item?.source?.includes("人工") || item?.source?.toLowerCase() === "manual" || refs.some(ref => ref.includes("人工创建"));
-  const kind = origin ? reference?.action === "modify" ? "modify" : "reuse" : manual ? "manual" : refs.length ? "new" : "unknown";
+  const baseAction = draft && baseCaseAction(draft);
+  const kind = baseAction ?? (origin ? reference?.action === "modify" ? "modify" : "reuse" : manual ? "manual" : refs.length ? "new" : "unknown");
   const label = key.startsWith("upload-") ? pick("Imported", "导入") :
+    baseAction === "modify" ? pick("Adapted", "参考改写") :
+    baseAction === "reuse" ? pick("Reused", "直接复用") :
     draft?.reference_excel ? pick("Excel reference", "Excel 参考生成") :
     examples.length ? pick("From examples", "参考已有用例") :
     candidate?.status === "incorporated" ? pick("Source", "来源") :

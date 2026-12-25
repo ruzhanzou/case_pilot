@@ -89,7 +89,7 @@ async function openBatch(page: Page, locale?: "en" | "zh-CN", contextEnabled = f
     await route.fulfill({ json: data });
   });
   await page.goto("/workbench/collections/library");
-  return { changes, writes, requests, context };
+  return { changes, writes, requests, context, history };
 }
 
 test("chat references persist and can remove a single grouped target without changing adoption", async ({ page }, info) => {
@@ -186,7 +186,7 @@ test("design list and map share the reviewed scope but never change adoption or 
   await panel.getByRole("combobox", { name: "Risk" }).selectOption("P0");
   await expect(tree.locator('[data-kind=point]')).toHaveCount(1);
   await button("Select visible").click();
-  await expect(confirm).toHaveText("Confirm and generate (2)");
+  await expect(button("Generate all checked (2)")).toBeVisible();
   await button("Clear visible").click();
   await button("List").click();
   await expect(panel.getByRole("combobox", { name: "Risk" })).toHaveValue("P0");
@@ -555,6 +555,7 @@ test("adopted cases retain their source and examples in review, list and mobile 
   const list = page.locator(".principle-case-list");
   const row = list.locator('[data-case-id="saved"]');
   await expect(row.locator(".task-source-document")).toHaveText("Source · LIB-09 · Overnight pickup");
+  await expect(row.locator('[data-source="examples"]')).toHaveText("From examples", { timeout: 3000 });
   await expect(page.locator(".workbench-case-filter").getByRole("button", { name: /Reuse.*0/ })).toBeVisible();
   await page.screenshot({ path: info.outputPath("origins.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -870,4 +871,42 @@ test.describe("workspace display language", () => {
     await expect(page.getByRole("tab", { name: "Case review", exact: true })).toBeVisible();
     await expect(language).toHaveAttribute("lang", "en");
   });
+});
+
+test("grouped references outside the current collection retain their individual titles", async ({ page }) => {
+  const { context, writes } = await openBatch(page, "en");
+  context.workbench_selection = {
+    schema_version: 1, version: 2, active_collection_id: "library",
+    targets: [{ kind: "case", case_ids: ["a", "b"], candidate_refs: [] }],
+    items: [
+      { kind: "asset", ref: "asset:b", case_id: "b", version: "r2", label: "Reserve in person" },
+      { kind: "asset", ref: "asset:a", case_id: "a", version: "r1", label: "Reserve online" },
+    ],
+  };
+  await page.reload();
+  const refs = page.getByRole("region", { name: "Chat references" });
+  await expect(refs.getByRole("listitem")).toHaveText(["CaseReserve online", "CaseReserve in person"], { timeout: 3000 });
+  await expect(refs.getByRole("button", { name: /Remove from chat.*Reserve online/ })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("Reuse groups adapted, directly reused and example-based drafts while preserving each source", async ({ page }) => {
+  const { history } = await openBatch(page, "en");
+  for (const [position, action, label] of [[1, "modify", "修改参考 · LIB-02"], [2, "reuse", "复用 · LIB-03"]] as const) {
+    const locator = "asset:source-" + position;
+    history[position].ref = "plan-" + position;
+    history[position].snapshot.source_refs = [{ label, locator, excerpt: JSON.stringify({ source_key: locator, action }) }];
+  }
+  history[5].snapshot.reference_cases!.push({ ref: "asset:next", version: "r2", label: "LIB-04" });
+  await page.reload();
+  const review = page.locator(".task-result-cases");
+  await review.getByRole("button", { name: /Reuse.*3/ }).click();
+  const rows = review.locator("summary[data-review-item]");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.locator('[data-source="adapted"]')).toHaveText("Adapted");
+  await expect(rows.locator('[data-source="reuse"]')).toHaveText("Reused");
+  await expect(rows.locator('[data-source="examples"]')).toHaveText("From examples");
+  const examples = rows.filter({ hasText: "From examples" }).locator(".task-source-document");
+  await expect(examples).toHaveText("2 reference cases");
+  await expect(examples).toHaveAttribute("title", /LIB-01.*LIB-04/);
 });

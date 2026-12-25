@@ -233,3 +233,39 @@ def test_comparison_receives_current_confirmation_separately_from_original_promp
     result = plan_reuse(request(1).confirmed_plan, "regression", [source()], complete,
                         "请先让我确认，不要自动纳入正式集合", assets_confirmed=confirmed)
     assert result["decisions"][0]["action"] == "reuse"
+
+
+@pytest.mark.parametrize(
+    "issue", [None, "missing", "ambiguous", "unpaired", "long", "another_header"]
+)
+def test_large_table_skips_model_only_with_complete_unambiguous_rows(tmp_path, issue):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["用例编号", "用例标题", "操作步骤", "预期结果", "标签"])
+    for n in range(100):
+        sheet.append([str(n), f"Read {n}", "Open\nRead", "Loaded\nVisible", "Catalog"])
+    if issue == "missing":
+        sheet["D43"] = None
+    if issue == "ambiguous":
+        sheet["E1"] = "Validation"
+    if issue == "unpaired":
+        sheet["D101"] = "Visible"
+    if issue == "long":
+        sheet["C101"] = "Open\nRead\nClose\nReopen\nRead"
+    if issue == "another_header":
+        sheet.append(["ID", "Title", "Steps", "Expected"])
+    path = tmp_path / "library.xlsx"
+    book.save(path)
+    blocks = parse_document(path, "")
+    provider = SimpleNamespace(complete=Mock(side_effect=TimeoutError))
+    organize_spreadsheet_cases(blocks, provider)
+    if issue:
+        assert provider.complete.call_count == len(blocks)
+        return
+    provider.complete.assert_not_called()
+    assert all("spreadsheet_rows" not in b.metadata for b in blocks)
+    assert all(b.metadata["case_organization"] == "standard" for b in blocks)
+    rows = [row for b in blocks for row in b.metadata["reference_cases"]]
+    assert [r["original_id"] for r in rows] == list(map(str, range(100)))
+    assert all(len(r["steps"]) == 2 for r in rows)
+    assert sum(len(b.metadata["case_import_rows"]) for b in blocks) == 100

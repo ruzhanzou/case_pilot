@@ -132,6 +132,11 @@ def _key(case, *, literal=False):
     )
 
 
+def reference_content(case):
+    """Exact executable content, independent of database IDs and evidence annotations."""
+    return case["title"], _key(case, literal=True)
+
+
 # Remove only explicit list labels. Digits in business data (0.5, 10:30,
 # order numbers), case, internal whitespace and punctuation can all be test inputs.
 _LIST_LABEL = re.compile(

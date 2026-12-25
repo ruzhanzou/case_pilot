@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from casepilot_agent.reuse import excel_case
+from casepilot_agent.reuse import HEADERS, excel_case, excel_header
 
 
 class CellCase(BaseModel):
@@ -53,6 +53,34 @@ owned_rows中明确为表头、说明、空白分隔或相邻批次用例延续�
 """
 
 
+def _complete_standard_table(group):
+    """Avoid overlapping model windows only when every data row is accounted for."""
+    if len(group) < 2:
+        return False
+    first = group[0].metadata["spreadsheet_rows"][0]
+    headers = list(first["cells"].values())
+    if not excel_header(headers):
+        return False
+    normalized = [re.sub(r"[\s_\-]+", "", value).lower() for value in headers]
+    if any(sum(name in aliases for name in normalized) > 1 for aliases in HEADERS.values()):
+        return False
+    for index, block in enumerate(group):
+        rows = block.metadata["spreadsheet_rows"][1 if index == 0 else 0:]
+        cases = block.metadata.get("reference_cases", [])
+        if [case["row"] for case in cases] != [row["row"] for row in rows]:
+            return False
+        # The parser collapses long procedures to one multiline pair. Leave
+        # these and incomplete pairings to the layout-aware path.
+        if any(
+            len(step[field].splitlines()) != 1
+            for case in cases
+            for step in case["steps"]
+            for field in ("action", "expected")
+        ):
+            return False
+    return True
+
+
 def organize_spreadsheet_cases(blocks, provider, *, model_id="auto", concurrency=2):
     """Organize bounded overlapping windows without changing document text.
 
@@ -66,6 +94,11 @@ def organize_spreadsheet_cases(blocks, provider, *, model_id="auto", concurrency
 
     jobs = []
     for sheet, group in sheets.items():
+        if _complete_standard_table(group):
+            for block in group:
+                block.metadata.pop("spreadsheet_rows")
+                block.metadata["case_organization"] = "standard"
+            continue
         for index, block in enumerate(group):
             context = group[max(0, index - 1) : index + 2]
             rows = [row for neighbor in context for row in neighbor.metadata["spreadsheet_rows"]]

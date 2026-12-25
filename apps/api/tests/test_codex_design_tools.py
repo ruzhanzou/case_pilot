@@ -248,3 +248,94 @@ async def test_freeform_reuses_only_a_published_pack_read_this_turn(sandbox, mon
     generated = await post(send, {"content": "基于刚确认的需求补充用例"})
     assert generated["action"]["context_pack_version"] == 1
     assert not (await client.get(f"/collections/{cid}/test-cases")).json()
+
+
+async def test_search_shortcut_resolves_named_collection_before_asset_query(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    client, post, current, other, wid = sandbox
+    for cid in (current, other):
+        await post(f"/collections/{cid}/test-cases", {
+            "title": "Notify the next reader", "case_type": "Functional",
+            "steps": [{"action": "Return a book", "expected": "Notification delivered"}],
+        })
+    observed = []
+
+    def search(text, call):
+        result = _tool(call, "query_collections", "lookup", search="Review B")
+        observed.append(result.get("collections"))
+        if observed[-1]:
+            rows = _tool(call, "query_assets", "read", scope="space", search="Notify",
+                         collection_ids=[observed[-1][0]["id"]])
+            observed.append([row["ref"] for row in rows["cases"]])
+        return dict(kind="answer", message="Reviewed", effect="read", receipt_ids=[])
+
+    attach_server(monkeypatch, search)
+    turn = await post(f"/conversations/{wid}/messages", {
+        "content": "Find Notify in Review B", "workbench_action": "search",
+    })
+    saved = (await client.get(f"/collections/{other}/test-cases")).json()
+    assert observed == [[{"id": other, "name": "Review B"}], ["asset:" + saved[0]["id"]]]
+    assert (await client.get(f"/conversations/{wid}")).json()["collection_id"] == current
+    assert turn["action"] == {"type": "case_query", "count": 1}
+    query = turn["assistant_message"]["metadata"]["case_query"]
+    assert [row["ref"] for row in query["matches"]] == observed[1]
+    assert len(query["receipt_ids"]) == 1
+
+    def ambiguous(text, call):
+        _tool(call, "query_collections", "lookup", search="Review")
+        return dict(kind="answer", message="Which collection?", effect="read", receipt_ids=[])
+
+    attach_server(monkeypatch, ambiguous)
+    answer = await post(f"/conversations/{wid}/messages", {
+        "content": "Find Notify in Review", "workbench_action": "search",
+    })
+    assert "case_query" not in answer["assistant_message"]["metadata"]
+
+
+async def test_reference_batch_binds_each_draft_to_its_selected_base(
+    sandbox, monkeypatch,  # noqa: F811
+):
+    client, post, current, other, wid = sandbox
+    originals = {}
+    for title in ("Reserve", "Renew"):
+        originals[title] = await post(f"/collections/{other}/test-cases", {
+            "title": title, "module": "Books", "case_type": "Functional",
+            "steps": [{"action": title, "expected": "Success"}],
+        })
+
+    def generate(text, call):
+        found = _tool(call, "query_assets", "read", scope="space", collection_ids=[other])
+        refs = {row["snapshot"]["title"]: row["ref"] for row in found["cases"]}
+        sources = [{"ref": row["ref"], "version": row["version"]} for row in found["cases"]]
+        selected = _tool(call, "select_assets", "select", base_version=0, sources=sources)
+        assert selected["status"] == "completed"
+        rows = [
+            dict(title=title, base_case_ref=refs[title], module="Books", case_type="Functional",
+                 priority="P1", tags=[], preconditions=[], test_point=title,
+                 steps=[dict(action=title, expected=expected, evidence_ids=["REQ-1"])])
+            for title, expected in [("Reserve", "Success"), ("Renew", "Rejected")]
+        ]
+        invalid = [{**rows[0], "base_case_ref": "asset:unknown"}, rows[1]]
+        result = _tool(call, "stage_case_drafts", "invalid", reference=True,
+                       cases=invalid, review_notes=[])
+        assert result["error_code"] == "invalid_base_case_ref"
+        return _final(_tool(call, "stage_case_drafts", "stage", reference=True,
+                            cases=rows, review_notes=[]))
+
+    attach_server(monkeypatch, generate)
+    turn = await post(f"/conversations/{wid}/messages", {
+        "content": "Reuse Reserve with Success, adapt Renew to expect Rejected.",
+    })
+    assert turn["action"]["type"] == "generation"
+    approved = (await client.get(f"/conversations/{wid}")).json()
+    assert len(approved["candidates"]) == 2
+    for item in approved["candidates"]:
+        snapshot = item["snapshot"]
+        source = originals[snapshot["title"]]
+        assert snapshot["reference_cases"] == [{
+            "ref": "asset:" + source["id"], "version": source["current_revision_id"],
+            "label": source["title"],
+            "action": "reuse" if source["title"] == "Reserve" else "modify",
+        }]
+    assert not (await client.get(f"/collections/{current}/test-cases")).json()

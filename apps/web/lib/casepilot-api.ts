@@ -305,7 +305,8 @@ export type AgentTestCaseDraft = {
   coverage_report_id?: string;
   context_pack_version?: number;
   reference_excel?: boolean;
-  reference_cases?: {ref: string; version: string; label: string}[];
+  excel_action?: "new" | "reuse" | "modify";
+  reference_cases?: {ref: string; version: string; label: string; action?: "modify" | "reuse"}[];
   test_point_ids?: string[];
   id: string;
   title: string;

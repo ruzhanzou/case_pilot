@@ -16,7 +16,7 @@ import { CaseFilterBar } from "@/components/case-filter-bar";
 import { emptyCaseFilters } from "@/lib/case-filters";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { filterWorkbenchCases, workbenchPlaylistCases } from "@/lib/workbench-case-list";
-import { workspaceAdoptions, candidateOrigin, candidateStage, formalCaseOrigin, formalCaseStage, filterCaseTags, type CaseTagFilter } from "@/lib/workspace-case-tags";
+import { workspaceAdoptions, candidateReviewInfo, candidateStage, formalCaseOrigin, formalCaseStage, filterCaseTags, type CaseTagFilter } from "@/lib/workspace-case-tags";
 import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
 import { AdoptionActions } from "@/components/adoption-actions";
 import { CandidateAIReview } from "@/components/candidate-ai-review";
@@ -183,7 +183,7 @@ import { useStickToBottom } from "use-stick-to-bottom";
 
 // Typing in the composer should not rebuild unchanged case labels and source details.
 const CaseRowSummary = memo(function CaseRowSummary({
-  testCase, candidate, adopted, workspace, sharedModule, point, stage, origin,
+  testCase, candidate, adopted, workspace, sharedModule, point, stage, origin, source,
 }: ComponentProps<typeof CaseTags> & {
   testCase: TestCaseDto;
   candidate?: WorkspaceCandidateDto;
@@ -201,7 +201,7 @@ const CaseRowSummary = memo(function CaseRowSummary({
       <span className="case-row-title">
         <strong title={testCase.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
       </span>
-      <CaseTags stage={stage} origin={origin} />
+      <CaseTags stage={stage} origin={origin} source={source} />
       {pointRow?.ref.startsWith("codex-") &&
         <DraftPoint compact candidate={pointRow} point={point} />}
       {(!codex || !sharedModule) && <span className="case-row-meta">
@@ -706,10 +706,10 @@ export function CaseWorkbench({
   const listTags = (item: TestCaseDto) => {
     const stage = listStage(item);
     const adopted = adoptedDrafts.get(item.id);
-    const origin = stage !== "adopted" ? undefined : adopted
-      ? candidateOrigin(adopted, workspace)
-      : formalCaseOrigin(item, sourceProvenance[item.id]);
-    return { stage, origin };
+    if (stage !== "adopted") return { stage };
+    if (!adopted) return { stage, origin: formalCaseOrigin(item, sourceProvenance[item.id]) };
+    const { origin, source } = candidateReviewInfo(adopted, workspace);
+    return { stage, origin, source: source === "examples" || source === "excel" ? source : undefined };
   };
   const searchedCases = useMemo(() => filterWorkbenchCases(
     visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints, draftNumbers,
@@ -3955,7 +3955,9 @@ export function CaseWorkbench({
             "当前模型不支持图片，请切换支持图片的模型或移除图片附件后发送。",
           )}</p>}
           {workspace?.collection_id === selectedCollection.id && !scopeTransition && !loading &&
-            (!conversationId || workspace.id === conversationId) && <ChatReferences targets={selectedTargets} cases={cases} candidates={candidates} draftNumbers={draftNumbers}
+            (!conversationId || workspace.id === conversationId) && <ChatReferences targets={selectedTargets}
+              selection={acknowledgedSelection?.active_collection_id === selectedCollection.id ? acknowledgedSelection : null}
+              cases={cases} candidates={candidates} draftNumbers={draftNumbers}
               pending={selectionSync.pending} disabled={conversationRunning || candidateSaving}
               onKeepDrafts={codexThread && mixedReferences && !selectionPending && !savingContext
                 ? () => void selectPins(selectedDraftPins) : undefined}

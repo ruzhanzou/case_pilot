@@ -2,14 +2,16 @@
 
 import { MessagesSquare, X } from "lucide-react";
 import type { ConversationTarget, TestCaseDto, WorkspaceCandidateDto } from "@/lib/casepilot-api";
+import type { WorkbenchSelection } from "@/lib/workbench-selection";
 import type { RewriteSelection } from "@/lib/rewrite-selection";
 import { useI18n } from "@/lib/i18n";
 import styles from "./chat-references.module.css";
 
 type Reference = { key: string; code: string; title: string; target: ConversationTarget };
 
-export function ChatReferences({ targets, cases, candidates, draftNumbers, disabled, pending, onRemove, onClear, onKeepDrafts }: {
+export function ChatReferences({ targets, selection, cases, candidates, draftNumbers, disabled, pending, onRemove, onClear, onKeepDrafts }: {
   targets: RewriteSelection[];
+  selection: WorkbenchSelection | null;
   cases: TestCaseDto[];
   candidates: WorkspaceCandidateDto[];
   draftNumbers: Map<string, number>;
@@ -24,6 +26,8 @@ export function ChatReferences({ targets, cases, candidates, draftNumbers, disab
 
   // The server may group many IDs in one target. Keep its versioned selection
   // authoritative, but let the user remove a single member, even outside a filter.
+  // Cross-collection references have no row in the destination collection.
+  const labels = new Map(selection?.items.map(item => [item.ref, item.label]));
   const formal = new Map(cases.map(row => [row.id, row]));
   const drafts = new Map(candidates.map(row => [row.ref, row]));
   const refs = new Map<string, Reference>();
@@ -40,7 +44,7 @@ export function ChatReferences({ targets, cases, candidates, draftNumbers, disab
       const row = formal.get(id);
       const key = "asset:" + id;
       refs.set(key, { key, code: row?.case_key ?? pick("Case", "正式用例"),
-        title: row?.title ?? fallback, target: { kind: "case", case_ids: [id] } });
+        title: row?.title ?? labels.get(key) ?? fallback, target: { kind: "case", case_ids: [id] } });
     }
     for (const ref of aliases) {
       const row = drafts.get(ref);

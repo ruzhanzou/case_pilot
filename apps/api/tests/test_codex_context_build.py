@@ -906,3 +906,59 @@ async def test_first_design_uses_supplied_pack_without_redundant_reads(
     assert "stage_case_drafts" in tools
     assert "rule_ids" in instructions and "read_test_points" not in instructions
     assert "REQ-1" in instructions and "goal and answers" in instructions
+
+
+@pytest.mark.asyncio
+async def test_excel_mixed_batch_uses_verified_rows(sandbox, monkeypatch, tmp_path):  # noqa: F811
+    c, post, cid, _, wid = sandbox
+    for cfg in (get_settings(), tasks.settings):
+        monkeypatch.setattr(cfg, "knowledge_storage_path", str(tmp_path))
+    path = f"/conversations/{wid}"
+    book = Workbook()
+    book.active.title = "Catalog"
+    book.active.append(["ID", "Title", "Module", "Steps", "Expected"])
+    for i in range(1, 101):
+        book.active.append([f"B{i}", f"Read {i}", "Books", f"1. Open {i}", "1. Page appears"])
+    book.active.append(["B100", "Other", "Books", "Open another", "No page"])
+    buf = BytesIO()
+    book.save(buf)
+    upload = await c.post(path + "/attachments", files=[
+        ("files", ("catalog.xlsx", buf.getvalue(), "application/octet-stream")),
+    ])
+    assert tasks.index_knowledge_source.run(upload.json()["source"]["id"])["status"] == "ready"
+    seen = []
+
+    def respond(text, call):
+        read = call(dict(tool="read_attachment_evidence", callId="r", arguments={
+            "excel_case_ids": ["B1", "B98", "B100", "absent"],
+        }))
+        seen.append(read)
+        if "excel_cases" not in read:
+            return dict(kind="answer", message="No cases", effect="read", receipt_ids=[])
+        reuse = {"reuse_excel_id": "B1"}
+        edited = dict(draft("Read 98"), base_excel_id="B98", test_point="Restricted book")
+        edited["steps"] = [dict(action="Open 98", expected="Access denied", evidence_ids=["REQ-1"])]
+        new = dict(draft("Search by publisher"), independent=True, test_point="Search")
+        args = dict(cases=[reuse, edited, new], review_notes=[])
+        for key in ["absent", "B99", "B100"]:
+            bad = dict(args, cases=[{"reuse_excel_id": key}, edited, new])
+            rejected = call(dict(tool="stage_case_drafts", arguments=bad, callId=key))
+            assert rejected.get("error_code") == "invalid_excel_case_id", rejected
+        staged = call(dict(tool="stage_case_drafts", arguments=args, callId="ok"))
+        seen.append(staged)
+        return dict(kind="action", message="Review", effect="prepare", receipt_ids=[])
+
+    attach_server(monkeypatch, respond)
+    await post(path + "/messages", dict(content="Reuse B1, restrict B98, add publisher search.",
+                                        workbench_action="reference_excel", requested_case_count=3))
+    assert set(seen[0].get("excel_cases", {})) == {"B1", "B98"}, seen
+    assert seen[1]["status"] == "staged", seen
+    saved = (await c.get(path)).json()["candidates"]
+    original, changed, fresh = [item["snapshot"] for item in saved]
+    assert [s["excel_action"] for s in (original, changed, fresh)] == ["reuse", "modify", "new"]
+    assert original["steps"] == [{"action": "Open 1", "expected": "Page appears"}]
+    assert original["step_evidence_ids"] == [[original["excel_reference_id"]]]
+    assert changed["step_evidence_ids"] == [["REQ-1"]]
+    assert "B98" in changed["source_refs"][-1]["locator"]
+    assert "excel_reference_id" not in fresh and not fresh.get("reference_excel")
+    assert not (await c.get(f"/collections/{cid}/test-cases")).json()

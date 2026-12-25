@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from casepilot_agent.contracts import SourceRef
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import load_only
 
 from casepilot_api.collection_references import assert_reference_binding
@@ -38,11 +38,25 @@ def _digest(text):
     return sha256(text.encode("utf-8")).hexdigest()
 
 
+def _excel_case(row):
+    """Use the same list-marker semantics as the Excel import preview."""
+    def clean(value):
+        return re.sub(r"^(?:\d+[.)、]|[-*•])\s*", "", value.strip()).strip()
+
+    return {
+        "title": row["title"], "module": row.get("module") or "未分类",
+        "priority": row["priority"], "case_type": row["case_type"], "tags": [],
+        "preconditions": [clean(text) for text in row["preconditions"]],
+        "steps": [{k: clean(step[k]) for k in ("action", "expected")} for step in row["steps"]],
+    }
+
+
 class CodexEvidence:
     def __init__(self, bridge):
         self.bridge = bridge
         self.refs = {}
         self.spans = {}
+        self.excel_cases = {}
         self._pages = {}
         self._parent_offsets = {}
         self._advances = defaultdict(dict)
@@ -138,6 +152,8 @@ class CodexEvidence:
         excel_mode = action == "reference_excel" or (
             action == "build_context" and payload.context_mode == "excel"
         )
+        if action == "reference_excel" and "excel_case_ids" in args:
+            return self._read_cases(args, metadata)
         page = self._page(args, metadata)
         if page is None:
             return {
@@ -196,6 +212,79 @@ class CodexEvidence:
             "resume_positions": positions,
             "warnings": warnings, "precedence": "none; report conflicting or missing evidence",
         }
+
+    def _read_cases(self, args, metadata):
+        """Resolve exact workbook IDs in one bounded query, never by title similarity."""
+        keys = args["excel_case_ids"]
+        if (set(args) != {"excel_case_ids"} or not isinstance(keys, list)
+                or not 1 <= len(keys) <= _MAX_PER_READ
+                or not all(isinstance(k, str) and 0 < len(k.strip()) <= 100 for k in keys)):
+            return {"error_code": "invalid_evidence_query"}
+        bridge = self.bridge
+        sheets = [key for key, (_, doc) in metadata.items()
+                  if doc["name"].lower().endswith((".xls", ".xlsx"))]
+        rows = KnowledgeChunk.chunk_metadata["reference_cases"]
+        limit = 48
+        chunks = bridge.db.execute(select(
+            KnowledgeChunk.id, KnowledgeChunk.document_id, KnowledgeChunk.source_id,
+            KnowledgeChunk.content, KnowledgeChunk.locator, rows.label("cases"),
+            KnowledgeChunk.chunk_metadata["sheet"].astext.label("sheet"),
+        ).where(
+            KnowledgeChunk.space_id == bridge.conversation.space_id,
+            KnowledgeChunk.document_id.in_(sheets), KnowledgeChunk.chunk_type == "parent",
+            or_(*(rows.contains([{"original_id": k}]) for k in set(keys))),
+        ).limit(limit + 1)).all()
+        if len(chunks) > limit:
+            return {"error_code": "excel_scope_too_large"}
+        matches = defaultdict(dict)
+        for chunk in chunks:
+            for row in chunk.cases:
+                code = row.get("original_id")
+                if code in keys:
+                    # Adjacent parent chunks share metadata for a whole block.
+                    matches[code].setdefault((chunk.document_id, chunk.sheet, row["row"]),
+                                             (row, []))[1].append(chunk)
+        result = {}
+        for code in dict.fromkeys(keys):
+            if len(matches[code]) != 1:
+                continue
+            row, parents = next(iter(matches[code].values()))
+            for chunk in parents:
+                line = re.search(rf"^\| {row['row']} \| .+$", chunk.content, re.MULTILINE)
+                if line and code in line.group():
+                    break
+            else:
+                continue
+            if len(line.group()) > _MAX_SPAN:
+                continue
+            source, doc = metadata[chunk.document_id]
+            if str(chunk.source_id) != source["source_id"]:
+                raise HTTPException(409, "reference_context_changed")
+            manifest = {
+                "chunk_id": str(chunk.id), "document_id": doc["id"],
+                "document_version": doc["version"], "source_id": source["source_id"],
+                "source_revision": source["source_revision"],
+                "collection_reference_version": bridge.reference_binding["collection_version"],
+                "text_digest": _digest(chunk.content), "start": line.start(), "end": line.end(),
+                "locator": chunk.locator, "excel_row": row["row"],
+                "excel_digest": _digest(json.dumps(row, sort_keys=True)),
+            }
+            key = "E-" + _digest(json.dumps(manifest, sort_keys=True))[:32]
+            if key not in self.refs and len(self.refs) >= _MAX_PER_TURN:
+                break
+            locator = f"Sheet {chunk.sheet}，行 {row['row']} / {code}"
+            self.spans[key] = manifest
+            self.refs[key] = SourceRef(
+                source_id=source["source_id"], document_id=doc["id"], chunk_id=str(chunk.id),
+                label=doc["name"][:300], locator=locator, excerpt=line.group(),
+            )
+            case = _excel_case(row)
+            self.excel_cases[code] = (key, case)
+            result[code] = {**case, "evidence_id": key, "locator": locator}
+        assert_reference_binding(bridge.db, bridge.account, bridge.conversation,
+                                 bridge.reference_binding, lock=False)
+        return {"excel_cases": result, "unresolved": [k for k in keys if k not in result],
+                "remaining_excerpts": _MAX_PER_TURN - len(self.refs), "incomplete": True}
 
     def _read_page(self, page, metadata, parents, excel_mode):
         bridge = self.bridge
@@ -336,4 +425,10 @@ def assert_codex_evidence_spans(db, space_id, spans, *, lock=False):
                 or str(chunk.source_id) != span["source_id"] or chunk.locator != span["locator"]
                 or _digest(chunk.content) != span["text_digest"]
                 or not 0 <= span["start"] < span["end"] <= len(chunk.content)):
+            raise HTTPException(409, "reference_context_changed")
+        if "excel_digest" in span and not any(
+            row["row"] == span["excel_row"]
+            and _digest(json.dumps(row, sort_keys=True)) == span["excel_digest"]
+            for row in chunk.chunk_metadata.get("reference_cases", [])
+        ):
             raise HTTPException(409, "reference_context_changed")

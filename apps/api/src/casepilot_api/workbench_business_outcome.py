@@ -111,12 +111,16 @@ def case_query_metadata(result, sections, collection_id, requested_action):
                     and final.kind == "answer")):
         return None
     # A lookup made while preparing a change (even a rejected one) is incidental.
-    if any(item["tool"] not in {
+    lookup_tools = {
         "query_assets", "query_candidates", "search_case_assets", "get_case_asset",
         "get_workspace_context", "outline_work", "load_workbench_skill",
-    } for item in result.tool_results):
+    }
+    if requested_action == "search":
+        lookup_tools.add("query_collections")
+    if any(item["tool"] not in lookup_tools for item in result.tool_results):
         return None
-    reads = sections["read_results"]
+    # Resolving a collection name is not a case result or an empty case search.
+    reads = [read for read in sections["read_results"] if read["kind"] == "cases"]
     if not reads:
         return None
     matches = {}

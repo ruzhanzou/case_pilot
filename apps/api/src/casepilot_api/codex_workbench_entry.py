@@ -163,7 +163,13 @@ _CHAT_PREVIEW = """
 上述规则仅适用于聊天预览，正式候选仍须按证据和集合范围校验。不要把查询、只选已有用例、
 对已有用例的修改、执行或普通问答变成新用例设计。
 """
-_INSTRUCTIONS = _BASE + _CATALOG + _READ + _EVIDENCE + _COVERAGE + _REVISE + """
+_CASE_BASE = """
+For explicit per-case reuse or adaptation use reference=true and set each case's
+base_case_ref to the corresponding selected asset ref in stage_case_drafts. Preserve
+title, preconditions, actions and expectations verbatim for direct reuse. Omit
+base_case_ref for style examples and independent new scenarios. Never alter originals.
+"""
+_INSTRUCTIONS = _CASE_BASE + _BASE + _CATALOG + _READ + _EVIDENCE + _COVERAGE + _REVISE + """
 For multi-step requests outline_work once before starting. Only declare public steps,
 never internal reasoning. Use load_workbench_skill for relevant design guidance.
 For Excel examples read_attachment_evidence, then reference=true and put the returned
@@ -184,19 +190,32 @@ _SHORTCUTS = {
     ),
     "generate": _EVIDENCE + _GENERATE,
     "reference_excel": _EVIDENCE + _GENERATE + """
-Use read_attachment_evidence to read the attached Excel examples. Use their format and
-coverage as references. Set excel_reference_id on each case to a returned Excel
-evidence_id. For each expectation cite REQ-1 for current user rules or the actual supporting
-specification in evidence_ids. Never cite a style example as proof of an expected result.
-No case selection is required. Do not copy cases.
+When given Excel case numbers, FIRST call read_attachment_evidence with excel_case_ids
+alone (up to 6 IDs together per call). Only use rows in excel_cases. Never guess an ID.
+In stage_case_drafts.cases use one of the following for each requested case:
+- Explicit unchanged reuse: {"reuse_excel_id":"the original case number"} alone.
+  The server supplies the original steps and evidence. Do not transcribe them.
+- Adaptation: supply the full revised case with base_excel_id set to the original case
+  number. Omit excel_reference_id. Cite REQ-1 for user changes.
+- Independent new scenario in a mixed batch: full case with independent=true and no
+  Excel ID. Cite the actual user requirement, not a style example.
+- Style examples only: read excerpts and set excel_reference_id to the returned Excel
+  evidence_id on each case. Never copy a case unless explicitly requested.
+No selection is required. Use one batch and preserve the user's order.
 """,
-    "search": _READ,
+    "search": _READ + """
+For an explicitly named collection, first resolve its exact name via
+query_collections(search=...). Use query_assets(scope="space", collection_ids=[id])
+for that collection only. If no unique match is found, ask for clarification. Do not
+substitute the current collection, infer an ID from history or report a different
+collection as empty. For selected items keep scope=selection.
+""",
     "coverage": _READ + _EVIDENCE + _COVERAGE,
     "fill_gaps": _GENERATE + _EVIDENCE + """
 The user confirmed the entire coverage gap list. Submit exactly one case for each
 missing or partial point, with each matching gap ID exactly once in case order.
 """,
-    "reference": _READ + _GENERATE + _EVIDENCE,
+    "reference": _READ + _GENERATE + _EVIDENCE + _CASE_BASE,
     "rewrite": _REVISE + _EVIDENCE,
     "regenerate": _REVISE + _EVIDENCE,
 }
@@ -388,7 +407,9 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     if action and not builder:
         # A UI shortcut is an explicit scope. Never expose unrelated writes or tools.
         allowed = {"get_workspace_context", "query_assets", "search_case_assets", "get_case_asset"}
-        if action != "search":
+        if action == "search":
+            allowed.add("query_collections")
+        else:
             allowed.update({
                 "load_workbench_skill", "read_attachment_evidence", "inspect_screenshot",
                 "search_internal_knowledge", "query_candidates", "read_test_points", "read_context",

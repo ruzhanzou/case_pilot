@@ -30,10 +30,18 @@ function referenceOrigin(item: Pick<TestCaseDto, "source_refs">): CaseOrigin | u
   return origin;
 }
 
+export function baseCaseAction(snapshot: WorkspaceCandidateDto["snapshot"]) {
+  if (snapshot.reference_excel && snapshot.excel_action !== "new") return snapshot.excel_action;
+  const refs = snapshot.reference_cases;
+  if (!snapshot.reference_excel && refs?.length === 1 && refs[0].ref.startsWith("asset:")) return refs[0].action;
+}
+
 export function candidateOrigin(candidate: WorkspaceCandidateDto, conversation?: ConversationDto | null): CaseOrigin | undefined {
   if (candidate.status !== "candidate" && candidate.status !== "incorporated") return;
   if (candidate.ref.startsWith("upload-")) return "import";
   const { snapshot } = candidate;
+  if (snapshot.excel_action === "new") return "generate";
+  if (baseCaseAction(snapshot) === "modify") return "adapted";
   if (snapshot.reference_excel || snapshot.reference_cases?.length) return "reuse";
   // Codex records references in the snapshot. Its source excerpts can contain
   // arbitrary user content, and point IDs restart independently in each batch.
@@ -75,8 +83,9 @@ export function candidateReviewInfo(candidate: WorkspaceCandidateDto, conversati
   stage?: CaseStage; origin?: CaseOrigin; source?: ReviewSource;
 } {
   const origin = candidateOrigin(candidate, conversation);
-  const source = origin === "reuse" && candidate.snapshot.reference_excel ? "excel"
-    : origin === "reuse" && candidate.snapshot.reference_cases?.length ? "examples" : origin;
+  const source = origin === "reuse" && candidate.snapshot.reference_excel && !baseCaseAction(candidate.snapshot) ? "excel"
+    : origin === "reuse" && candidate.snapshot.reference_cases?.length && baseCaseAction(candidate.snapshot) !== "reuse"
+      ? "examples" : origin;
   const stage = candidate.status === "incorporated" ? "adopted"
     : origin === "import" ? undefined : origin === "adapted" ? "reuse" : origin;
   return { origin, stage, source };

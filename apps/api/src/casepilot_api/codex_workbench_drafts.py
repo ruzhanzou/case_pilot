@@ -31,6 +31,7 @@ from casepilot_api.codex_workflow import (
     CoverageSession,
     batch_duplicate_error,
     duplicate_titles,
+    reference_content,
     workflow,
 )
 from casepilot_api.collection_references import assert_reference_binding
@@ -82,6 +83,7 @@ class CodexCaseDrafts:
         self.observed_asset_coverage = {}
         self.coverage = CoverageSession(bridge)
         self.reference_rows = {}
+        self.reference_snapshots = {}
         self.pack = None
         self.pack_version = getattr(getattr(bridge, "payload", None), "context_pack_version", None)
         self.design = None
@@ -208,6 +210,11 @@ class CodexCaseDrafts:
             "Cite returned evidence_id only for supported expectations. Do not cite REQ-1 "
             "for a rule found only in a reference. Flag gaps and ask about conflicts.",
             {"type": "object", "properties": {
+                **({"excel_case_ids": {
+                    "type": "array", "items": {"type": "string", "maxLength": 100},
+                    "minItems": 1, "maxItems": 6,
+                    "description": "Read 1–6 exact original case IDs together. Pass alone.",
+                }} if self.action == "reference_excel" else {}),
                 "query": {
                     "type": "string", "maxLength": 100,
                     "description": "One contiguous phrase from the question, never a keyword "
@@ -240,6 +247,23 @@ class CodexCaseDrafts:
             item["required"].append("rule_ids")
         elif not self.action and self.bridge.conversation.context.get("context_build_enabled"):
             item["properties"]["rule_ids"] = rule_ids_schema(None)
+        if self.action in (None, "reference"):
+            item["properties"]["base_case_ref"] = {
+                "type": "string", "pattern": "^asset:", "maxLength": 100,
+                "description": "逐条复用或改写时，填写本条对应的已选正式用例 ref（asset:…）。"
+                               "参考写法或新增独立场景时省略。",
+            }
+        if self.action == "reference_excel":
+            item["properties"].update({
+                "base_excel_id": {"type": "string", "description": "改写对应的原表用例编号"},
+                "independent": {"type": "boolean", "description": "仅混合批次中的全新用例"},
+            })
+            if allowed is None:
+                cases = schema["properties"]["cases"]
+                cases["items"] = {"anyOf": [cases["items"], {
+                    "type": "object", "properties": {"reuse_excel_id": {"type": "string"}},
+                    "required": ["reuse_excel_id"], "additionalProperties": False,
+                }]}
         if self.action in (None, "reference_excel"):
             item["properties"]["excel_reference_id"] = {
                 "type": "string", "pattern": "^E-[a-f0-9]{32}$",
@@ -356,6 +380,7 @@ class CodexCaseDrafts:
         for row in rows:
             if row.get("snapshot", {}).get("steps") and not row.get("snapshot_truncated"):
                 self.reference_rows[row["ref"]] = row["version"]
+                self.reference_snapshots[row["ref"]] = row["snapshot"]
         for row in rows[:12]:
             ref = row.get("ref")
             if not isinstance(ref, str) or not ref.startswith(("asset:", "candidate:")):
@@ -492,12 +517,45 @@ class CodexCaseDrafts:
         rows = args.get("cases")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return {"error_code": "generation_output_invalid"}
-        points, examples, rule_links = [], [], []
+        points, examples, rule_links, bases = [], [], [], []
+        selected = (selection_state(self.bridge.conversation) or {}).get("items", [])
+        allowed_bases = {item["ref"] for item in selected if item["ref"].startswith("asset:")}
         allowed = (self.pack or {}).get("review", {}).get("verified_rule_ids")
         excel_refs = self.excel_refs()
+        excel_bases = []
         args["cases"] = []
         for row in rows:
             case = dict(row)
+            code = case.pop("base_excel_id", None)
+            copy_id = case.pop("reuse_excel_id", None)
+            independent = case.pop("independent", False)
+            if (type(independent) is not bool
+                    or sum([code is not None, copy_id is not None, independent]) > 1):
+                return {"error_code": "invalid_excel_case_id"}
+            if copy_id is not None:
+                if case:
+                    return {"error_code": "reuse_excel_id_must_be_standalone"}
+                code = copy_id
+            if code is not None:
+                if (self.mode != "reference_excel" or not isinstance(code, str)
+                        or code not in self.evidence.excel_cases):
+                    return {"error_code": "invalid_excel_case_id"}
+                key, original = self.evidence.excel_cases[code]
+                if copy_id is not None:
+                    case = deepcopy(original)
+                    case["test_point"] = original["title"]
+                    for step in case["steps"]:
+                        step["evidence_ids"] = [key] if step["expected"] else []
+                elif case.get("excel_reference_id", key) != key:
+                    return {"error_code": "invalid_excel_reference_id"}
+                case["excel_reference_id"] = key
+            excel_bases.append((code, independent))
+            base = case.pop("base_case_ref", None)
+            if base is not None and (
+                self.mode != "reference" or not isinstance(base, str) or base not in allowed_bases
+            ):
+                return {"error_code": "invalid_base_case_ref"}
+            bases.append(base)
             if allowed is not None:
                 links = case.pop("rule_ids", None)
                 if not valid_rule_ids(links, allowed):
@@ -535,9 +593,13 @@ class CodexCaseDrafts:
                                "Use priority P0, P1 or P2. No drafts saved.",
                 }
             return {"error_code": error.code}
-        return self._stage_result(result, points, examples, rule_links=rule_links)
+        return self._stage_result(result, points, examples, rule_links=rule_links,
+                                  bases=bases, excel_bases=excel_bases)
 
-    def _stage_result(self, result, points=None, examples=None, *, features=None, rule_links=None):
+    def _stage_result(
+        self, result, points=None, examples=None, *, features=None, rule_links=None, bases=None,
+        excel_bases=None,
+    ):
         if self.requested_count is not None and len(result.cases) != self.requested_count:
             return {
                 "error_code": "requested_case_count_mismatch",
@@ -577,8 +639,25 @@ class CodexCaseDrafts:
                     case_gaps.append(points_by_id.get(ids[0], {}).get("gap_id"))
                 if set(case_gaps) != set(self.gaps):
                     return {"error_code": "missing_or_invalid_gap_ids"}
+        if (excel_bases and any(independent for _, independent in excel_bases)
+                and (self.mode != "reference_excel" or not any(code for code, _ in excel_bases))):
+            return {"error_code": "cite_excel_reference_per_case"}
+        for snapshot, (code, independent) in zip(snapshots, excel_bases or [], strict=False):
+            if independent:
+                citations = {k for step in snapshot["step_evidence_ids"] for k in step}
+                if (snapshot.get("excel_reference_id") or citations & self.excel_refs()
+                        or any(reference_content(snapshot) == reference_content(original)
+                               for _, original in self.evidence.excel_cases.values())):
+                    return {"error_code": "independent_case_has_excel_source"}
+                snapshot.pop("reference_excel", None)
+                snapshot["excel_action"] = "new"
+            elif code:
+                _, original = self.evidence.excel_cases[code]
+                same = reference_content(snapshot) == reference_content(original)
+                snapshot["excel_action"] = "reuse" if same else "modify"
         if self.mode == "reference_excel" and any(
-            not snapshot.get("excel_reference_id")
+            snapshot.get("excel_action") != "new"
+            and not snapshot.get("excel_reference_id")
             and not (self.excel_refs() & {key for step in steps for key in step})
             for snapshot, steps in zip(snapshots, result.step_evidence_ids, strict=True)
         ):
@@ -603,9 +682,19 @@ class CodexCaseDrafts:
                     snapshot["test_point"] = point
         if self.mode == "reference":
             selected = selection_state(self.bridge.conversation)["items"]
-            for snapshot in snapshots:
+            sources = {row["ref"]: {k: row[k] for k in ("ref", "version", "label")}
+                       for row in selected}
+            for index, snapshot in enumerate(snapshots):
+                base = bases[index] if bases else None
+                if not base:
+                    snapshot["reference_cases"] = list(sources.values())
+                    continue
+                # The model identifies the base, never the verdict. Compare the exact
+                # observed revision after validation, without another catalog request.
+                original = self.reference_snapshots[base]
+                same = reference_content(snapshot) == reference_content(original)
                 snapshot["reference_cases"] = [
-                    {k: row[k] for k in ("ref", "version", "label")} for row in selected
+                    {**sources[base], "action": "reuse" if same else "modify"}
                 ]
         # A later edit may move a case to another module. Keep its original
         # functional scope attached to the reviewed point.

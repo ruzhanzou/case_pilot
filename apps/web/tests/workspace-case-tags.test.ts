@@ -151,3 +151,20 @@ test("only a matching receipt and formal revision allow selecting an adopted sna
   assert.equal(read().byCandidate.size, 0);
   assert.equal(read().adoptedDrafts.size, 0);
 });
+
+test("a verified base distinguishes exact reuse from adaptation before and after adoption", () => {
+  for (const [action, source] of [["modify", "adapted"], ["reuse", "reuse"]] as const) {
+    const candidate = { ...draft({ reference_cases: [{ ref: "asset:one", version: "v1", label: "Base", action }] }), ref: "codex-1" };
+    assert.deepEqual(candidateReviewInfo(candidate), { stage: "reuse", origin: source, source });
+    assert.deepEqual(candidateReviewInfo({ ...candidate, status: "incorporated" }), { stage: "adopted", origin: source, source });
+  }
+});
+
+test("individual Excel decisions survive adoption without relabelling template-only history", () => {
+  for (const [action, source, stage] of [["new", "generate", "generate"], ["reuse", "reuse", "reuse"], ["modify", "adapted", "reuse"]] as const) {
+    const row = { ...draft({ excel_action: action, reference_excel: action !== "new" }), ref: "codex-mixed" };
+    assert.deepEqual(candidateReviewInfo(row), { stage, source, origin: source });
+    assert.deepEqual(candidateReviewInfo({ ...row, status: "incorporated" }), { stage: "adopted", source, origin: source });
+  }
+  assert.equal(candidateReviewInfo(draft({ reference_excel: true })).source, "excel");
+});
