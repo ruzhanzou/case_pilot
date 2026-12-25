@@ -5,13 +5,16 @@ import { AccessTokenSettings } from "@/components/access-token-settings";
 import { CaseEditorDialog } from "@/components/case-editor-dialog";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { CaseImportDialog } from "@/components/case-import-dialog";
-import { CaseLibrary } from "@/components/case-library";
+import { QuickChat } from "@/components/quick-chat";
+import type { QuickHandoff, QuickKind, QuickScope } from "@/lib/quick-chat";
+import { submitQuickDraft } from "@/lib/quick-chat-submit";
+import { CaseLibrary, type CaseQuickFilters } from "@/components/case-library";
 import { landingWorkspaceEntry, workspaceDestination, type WorkspaceEntry } from "@/lib/workspace-tasks";
 import { CaseWorkbench } from "@/components/case-workbench";
 import { currentPreviewPlan, workspaceFlow } from "@/components/codex-workflow";
 import { CollectionEditorDialog } from "@/components/collection-editor-dialog";
 import { ConversationHistoryDrawer } from "@/components/conversation-history-drawer";
-import { ExecutionWorkspace } from "@/components/execution-workspace";
+import { ExecutionWorkspace, type TaskQuickFilters } from "@/components/execution-workspace";
 import { PlaylistManager } from "@/components/playlist-manager";
 import type { PlaylistSeed } from "@/components/playlist-picker";
 import { KnowledgeBase } from "@/components/knowledge-base";
@@ -71,6 +74,7 @@ import {
   ListChecks,
   LoaderCircle,
   LogOut,
+  MessageCircle,
   MessageSquarePlus,
   PencilLine,
   PlayCircle,
@@ -165,6 +169,21 @@ export function CaseManagementApp({
   const [loading, setLoading] = useState(true);
   const [savingRecords, setSavingRecords] = useState(false);
   const [error, setError] = useState("");
+  const [quickScope, setQuickScope] = useState<Partial<QuickScope>>();
+  const [openQuery, setOpenQuery] = useState<QuickKind>();
+  const [submittedCards, setSubmittedCards] = useState<Record<string, string>>({});
+  const [transfer, setTransfer] = useState<QuickHandoff>();
+  const [returnFilters, setReturnFilters] = useState<{
+    spaceId: string; cases?: CaseQuickFilters; tasks?: TaskQuickFilters; playlists?: string;
+  }>();
+  const caseFilters = useRef<CaseQuickFilters | undefined>(undefined);
+  const taskFilters = useRef<TaskQuickFilters | undefined>(undefined);
+  const playlistFilters = useRef<string | undefined>(undefined);
+  const restoredFilters = returnFilters?.spaceId === activeSpaceId ? returnFilters : undefined;
+  const publishQuickScope = useCallback((scope: Partial<QuickScope> | undefined) => {
+    setQuickScope(scope);
+    if (scope) setReturnFilters(undefined);
+  }, []);
   const [executionDirty, setExecutionDirty] = useState(false);
   const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -212,11 +231,37 @@ export function CaseManagementApp({
   };
   const startNewConversation = () => {
     if (!confirmDiscardPageChanges()) return;
+    setTransfer(undefined);
+    setOpenQuery(undefined);
     setComposerEpoch(current => current + 1);
     setLandingConversation(null);
     setWorkbenchMode("create");
     setPage("workbench");
   };
+
+  const openDraft = (draft: QuickHandoff) => {
+    if (draft.spaceId !== activeSpaceId) return;
+    const submitted = submittedCards[draft.id];
+    if (submitted) {
+      void openHistoryConversation({ id: submitted }).catch(caught => setError(caught.message));
+      return;
+    }
+    if (!confirmDiscardPageChanges()) return;
+    setReturnFilters({
+      spaceId: draft.spaceId, cases: draft.kind === "cases" ? caseFilters.current : undefined,
+      tasks: draft.kind === "tasks" ? taskFilters.current : undefined,
+      playlists: draft.kind === "playlists" ? playlistFilters.current : undefined,
+    });
+    setTransfer(old => old?.id === draft.id ? old : draft);
+    setError("");
+    setHistoryOpen(false);
+    setLandingConversation(null);
+    setComposerEpoch(epoch => epoch + 1);
+    setWorkbenchMode("create");
+    setPage("workbench");
+  };
+  const quickDraft = transfer?.spaceId === activeSpaceId && page === "workbench" &&
+    workbenchMode === "create" && !landingConversation ? transfer : undefined;
 
   const extension = typeof page === "object" ? extensions.pages.get(page.slug) : undefined;
   const extensionContext: ExtensionContext = {
@@ -298,7 +343,7 @@ export function CaseManagementApp({
     setPage("workbench");
     return true;
   }, []);
-  const handoffLandingWorkspace = (conversation: ConversationDto, current: () => boolean, entry: WorkspaceEntry) =>
+  const handoffLandingWorkspace = (conversation: ConversationDto, current: () => boolean, entry?: WorkspaceEntry) =>
     recoverLandingScope(conversation.id, current, () => adoptConversationScope(conversation, current, entry));
   const retryLandingWorkspace = () => {
     if (!landingScopeBlocked || !landingScope) return;
@@ -453,7 +498,10 @@ export function CaseManagementApp({
     let messageAccepted = false;
     let submittedDraftKey = landingDraftKey;
     try {
-      const conversation = landingConversation ?? await createConversation({
+      const prepared = quickDraft ? await submitQuickDraft(quickDraft, input.draft, requestIsCurrent, pick) : undefined;
+      if (quickDraft && !prepared) return;
+      if (!requestIsCurrent()) return;
+      const conversation = prepared?.conversation ?? landingConversation ?? await createConversation({
         spaceId: space.id,
         title: pick("New conversation", "新对话"),
       });
@@ -461,13 +509,28 @@ export function CaseManagementApp({
       if (conversation.space_id !== space.id) {
         throw new Error(pick("The conversation space changed. Reopen the conversation.", "对话所属空间已变化，请重新打开对话。"));
       }
-      if (!landingConversation) {
+      if (prepared?.proposed) {
+        messageAccepted = true;
+        toolPreferences.bindDraft(conversation.id);
+        setHistoryRevision(value => value + 1);
+        // A staged proposal lives in the conversation pane, including on narrow displays.
+        if (quickDraft) setSubmittedCards(cards => ({ ...cards, [quickDraft.id]: conversation.id }));
+        const opened = await handoffLandingWorkspace(conversation, requestIsCurrent);
+        if (!opened && requestIsCurrent()) setLandingConversation(conversation);
+        setTransfer(previous => previous?.id === quickDraft?.id ? undefined : previous);
+        return;
+      }
+      if (!landingConversation && !prepared) {
         toolPreferences.bindDraft(conversation.id);
         setLandingConversation(conversation);
       }
       submittedDraftKey = draftKeyFor(conversation.id);
       const turn = await sendConversationMessage(conversation.id, {
-        content: input.content,
+        content: prepared?.content ?? input.content,
+        targetCaseIds: prepared?.targetCaseIds,
+        selectionVersion: prepared?.selectionVersion,
+        targetScope: prepared?.targetCaseIds ? "selected" : undefined,
+        intentOverride: prepared?.intentOverride,
         modelId: input.modelId,
         generationStrategy: input.generationStrategy,
         preferExistingAssets: input.preferExistingAssets,
@@ -482,6 +545,12 @@ export function CaseManagementApp({
       }, input.observer);
       if (!requestIsCurrent()) return;
       messageAccepted = true;
+      if (prepared) {
+        if (quickDraft) setSubmittedCards(cards => ({ ...cards, [quickDraft.id]: conversation.id }));
+        toolPreferences.bindDraft(conversation.id);
+        setTransfer(undefined);
+        setLandingConversation(conversation);
+      }
       setLandingAction({ pendingMessage: null });
       setLandingConversation(current => current?.id === conversation.id
         ? {...current,
@@ -498,7 +567,8 @@ export function CaseManagementApp({
 
       setHistoryRevision((current) => current + 1);
 
-      const entry = landingWorkspaceEntry(refreshedConversation, turn);
+      const entry = landingWorkspaceEntry(refreshedConversation, turn) ??
+        (prepared && refreshedConversation.collection_id ? { view: "restore" as const } : undefined);
       if (entry) {
         await handoffLandingWorkspace(refreshedConversation, requestIsCurrent, entry);
         return;
@@ -552,7 +622,7 @@ export function CaseManagementApp({
       if (!requestIsCurrent()) {
         // The original composer has unmounted. Recover only the unsent text in
         // its own thread, without changing a new conversation or retrying.
-        if (!messageAccepted && input.draft) {
+        if (!quickDraft && !messageAccepted && input.draft) {
           try {
             const next = sessionStorage.getItem(submittedDraftKey);
             sessionStorage.setItem(submittedDraftKey, next ? `${input.draft}\n${next}` : input.draft);
@@ -1163,6 +1233,10 @@ export function CaseManagementApp({
     setCaseImport(undefined);
     setCollectionEditor(null);
     setCaseEditor(null);
+    setOpenQuery(undefined);
+    setTransfer(undefined);
+    setReturnFilters(undefined);
+    setSubmittedCards({});
     setSelectedSpaceId(spaceId);
   };
 
@@ -1396,7 +1470,10 @@ export function CaseManagementApp({
   };
 
   const loadingConversation = routeConversationId && landingConversation?.id !== routeConversationId;
-  const newConversationLabel = pick("New conversation", "新建对话");
+  const queryKind: QuickKind | undefined = page === "library" || extension?.libraryHome ? "cases"
+    : page === "execution" ? "tasks" : page === "playlists" ? "playlists" : undefined;
+  const newConversationLabel = queryKind ? pick("Open CasePilot chat", "打开 CasePilot 对话")
+    : pick("New conversation", "新建对话");
 
   return (
     <main className="management-app">
@@ -1618,6 +1695,10 @@ export function CaseManagementApp({
           <NewConversation
             key={`${activeSpaceId}:${composerEpoch}`}
             draftKey={landingDraftKey}
+            quickDraft={quickDraft && {
+              ...quickDraft, onBack: () => router.back(),
+              onChange: message => setTransfer(old => old?.id === quickDraft.id ? { ...old, message } : old),
+            }}
             onDirtyChange={setWorkbenchDirty}
             toolPreferences={toolPreferences}
             spaceId={space?.id}
@@ -1694,10 +1775,12 @@ export function CaseManagementApp({
         ) : page === "knowledge" ? (
           <KnowledgeBase spaceId={space?.id ?? ""} />
         ) : page === "playlists" ? (
-          <PlaylistManager key={space?.id} spaceId={space?.id ?? ""} collections={collections}
+          <PlaylistManager onQuickScope={publishQuickScope} quickFiltersRef={playlistFilters}
+            initialQuickFilters={restoredFilters?.playlists} key={space?.id} spaceId={space?.id ?? ""} collections={collections}
             playlistId={playlistId} onChoose={setPlaylistId} onDirtyChange={setExecutionDirty} />
         ) : page === "library" ? (
           <CaseLibrary
+            onQuickScope={publishQuickScope} quickFiltersRef={caseFilters} initialQuickFilters={restoredFilters?.cases}
             initialCaseId={routeCaseId}
             initialSearch={libraryVisit && libraryVisit.spaceId === activeSpaceId &&
               libraryVisit.collectionId === selectedCollectionId ? libraryVisit.position.search : undefined}
@@ -1746,6 +1829,7 @@ export function CaseManagementApp({
           />
         ) : (
           <ExecutionWorkspace
+            onQuickScope={publishQuickScope} quickFiltersRef={taskFilters} initialQuickFilters={restoredFilters?.tasks}
             key={`${space?.id}:${runId ?? ""}:${playlistId ?? ""}`}
             linkedRunId={runId}
             linkedPlaylistId={playlistId}
@@ -1763,7 +1847,17 @@ export function CaseManagementApp({
         )}
       </section>
 
-      {space && !historyOpen && !loadingConversation &&
+      {space && (["cases", "playlists", "tasks"] as const).map(kind =>
+        <QuickChat key={`${account.id}:${space.id}:${kind}`}
+          scope={{
+            ...(quickScope?.kind === kind && (!quickScope.spaceId || quickScope.spaceId === space.id) ? quickScope : {}),
+            kind, spaceId: space.id, locale,
+          }}
+          visible={queryKind === kind && openQuery === kind && !historyOpen}
+          onClose={() => setOpenQuery(undefined)} onEnter={openDraft} draftId={transfer?.id} submitted={submittedCards}
+        />
+      )}
+      {space && !historyOpen && !loadingConversation && (!queryKind || openQuery !== queryKind) &&
         (page !== "workbench" || workbenchMode !== "create" || landingConversation) && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1771,9 +1865,9 @@ export function CaseManagementApp({
               type="button"
               className="management-new-conversation"
               aria-label={newConversationLabel}
-              onClick={startNewConversation}
+              onClick={() => queryKind ? setOpenQuery(queryKind) : startNewConversation()}
             >
-              <MessageSquarePlus size={22} />
+              {queryKind ? <MessageCircle size={22} /> : <MessageSquarePlus size={22} />}
             </button>
           </TooltipTrigger>
           <TooltipContent side="left" sideOffset={8}>{newConversationLabel}</TooltipContent>

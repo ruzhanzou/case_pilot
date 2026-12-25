@@ -1781,6 +1781,12 @@ export function prepareFollowupTask(conversationId: string, playlistId: string, 
   });
 }
 
+export function preparePlaylistTask(conversationId: string, playlistId: string, description: string): Promise<unknown> {
+  return apiRequest<unknown>(`/api/v1/workspaces/${conversationId}/playlist-task-proposals`, {
+    method: "POST", body: JSON.stringify({ playlist_id: playlistId, description }),
+  });
+}
+
 export function sendConversationMessage(
   conversationId: string,
   input: {

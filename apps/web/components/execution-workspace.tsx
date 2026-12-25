@@ -36,6 +36,7 @@ import { executionFilterFields, matchesExecutionFilters, type ExecutionFilterFie
 import { ExecutionResults, ExecutionRunFilters, executionOptions } from "@/components/execution-progress";
 import { executionProgress, recordCounts } from "@/lib/execution-progress";
 import { emptyRunFilters, matchesExecutionSearch, type RunFilters } from "@/lib/execution-search";
+import type { QuickScope } from "@/lib/quick-chat";
 import { useI18n } from "@/lib/i18n";
 import {
   ArrowLeft,
@@ -47,7 +48,14 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+export type TaskQuickFilters = {
+  spaceId: string;
+  accountId: string;
+  taskQuery: string;
+  runFilters: RunFilters;
+};
 
 type ExecutionWorkspaceProps = {
   spaceId: string;
@@ -65,6 +73,9 @@ type ExecutionWorkspaceProps = {
   linkedPlaylistId?: string;
   onLeaveLink?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onQuickScope?: (scope: Partial<QuickScope> | undefined) => void;
+  quickFiltersRef?: RefObject<TaskQuickFilters | undefined>;
+  initialQuickFilters?: TaskQuickFilters;
 };
 
 type ExecutionView = "overview" | "create" | "detail";
@@ -90,6 +101,9 @@ export function ExecutionWorkspace({
   linkedPlaylistId,
   onLeaveLink,
   onDirtyChange,
+  onQuickScope,
+  quickFiltersRef,
+  initialQuickFilters,
 }: ExecutionWorkspaceProps) {
   const { locale, pick } = useI18n();
   const runStatusLabel: Record<string, string> = {
@@ -100,8 +114,13 @@ export function ExecutionWorkspace({
   const executionStatusLabel = Object.fromEntries(
     executionOptions.map((option) => [option.value, pick(option.en, option.zh)]),
   ) as Record<ExecutionStatusApi, string>;
-  const [taskQuery, setTaskQuery] = useState("");
-  const [runFilters, setRunFilters] = useState(emptyRunFilters);
+  const restored = initialQuickFilters?.accountId === accountId && initialQuickFilters.spaceId === spaceId
+    ? initialQuickFilters : undefined;
+  const [taskQuery, setTaskQuery] = useState(restored?.taskQuery ?? "");
+  const [runFilters, setRunFilters] = useState(restored?.runFilters ?? emptyRunFilters);
+  useEffect(() => {
+    if (quickFiltersRef) quickFiltersRef.current = { spaceId, accountId, taskQuery, runFilters };
+  }, [quickFiltersRef, spaceId, accountId, taskQuery, runFilters]);
   const [deletingId, setDeletingId] = useState("");
   const [pendingDelete, setPendingDelete] = useState<ExecutionRunSummaryDto | null>(null);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
@@ -337,6 +356,12 @@ export function ExecutionWorkspace({
     () => runHistory.filter(item => matchesExecutionSearch(item, taskQuery, runFilters)),
     [runHistory, taskQuery, runFilters],
   );
+  const scopeRunId = view === "detail" ? activeRunId : linkedRunId;
+  useEffect(() => {
+    const tasks = scopeRunId ? runHistory.filter(item => item.id === scopeRunId) : filteredRuns;
+    onQuickScope?.({ kind: "tasks", spaceId, runId: scopeRunId, tasks });
+    return () => onQuickScope?.(undefined);
+  }, [onQuickScope, spaceId, scopeRunId, runHistory, filteredRuns]);
 
   const deleteRun = async (item: ExecutionRunSummaryDto) => {
     if (deletingId || !item.can_manage) return;

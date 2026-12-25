@@ -21,6 +21,7 @@ import styles from "./new-conversation.module.css";
 import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { SpaceCatalog } from "@/components/space-catalog";
 import { useConversationProject } from "@/components/conversation-project";
+import type { QuickItem } from "@/lib/quick-chat";
 
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { attachmentAccept, clipboardImages, isImageAttachment } from "@/lib/image-attachments";
@@ -48,11 +49,14 @@ import { conversationExamples } from "@/content/conversation-examples";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { operationStatusLabel } from "@/lib/operation-status";
 import {
+  ArrowLeft,
   ArrowUp,
+  ArrowUpRight,
   BookOpen,
   Bot,
   ChevronDown,
   History,
+  Layers,
   Library,
   LoaderCircle,
   PanelRightOpen,
@@ -72,8 +76,18 @@ export type WorkspaceRequest =
   | { kind: "preview"; messageId: string; destination: ChatPreviewDestination; directGeneration: boolean }
   | { kind: "manual"; destination: ChatPreviewDestination; onCreated?: (id: string) => void };
 
+type QuickDraft = {
+  message: string;
+  source: string;
+  question?: string;
+  items: QuickItem[];
+  onBack: () => void;
+  onChange: (draft: string) => void;
+};
+
 type NewConversationProps = {
   draftKey: string;
+  quickDraft?: QuickDraft;
   onDirtyChange: (dirty: boolean) => void;
   toolPreferences: ToolPreferences;
   spaceId?: string;
@@ -149,6 +163,7 @@ const coreIntents: ConversationIntent[] = [
 
 export function NewConversation({
   draftKey,
+  quickDraft,
   onDirtyChange,
   toolPreferences,
   spaceId,
@@ -181,17 +196,21 @@ export function NewConversation({
   const [dictating, setDictating] = useState(false);
   const [depth, setDepth] = useState<{scope: string; value: ContextDepth}>();
   const contextDepth = depth?.scope === draftScope ? depth.value : "standard";
-  // A new thread gets its ID on first upload or send. Other threads remount the
-  // composer, so only this transition should move the draft to another key.
-  const [prompt, setPrompt] = useState(() => {
+  // A handoff owns its source card's draft, never the ordinary "new" draft.
+  // Keep that key isolated even if the card closes before a thread ID arrives.
+  const [handoffKey] = useState(quickDraft ? draftKey : undefined);
+  const [localPrompt, setPrompt] = useState(() => {
+    if (quickDraft) return "";
     try { return sessionStorage.getItem(draftKey) ?? ""; } catch { return ""; }
   });
-  const previousDraftKey = useRef(draftKey);
+  const prompt = quickDraft?.message ?? localPrompt;
+  const previousDraftKey = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (quickDraft || draftKey === handoffKey) return;
     try {
       if (prompt) sessionStorage.setItem(draftKey, prompt);
       else sessionStorage.removeItem(draftKey);
-      if (previousDraftKey.current !== draftKey) sessionStorage.removeItem(previousDraftKey.current);
+      if (previousDraftKey.current && previousDraftKey.current !== draftKey) sessionStorage.removeItem(previousDraftKey.current);
       previousDraftKey.current = draftKey;
     } catch {
       if (!prompt) return;
@@ -203,7 +222,7 @@ export function NewConversation({
         window.removeEventListener("beforeunload", warn);
       };
     }
-  }, [draftKey, prompt, onDirtyChange]);
+  }, [draftKey, prompt, onDirtyChange, quickDraft, handoffKey]);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const [pickerScope, setPickerScope] = useState<string>();
@@ -243,7 +262,17 @@ export function NewConversation({
   const fileRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const uploading = attachments.some(file => file.status === "uploading" || file.status === "processing");
-  const hasConversation = Boolean(conversation?.messages.length || pendingMessage);
+  // Manual proposals live in the conversation context without an assistant turn.
+  // When a turn owns the same proposal, keep its card in the original position.
+  const executionProposal = parseExecutionProposal(conversation?.context.codex_execution_proposal);
+  const proposalMessage = executionProposal && conversation?.messages.find(message =>
+    message.role === "assistant" &&
+    parseExecutionProposal(message.metadata.codex_execution_proposal)?.id === executionProposal.id);
+  const proposalCard = executionProposal && conversation && (
+    <ExecutionProposalConfirmation key={executionProposal.id} value={conversation.context.codex_execution_proposal}
+      conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />
+  );
+  const hasConversation = Boolean(conversation?.messages.length || pendingMessage || executionProposal);
   const latestConversationMessage = conversation?.messages.at(-1);
   const hasRunningAssistant =
     latestConversationMessage?.role === "assistant" &&
@@ -357,7 +386,7 @@ export function NewConversation({
       return;
     }
     const content = strategyInstruction ? `${strategyInstruction}\n${prompt.trim()}` : prompt.trim();
-    setPrompt("");
+    if (!quickDraft) setPrompt("");
     void onSend({
       observer: agentRun.createObserver(), draft: prompt, content, modelId,
       useSpaceKnowledge: tools.useSpaceKnowledge, enabledToolNames: tools.enabledToolNames,
@@ -373,7 +402,7 @@ export function NewConversation({
       setOneTimeStrategy("generate");
       setSourceCollectionIds([]);
     }).catch(() => {
-      setPrompt(current => current ? `${prompt}\n${current}` : prompt);
+      if (!quickDraft) setPrompt(current => current ? `${prompt}\n${current}` : prompt);
     });
   };
 
@@ -402,10 +431,10 @@ export function NewConversation({
       )}</p>}
       <textarea
         ref={promptRef}
-        disabled={preparingCollection}
-        onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); uploadFiles(files); } }}
+        disabled={preparingCollection || Boolean(quickDraft && saving)}
+        onPaste={quickDraft ? undefined : event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); uploadFiles(files); } }}
         value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
+        onChange={(event) => (quickDraft?.onChange ?? setPrompt)(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             event.preventDefault();
@@ -422,6 +451,9 @@ export function NewConversation({
         <span className="sr-only" role="status">
           {uploading ? pick("Preparing attachment…", "正在准备附件…") : saving ? t("conversation.processing") : ""}
         </span>
+        {quickDraft ? (
+          <span className={styles.sendNote}>{pick("Send to prepare a proposal. Confirm to apply it.", "发送后生成方案，确认后生效。")}</span>
+        ) : <>
         <input
           ref={fileRef}
           hidden
@@ -474,6 +506,7 @@ export function NewConversation({
           onToggle={() => setPrepareScope(prepareContext ? undefined : draftScope)} />}
         {prepareContext && <DepthPicker value={contextDepth} change={value => setDepth({scope: draftScope, value})}
           disabled={saving || sendingFiles || preparingCollection} compact />}
+        </>}
         <div className="new-conversation__submit">
           <label className="new-conversation__model">
             <span className="sr-only">{t("conversation.model")}</span>
@@ -512,7 +545,7 @@ export function NewConversation({
         <p>{strategyInstruction} {!sourceCollectionIds.length && pick("Leave empty to search by test object across this space.", "不选集合时，按测试对象检索当前空间的用例。")}</p>
         {sourceList}
       </fieldset>}
-      {!hasConversation && (
+      {!hasConversation && !quickDraft && (
         <div className="new-conversation__context">
           <span>
             <BookOpen size={17} />
@@ -537,8 +570,13 @@ export function NewConversation({
       {previewId && conversation && <PreviewDialog title={pick("Workspace files", "工作区文件")} onClose={() => setPreviewId("")}>
         <WorkspaceFiles initialId={previewId} workspace={conversation} />
       </PreviewDialog>}
-      <div className={styles.actions}>
-        <Dialog open={pickerScope === workspaceScope} onOpenChange={open => {
+      <div className={`${styles.actions} ${quickDraft ? styles.returnActions : ""}`}>
+        {quickDraft ? (
+          <button type="button" className={styles.back} onClick={quickDraft.onBack} disabled={saving}>
+            <ArrowLeft size={16} />
+            <span>{pick(`Back to ${quickDraft.source}`, `返回${quickDraft.source}`)}</span>
+          </button>
+        ) : <Dialog open={pickerScope === workspaceScope} onOpenChange={open => {
           if (!saving) setPickerScope(open ? workspaceScope : undefined);
         }}>
           <DialogTrigger asChild>
@@ -566,7 +604,7 @@ export function NewConversation({
             <CollectionPicker manual conversation={conversation} collections={collections}
               saving={Boolean(workspaceBusy)} onOpenWorkspace={openWorkspace} />
           </DialogContent>
-        </Dialog>
+        </Dialog>}
         <button type="button" className="new-conversation__history" onClick={onOpenHistory}>
           <History size={17} />
           {t("conversation.history")}
@@ -664,10 +702,7 @@ export function NewConversation({
                     <SpaceCatalog conversationId={conversation.id} pages={message.metadata.space_catalog} />
                   )}
                   {message.role === "assistant" && parseCollectionProposal(message.metadata.workbench_collection_proposal)?.id === parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id && <CollectionProposalConfirmation key={parseCollectionProposal(conversation.context.workbench_collection_proposal)?.id} value={conversation.context.workbench_collection_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
-                  {message.role === "assistant" && conversation && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id
-                    && parseExecutionProposal(message.metadata.codex_execution_proposal)?.id === parseExecutionProposal(conversation.context.codex_execution_proposal)?.id
-                    && <ExecutionProposalConfirmation key={parseExecutionProposal(conversation.context.codex_execution_proposal)?.id}
-                      value={conversation.context.codex_execution_proposal} conversationId={conversation.id} busy={saving} onResolved={onCollectionProposalResolved} />}
+                  {message === proposalMessage && proposalCard}
                   {message.status === "awaiting_intent" && (
                     <div className="conversation-intent-confirmation">
                       <span>{t("conversation.intentUnknown")}</span>
@@ -736,6 +771,7 @@ export function NewConversation({
                 </div>
               </article>
             ))}
+            {!proposalMessage && proposalCard}
             {pendingMessage && (
               <article className="new-conversation__message new-conversation__message--user">
                 <div>
@@ -762,7 +798,12 @@ export function NewConversation({
             {conversation && <DurableAgentProgress conversationId={conversation.id} value={durableFromConversation(conversation)} onRefresh={onAgentRefresh} />}
             <div ref={messageEndRef} />
           </div>
-          <div className="new-conversation__dock">{composer}</div>
+          <div className="new-conversation__dock">{!quickDraft && composer}</div>
+        </div>
+      ) : quickDraft ? (
+        <div className={`new-conversation__landing ${styles.continuation}`}>
+          <QuickDraftContext draft={quickDraft} />
+          {composer}
         </div>
       ) : (
         <div className="new-conversation__landing">
@@ -803,6 +844,40 @@ export function NewConversation({
         </div>
       )}
     </section>
+  );
+}
+
+function QuickDraftContext({ draft }: { draft: QuickDraft }) {
+  const { pick } = useI18n();
+  const { items, source, question } = draft;
+  const count = items.length;
+  const unit = items[0]?.kind === "cases" ? "条用例" : items[0]?.kind === "tasks" ? "个执行任务" : "个 Playlist";
+  return (
+    <>
+      <h1>{pick("Continue this conversation", "继续这次对话")}</h1>
+      <p>{pick(`From ${source}`, `来自${source}`)}{question && ` · ${question}`}</p>
+      {count > 0 && (
+        <details className={styles.references} open>
+          <summary>
+            <Layers size={16} />
+            {pick(`${count} reference${count === 1 ? "" : "s"}`, `已引用 ${count} ${unit}`)}
+            <span>{pick("Details", "引用详情")}</span>
+            <ChevronDown size={16} />
+          </summary>
+          <ul>
+            {items.map(item => (
+              <li key={item.id}>
+                <a href={item.href} target="_blank" rel="noopener noreferrer" title={item.title}>
+                  <span>{item.title}</span>
+                  <small>{item.detail}</small>
+                  <ArrowUpRight size={16} aria-label={pick("Open in a new tab", "在新标签页打开")} />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }
 

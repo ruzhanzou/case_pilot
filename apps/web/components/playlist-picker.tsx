@@ -16,10 +16,11 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { resolveExportCases } from "@/lib/excel-export";
 import { emptyCaseSearch } from "@/lib/case-search";
+import type { QuickScope } from "@/lib/quick-chat";
 import { PlaylistCaseEditor, playlistLimit, type PlaylistSelection } from "./playlist-case-editor";
 import { PlaylistDetails } from "./playlist-case-browser";
 import { Check, ListChecks, LoaderCircle, PencilLine, Plus, Search, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 export type PlaylistSeed = {
   collectionId: string;
@@ -40,6 +41,9 @@ type PlaylistPickerProps = {
   onSelect: (playlist: PlaylistDto | null) => void;
   onError: (message: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onQuickScope?: (scope: Partial<QuickScope> | undefined) => void;
+  quickFiltersRef?: RefObject<string | undefined>;
+  initialQuickFilters?: string;
 };
 
 function messageFromError(caught: unknown, fallback: string) {
@@ -64,11 +68,26 @@ function PlaylistPickerSession({
   onSelect,
   onError,
   onDirtyChange,
+  onQuickScope,
+  quickFiltersRef,
+  initialQuickFilters,
 }: PlaylistPickerProps) {
   const { pick } = useI18n();
   const [playlists, setPlaylists] = useState<PlaylistDto[]>([]);
-  const [filter, setFilter] = useState("");
-  const visible = playlists.filter(item => item.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const [filter, setFilter] = useState(initialQuickFilters ?? "");
+  const visible = useMemo(() => {
+    const term = filter.trim().toLocaleLowerCase();
+    return term ? playlists.filter(item => item.name.toLocaleLowerCase().includes(term)) : playlists;
+  }, [filter, playlists]);
+  useEffect(() => {
+    if (quickFiltersRef) quickFiltersRef.current = filter;
+  }, [quickFiltersRef, filter]);
+  useEffect(() => {
+    if (!management || !onQuickScope) return;
+    const playlistId = filter.trim() ? undefined : selectedPlaylistId || undefined;
+    onQuickScope({ kind: "playlists", spaceId, playlistId, playlists: visible });
+    return () => onQuickScope(undefined);
+  }, [management, onQuickScope, filter, spaceId, selectedPlaylistId, visible]);
   const current = selectedPlaylistId ? playlists.find(item => item.id === selectedPlaylistId) : playlists[0];
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);

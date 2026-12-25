@@ -535,20 +535,31 @@ class FollowupTask(BaseModel):
 @router.post("/workspaces/{conversation_id}/task-proposals")
 def prepare_followup_task(conversation_id: UUID, request: FollowupTask,
                           account: CurrentAccount, db: DbSession):
+    return _prepare_playlist_task(conversation_id, request, account, db, followup=True)
+
+
+@router.post("/workspaces/{conversation_id}/playlist-task-proposals")
+def prepare_playlist_task(conversation_id: UUID, request: FollowupTask,
+                          account: CurrentAccount, db: DbSession):
+    """Preview a saved Playlist in this space, without creating or starting a task."""
+    return _prepare_playlist_task(conversation_id, request, account, db, followup=False)
+
+
+def _prepare_playlist_task(conversation_id, request, account, db, *, followup: bool):
     from types import SimpleNamespace
 
     from casepilot_api.conversations import _require_idle_conversation
 
     conversation = _locked_conversation(db, account, conversation_id)
     _require_idle_conversation(db, conversation)
-    latest = workflow(conversation).get("playlist", {})
-    if latest.get("resource_id") != str(request.playlist_id):
+    latest = workflow(conversation).get("playlist", {}) if followup else None
+    if followup and latest.get("resource_id") != str(request.playlist_id):
         raise HTTPException(409, "playlist_changed")
     bridge = SimpleNamespace(db=db, conversation=conversation, account=account,
                              authorize=lambda: authorize(db, account, conversation))
     tools = CodexExecutionTools(bridge)
     staged = tools.prepare_task(request.model_dump(mode="json"))
-    if staged["payload"]["cases"] != latest["revision_pins"]:
+    if followup and staged["payload"]["cases"] != latest["revision_pins"]:
         raise HTTPException(409, "playlist_changed")
     tools.proposal["source"] = "workbench"
     result = tools.persist()

@@ -17,7 +17,8 @@ import type {
 import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-drawer";
 import { CaseIdentifier } from "@/components/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
-import { emptyCaseFilters, matchesCaseFilters } from "@/lib/case-filters";
+import { emptyCaseFilters, matchesCaseFilters, type CaseFilters } from "@/lib/case-filters";
+import type { QuickScope } from "@/lib/quick-chat";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { matchesCaseSearch, matchesCollectionSearch } from "@/lib/case-search";
 import { useI18n } from "@/lib/i18n";
@@ -40,9 +41,18 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 const CASES_PER_PAGE = 20;
+
+export type CaseQuickFilters = {
+  collectionId: string;
+  query: string;
+  filters: CaseFilters;
+  collectionQuery: string;
+  viewMode: "list" | "mind-map";
+  currentPage: number;
+};
 
 type CaseLibraryProps = {
   collections: CaseCollectionDto[];
@@ -51,6 +61,9 @@ type CaseLibraryProps = {
   selectedCase: TestCaseDto | null;
   initialCaseId?: string;
   initialSearch?: string;
+  onQuickScope?: (scope: Partial<QuickScope> | undefined) => void;
+  quickFiltersRef?: RefObject<CaseQuickFilters | undefined>;
+  initialQuickFilters?: CaseQuickFilters;
   loading: boolean;
   importingCollectionId?: string;
   onSelectCollection: (collectionId: string) => void;
@@ -75,6 +88,9 @@ export function CaseLibrary({
   selectedCase,
   initialCaseId,
   initialSearch,
+  onQuickScope,
+  quickFiltersRef,
+  initialQuickFilters,
   loading,
   importingCollectionId,
   onSelectCollection,
@@ -96,7 +112,8 @@ export function CaseLibrary({
     const value = selectedCollection?.custom_fields?.[key];
     return typeof value === "string" && value ? [{ key, label: label[locale], value }] : [];
   });
-  const [enteredQuery, setQuery] = useState<string>();
+  const restored = initialQuickFilters?.collectionId === selectedCollection?.id ? initialQuickFilters : undefined;
+  const [enteredQuery, setQuery] = useState(restored?.query);
   // The collection index also matches collection metadata. Only carry a case hit
   // into the list, after its permission-checked cases have arrived.
   const initialTerm = initialSearch?.trim() ?? "";
@@ -104,11 +121,11 @@ export function CaseLibrary({
   const query = enteredQuery ?? (term && cases.some(item =>
     item.case_key.toLocaleLowerCase().includes(term) || item.title.toLocaleLowerCase().includes(term))
     ? initialTerm : "");
-  const [filters, setFilters] = useState(emptyCaseFilters);
+  const [filters, setFilters] = useState(restored?.filters ?? emptyCaseFilters);
   const [filterCollection, setFilterCollection] = useState(selectedCollection?.id);
-  const [collectionQuery, setCollectionQuery] = useState("");
-  const [viewMode, setViewMode] = useState<"list" | "mind-map">("list");
-  const [currentPage, setCurrentPage] = useState(1);
+  const [collectionQuery, setCollectionQuery] = useState(restored?.collectionQuery ?? "");
+  const [viewMode, setViewMode] = useState<"list" | "mind-map">(restored?.viewMode ?? "list");
+  const [currentPage, setCurrentPage] = useState(restored?.currentPage ?? 1);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [detailWidth, setDetailWidth] = useState(30);
@@ -134,6 +151,17 @@ export function CaseLibrary({
     return cases.filter(item => matchesCaseSearch(item, query) &&
       (viewMode !== "list" || matchesCaseFilters(item, filters)));
   }, [cases, query, filters, viewMode]);
+  const collectionId = selectedCollection?.id;
+  const spaceId = selectedCollection?.space_id;
+  useEffect(() => {
+    if (quickFiltersRef && collectionId && !loading) {
+      quickFiltersRef.current = { collectionId, query, filters, collectionQuery, viewMode, currentPage };
+    }
+  }, [quickFiltersRef, collectionId, loading, query, filters, collectionQuery, viewMode, currentPage]);
+  useEffect(() => {
+    onQuickScope?.({ kind: "cases", spaceId, collectionId, cases: collectionId && !loading ? filteredCases : [] });
+    return () => onQuickScope?.(undefined);
+  }, [onQuickScope, spaceId, collectionId, filteredCases, loading]);
   const hasFilters = Boolean(query.trim()) || (viewMode === "list" && filters.conditions.some(row => row.value.trim()));
   const startExecution = (scope: PlaylistSeed["scope"]) => {
     const displayed = scope === "filtered" ? filteredCases : cases;

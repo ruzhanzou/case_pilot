@@ -167,6 +167,70 @@ async def test_playlist_and_task_confirm_exact_pins_without_launch():
 
 
 @pytest.mark.asyncio
+async def test_existing_playlist_task_needs_confirmation_in_an_unbound_conversation():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        env = await setup(client)
+        created = await client.post(path(env, stage(env)), json={"version": 1})
+        assert created.is_success, created.text
+        new_revision(env)  # The saved Playlist still references its confirmed version.
+        fresh = await client.post(BASE + "/conversations", json={"space_id": str(env["space_id"])})
+        assert fresh.is_success, fresh.text
+        cid = fresh.json()["id"]
+        workspace = f"{BASE}/workspaces/{cid}"
+        data = {"playlist_id": created.json()["resource_id"], "description": "Run saved Playlist"}
+        followup = await client.post(workspace + "/task-proposals", json=data)
+        assert followup.status_code == 409 and followup.json()["detail"] == "playlist_changed"
+
+        url = workspace + "/playlist-task-proposals"
+        prepared = await client.post(url, json=data)
+        assert prepared.is_success, prepared.text
+        proposal = prepared.json()
+        assert proposal["status"] == "pending" and proposal["requires_confirmation"]
+        assert proposal["source"] == "workbench" and not proposal["execution_started"]
+        assert proposal["payload"]["cases"] == [env["pin"]]
+        assert proposal["preview"][0]["version"] == 1
+        snapshot = (await client.get(f"{BASE}/conversations/{cid}")).json()
+        assert snapshot["collection_id"] is None
+        assert snapshot["context"]["codex_execution_proposal"]["id"] == proposal["id"]
+        assert (await client.post(url, json=data)).status_code == 409
+        assert counts(env) == (1, 0)
+
+        confirm = path({"conversation_id": cid}, proposal)
+        receipt = await client.post(confirm, json={"version": proposal["version"]})
+        assert receipt.is_success, receipt.text
+        assert receipt.json()["record_status"] == "not_run"
+        assert receipt.json()["revision_pins"] == [env["pin"]]
+        assert (await client.post(confirm, json={"version": 1})).json() == receipt.json()
+        assert counts(env) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_existing_playlist_task_rejects_foreign_access_and_stale_playlist():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        env = await setup(client)
+        created = await client.post(path(env, stage(env)), json={"version": 1})
+        playlist_id = created.json()["resource_id"]
+        data = {"playlist_id": playlist_id, "description": "Manual verification"}
+        url = f"{BASE}/workspaces/{env['conversation_id']}/playlist-task-proposals"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as other:
+            foreign = await setup(other)
+            assert (await other.post(url, json=data)).status_code == 404
+            foreign_url = f"{BASE}/workspaces/{foreign['conversation_id']}/playlist-task-proposals"
+            denied = await other.post(foreign_url, json=data)
+            assert denied.status_code in {403, 404}
+            assert counts(foreign) == (0, 0)
+        assert (await client.post(url, json={**data, "confirm": True})).status_code == 422
+        prepared = await client.post(url, json=data)
+        assert prepared.is_success, prepared.text
+        with get_session_factory()() as db:
+            db.get(Playlist, UUID(playlist_id)).name = "Changed after preparation"
+            db.commit()
+        stale = await client.post(path(env, prepared.json()), json={"version": 1})
+        assert stale.status_code == 409 and stale.json()["detail"] == "playlist_changed"
+        assert counts(env) == (1, 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["playlist", "task"])
 async def test_revision_change_rejects_confirmation_without_side_effects(kind):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
