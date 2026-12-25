@@ -164,6 +164,8 @@ import {
 import {
   Activity,
   Fragment,
+  memo,
+  type ComponentProps,
   type CSSProperties,
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
@@ -178,6 +180,46 @@ import {
 } from "react";
 import { Streamdown } from "streamdown";
 import { useStickToBottom } from "use-stick-to-bottom";
+
+// Typing in the composer should not rebuild unchanged case labels and source details.
+const CaseRowSummary = memo(function CaseRowSummary({
+  testCase, candidate, adopted, workspace, sharedModule, point, stage, origin,
+}: ComponentProps<typeof CaseTags> & {
+  testCase: TestCaseDto;
+  candidate?: WorkspaceCandidateDto;
+  adopted?: WorkspaceCandidateDto;
+  workspace: ConversationDto | null;
+  sharedModule: boolean;
+  point: string;
+}) {
+  const { pick } = useI18n();
+  const title = splitCaseTitle(testCase.title);
+  const pointRow = candidate ?? adopted;
+  const codex = candidate?.ref.startsWith("codex-");
+  return <>
+    <span className="principle-case-row__main">
+      <span className="case-row-title">
+        <strong title={testCase.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
+      </span>
+      <CaseTags stage={stage} origin={origin} />
+      {pointRow?.ref.startsWith("codex-") &&
+        <DraftPoint compact candidate={pointRow} point={point} />}
+      {(!codex || !sharedModule) && <span className="case-row-meta">
+        {!codex && <span>
+          <span className="principle-case-row__key"><CaseIdentifier item={testCase} /></span>
+          {candidate && ` · v${candidate.version}`}
+        </span>}
+        <span className="case-row-module" title={testCase.module}>{testCase.module || pick("Uncategorized", "未分类")}</span>
+        {adopted && workspace && <CandidateSource candidate={adopted} conversation={workspace} />}
+      </span>}
+    </span>
+    <i
+      className={`priority-badge priority-badge--${testCase.priority.toLowerCase()}`}
+    >
+      {testCase.priority}
+    </i>
+  </>;
+});
 
 const draftViewKey = (workspace: ConversationDto) => `casepilot.draftView.v1:${workspace.id}:${workspace.collection_id}`;
 const emptyCaseSearch = { collection: "", query: "", priority: "", filters: emptyCaseFilters, tag: "all" as CaseTagFilter };
@@ -667,7 +709,7 @@ export function CaseWorkbench({
     const origin = stage !== "adopted" ? undefined : adopted
       ? candidateOrigin(adopted, workspace)
       : formalCaseOrigin(item, sourceProvenance[item.id]);
-    return <CaseTags stage={stage} origin={origin} />;
+    return { stage, origin };
   };
   const searchedCases = useMemo(() => filterWorkbenchCases(
     visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints, draftNumbers,
@@ -4535,6 +4577,17 @@ export function CaseWorkbench({
                 {selectedElsewhere > 0 && pick(` · ${selectedElsewhere} references outside this view`, ` · 视图外另有 ${selectedElsewhere} 条引用`)}
                 {reviewingDrafts && hiddenIncluded > 0 && pick(` · ${hiddenIncluded} checked drafts outside the filter`, ` · 筛选外另有 ${hiddenIncluded} 条勾选项`)}
               </span>}
+              {/* A cleared selection can retain a case target with two empty ID arrays. */}
+              {phase === "maintenance" && !reviewingDrafts && !selectedIds.size &&
+                selectedTargets.every(({ target }) => target.kind === "case" && !target.candidate_refs?.length) &&
+                !acknowledgedSelection?.items.length && filteredCases.length > 1 && filteredCases.length <= 100 &&
+                <button type="button" disabled={workflowDisabled || conversationRunning || candidateSaving}
+                  title={pick("Add these visible cases to chat", "将当前筛选出的正式用例加入对话")}
+                  onClick={() => void selectPins(filteredCases.map(row => ({
+                    ref: "asset:" + row.id, version: row.current_revision_id,
+                  })))}>
+                  {pick(`Reference results (${filteredCases.length})`, `引用当前结果（${filteredCases.length}）`)}
+                </button>}
               {selectedIds.size > 0 && <button type="button" disabled={conversationRunning}
                 onClick={clearTargetSelection}>
                 {pick("Clear references", "清空引用")}
@@ -4811,12 +4864,9 @@ export function CaseWorkbench({
                   ? pick("No cases in this collection yet. Adopt drafts to add them here.", "当前集合暂无用例。采纳候选后，用例会显示在这里。")
                   : pick("No matching cases. Adjust or clear the filters.", "没有匹配用例，请调整或清空筛选条件。")}</p>}
                 {filteredCases.map((testCase) => {
-                  const title = splitCaseTitle(testCase.title);
                   const draft = draftsById.get(testCase.id);
                   const candidate = draft?.candidate;
                   const adopted = adoptedDrafts.get(testCase.id);
-                  const pointRow = candidate ?? adopted;
-                  const codex = candidate?.ref.startsWith("codex-");
                   return (
                     <div
                       key={testCase.id}
@@ -4848,27 +4898,9 @@ export function CaseWorkbench({
                         }}
                         onClick={() => openListCase(testCase)}
                       >
-                        <span className="principle-case-row__main">
-                          <span className="case-row-title">
-                            <strong title={testCase.title}>{title.code && <span className="case-title-code">{title.code} </span>}{title.text}</strong>
-                          </span>
-                          {listTags(testCase)}
-                          {pointRow?.ref.startsWith("codex-") &&
-                            <DraftPoint compact candidate={pointRow} point={draftPoints.get(testCase.id) ?? ""} />}
-                          {(!codex || !sharedModule) && <span className="case-row-meta">
-                            {!codex && <span>
-                              <span className="principle-case-row__key"><CaseIdentifier item={testCase} /></span>
-                              {candidate && ` · v${candidate.version}`}
-                            </span>}
-                            <span className="case-row-module" title={testCase.module}>{testCase.module || pick("Uncategorized", "未分类")}</span>
-                            {adopted && workspace && <CandidateSource candidate={adopted} conversation={workspace} />}
-                          </span>}
-                        </span>
-                        <i
-                          className={`priority-badge priority-badge--${testCase.priority.toLowerCase()}`}
-                        >
-                          {testCase.priority}
-                        </i>
+                        <CaseRowSummary testCase={testCase} candidate={candidate} adopted={adopted}
+                          workspace={adopted ? workspace : null} sharedModule={sharedModule}
+                          point={draftPoints.get(testCase.id) ?? ""} {...listTags(testCase)} />
                       </button>
                       <CaseSource compact item={testCase} provenance={sourceProvenance[testCase.id]}
                         candidate={candidate ?? adopted} />
@@ -5038,7 +5070,7 @@ export function CaseWorkbench({
               )}
               {!editingCandidate && <>
                 <h2>{selectedCase.title}</h2>
-                {listTags(selectedCase)}
+                <CaseTags {...listTags(selectedCase)} />
                 {pointSource?.ref.startsWith("codex-") &&
                   <DraftPoint candidate={pointSource} point={draftPoints.get(selectedCase.id) ?? ""} />}
                 <ReviewCaseContent item={candidateDraft?.snapshot ?? selectedCase} />
