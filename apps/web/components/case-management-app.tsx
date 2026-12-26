@@ -188,7 +188,7 @@ export function CaseManagementApp({
   const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [landingAction, setLandingAction] = useState<{ pendingMessage: string | null } | null>(null);
+  const [landingAction, setLandingAction] = useState<{ pendingMessage: string | null; uploading: boolean } | null>(null);
   const saving = savingRecords || landingAction !== null;
   const [landingConversation, setLandingConversation] =
     useState<(ConversationDto & { workspaceEntry?: WorkspaceEntry }) | null>(null);
@@ -456,12 +456,13 @@ export function CaseManagementApp({
 
   // The parent owns the pending UI even after the child stops observing the
   // request. A reply from an earlier visit must never release a newer action.
-  const beginLandingRequest = ({ pendingMessage, bindDraft = false }: {
+  const beginLandingRequest = ({ pendingMessage, bindDraft = false, uploading = false }: {
+    uploading?: boolean;
     pendingMessage?: string;
     bindDraft?: boolean;
   } = {}) => {
     const navigation = collectionDecisionNavigation.current;
-    const request = { pendingMessage: pendingMessage ?? null };
+    const request = { pendingMessage: pendingMessage ?? null, uploading };
     landingRequest.current = request;
     setLandingAction(request);
     setError("");
@@ -551,7 +552,7 @@ export function CaseManagementApp({
         setTransfer(undefined);
         setLandingConversation(conversation);
       }
-      setLandingAction({ pendingMessage: null });
+      setLandingAction({ pendingMessage: null, uploading: false });
       setLandingConversation(current => current?.id === conversation.id
         ? {...current,
           context: {...current.context, pending_attachments: []},
@@ -637,9 +638,9 @@ export function CaseManagementApp({
     }
   };
 
-  const uploadNewConversationFiles = async (files: File[], onProgress?: (percent: number) => void) => {
+  const uploadNewConversationFiles = async (files: File[], onProgress?: (percent: number) => void, onStored?: (ids: string[]) => void) => {
     if (!space || saving) return;
-    const { current, finish } = beginLandingRequest({ bindDraft: !landingConversation });
+    const { current, finish } = beginLandingRequest({ bindDraft: !landingConversation, uploading: true });
     try {
       const conversation = landingConversation ?? await createConversation({
         spaceId: space.id,
@@ -660,6 +661,7 @@ export function CaseManagementApp({
       const uploaded = await uploadConversationAttachments(conversation.id, files, percent => {
         if (current()) onProgress?.(percent);
       });
+      if (current()) onStored?.(uploaded.document_ids);
       if (!await refresh()) return;
       await waitForKnowledgeSource(space.id, uploaded.source.id);
       if (await refresh()) setHistoryRevision(revision => revision + 1);
@@ -1414,8 +1416,9 @@ export function CaseManagementApp({
     }
   };
 
+  const savingImport = savingRecords || Boolean(landingAction && !landingAction.uploading);
   const openCaseImport = (attachment?: AttachmentImport, onImported = attachment?.onImported) => {
-    if (!space || saving) return;
+    if (!space || savingImport) return;
     const chooseDestination = page === "workbench" && workbenchMode === "create";
     if (!chooseDestination && !selectedCollection) return;
     setCaseImport({
@@ -1429,7 +1432,7 @@ export function CaseManagementApp({
   const importExcel = async (
     inputs: TestCaseInput[], targetId: string, newName: string, customFields?: Record<string, string>,
   ) => {
-    if (!caseImport || caseImport.spaceId !== activeSpaceId || saving) return;
+    if (!caseImport || caseImport.spaceId !== activeSpaceId || savingImport) return;
     const navigation = collectionDecisionNavigation.current;
     setSavingRecords(true);
     setError("");
@@ -1461,7 +1464,9 @@ export function CaseManagementApp({
       try {
         if (id === selectedCollectionId) {
           await refreshCases(id, created[0]?.id);
-        } else {
+        } else if (!landingAction?.uploading) {
+          // In an unbound chat, changing the backing collection invalidates
+          // the pending attachment refresh. The catalog count is already current.
           await selectCollection(id);
         }
       } catch {
@@ -1899,7 +1904,7 @@ export function CaseManagementApp({
           collection={caseImport.collection}
           collections={collections}
           attachment={caseImport.attachment}
-          saving={saving}
+          saving={savingImport}
           onClose={() => setCaseImport(undefined)}
           onImport={importExcel}
         />

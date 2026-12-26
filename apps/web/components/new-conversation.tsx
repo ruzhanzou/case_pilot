@@ -29,7 +29,7 @@ import { nanoid } from "nanoid/non-secure";
 
 import { WorkspaceFiles } from "@/components/workspace-files";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
-import { activeConversationAttachments, ConversationAttachments, PreviewDialog, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
+import { activeConversationAttachments, bindStoredFiles, ConversationAttachments, PreviewDialog, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 
 import {
   confirmConversationOperationCollection,
@@ -116,7 +116,7 @@ type NewConversationProps = {
   onCollectionProposalResolved: () => Promise<void>;
   onOpenWorkspace: (request: WorkspaceRequest, readDraft: () => string) => Promise<void>;
   onRemoveAttachment: (id: string) => Promise<void>;
-  onUploadFiles: (files: File[], onProgress?: (percent: number) => void) => Promise<void>;
+  onUploadFiles: (files: File[], onProgress?: (percent: number) => void, onStored?: (ids: string[]) => void) => Promise<void>;
   onImportExcel: (request: AttachmentImport) => void;
   onOpenLibrary: () => void;
   onOpenHistory: () => void;
@@ -350,7 +350,10 @@ export function NewConversation({
     const ids = new Set(entries.map(file => file.id));
     setAttachments(current => [...current, ...entries]);
     const update = (values: Partial<(typeof attachments)[number]>) => setAttachments(current => current.map(file => ids.has(file.id) ? { ...file, ...values } : file));
-    void onUploadFiles(files, percent => update({ percent, status: percent === 100 ? "processing" : "uploading" }))
+    void onUploadFiles(files,
+      percent => update({ percent, status: percent === 100 ? "processing" : "uploading" }),
+      documentIds => setAttachments(current => bindStoredFiles(current, entries, documentIds)),
+    )
       .then(() => setAttachments(current => current.filter(file => !ids.has(file.id))))
       .catch(() => update({ status: "failed" }));
   };

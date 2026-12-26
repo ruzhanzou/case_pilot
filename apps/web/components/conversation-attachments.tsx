@@ -42,10 +42,18 @@ export function activeConversationAttachments(conversation: {
 }
 
 export type UploadAttachment = ConversationAttachment & {
+  documentId?: string;
   localFile: File;
   percent: number;
   status: "uploading" | "processing" | "failed";
 };
+
+// The upload response follows multipart order. Names alone are not unique.
+export function bindStoredFiles(current: UploadAttachment[], entries: { id: string }[], documentIds: string[]) {
+  if (entries.length !== documentIds.length) return current;
+  const stored = new Map(entries.map(({ id }, index) => [id, documentIds[index]]));
+  return current.map(item => stored.has(item.id) ? { ...item, documentId: stored.get(item.id) } : item);
+}
 
 function Thumbnail({ file, localFile }: { file: ConversationAttachment; localFile?: File }) {
   const ref = useRef<HTMLImageElement>(null);
@@ -137,11 +145,13 @@ export function ConversationAttachments({
   const [image, setImage] = useState<ConversationAttachment>();
   const [failed, setFailed] = useState(false);
   if (!files.length && !uploads.length) return null;
-  const sheets = pending ? files.filter(file => file.status === "ready" && /\.xlsx?$/i.test(file.name)) : [];
+  const sheets = pending ? files.filter(file => /\.xlsx?$/i.test(file.name)) : [];
+  const stored = new Map(uploads.filter(item => item.documentId && item.status === "processing")
+    .map(item => [item.documentId, item.localFile]));
   return <div className="principle-attachments" data-variant={pending ? "pending" : active ? "active" : "sent"}
     aria-label={pending ? pick("Pending attachments", "待发送附件") : active ? pick("Active reference attachments", "当前引用附件") : pick("Conversation attachments", "对话附件")}>
     {active && <p className="principle-attachments__hint">{pick("These files remain available to later messages. Remove a file to stop using it as evidence.", "后续消息仍会使用这些附件作为依据。移除后将停止引用。")}</p>}
-    {!!sheets.length && excelReference && <div className="excel-suggestion excel-reference">
+    {sheets.some(file => file.status === "ready") && excelReference && <div className="excel-suggestion excel-reference">
       <span>{excelReference.build
         ? pick("Review requirements before drafting. No import.", "仅作参考，核对需求后再生成候选。")
         : pick("Draft new cases without importing the originals.", "按需求生成新候选，不导入表中原用例。")}</span>
@@ -159,11 +169,12 @@ export function ConversationAttachments({
         }} />)}
     {uploads.map(upload => <AttachmentCard key={upload.id} file={upload} upload={upload} disabled={disabled}
       stopReferencing={false} onRemove={upload.status === "failed" ? onDismissUpload : undefined} />)}
-    {onImportExcel && sheets.map(file =>
-      file.size <= MAX_EXCEL_IMPORT_BYTES
-        ? <ExcelAttachmentImport key={file.id} id={file.id} name={file.name}
-            disabled={disabled} onReview={onImportExcel} showReferenceHint={!excelReference} />
-        : null)}
+    {onImportExcel && sheets.map(file => {
+      const localFile = stored.get(file.id);
+      if (file.size > MAX_EXCEL_IMPORT_BYTES || (!localFile && file.status !== "ready")) return null;
+      return <ExcelAttachmentImport key={file.id} id={file.id} name={file.name} localFile={localFile}
+        disabled={disabled && !localFile} onReview={onImportExcel} showReferenceHint={!excelReference} />;
+    })}
     {image && <PreviewDialog title={image.name} onClose={() => setImage(undefined)}>
       {/* eslint-disable-next-line @next/next/no-img-element -- Authenticated media requires browser cookies. */}
       <img hidden={failed} className="chat-full-image" src={mediaPreviewUrl(image.id)} alt={image.name} onError={() => setFailed(true)} />

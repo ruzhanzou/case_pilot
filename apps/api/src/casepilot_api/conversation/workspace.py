@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile
 from sqlalchemy import func, or_, select, text, update
 
 from casepilot_api.auth import CurrentAccount, require_space_membership
@@ -104,9 +104,13 @@ def create_conversation(
     return _conversation_view(db, conversation)
 
 
+WorkspaceViewHeader = Annotated[str | None, Header(alias="X-CasePilot-View")]
+
+
 @router.put("/collections/{collection_id}/workspace", response_model=ConversationView)
 def get_or_create_workspace(
-    collection_id: UUID, account: CurrentAccount, db: DbSession
+    collection_id: UUID, account: CurrentAccount, db: DbSession,
+    view: WorkspaceViewHeader = None,
 ) -> ConversationView:
     collection = ensure_collection(db, account, collection_id)
     db.refresh(collection, with_for_update=True)
@@ -142,7 +146,9 @@ def get_or_create_workspace(
         existing.updated_at = datetime.now(UTC)
         db.commit()
         db.refresh(existing)
-    return _stable_conversation_view(db, existing, expected_collection_id=collection_id)
+    return _stable_conversation_view(
+        db, existing, expected_collection_id=collection_id, compact=view == "workbench"
+    )
 
 
 @router.post(
@@ -520,16 +526,18 @@ def get_workspace(collection_id: UUID, account: CurrentAccount, db: DbSession) -
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationView)
 def get_conversation(
-    conversation_id: UUID, account: CurrentAccount, db: DbSession
+    conversation_id: UUID, account: CurrentAccount, db: DbSession,
+    view: WorkspaceViewHeader = None,
 ) -> ConversationView:
     conversation = _ensure_conversation(db, account.id, conversation_id)
     recover_terminal_workspace_job(db, conversation)
-    return _stable_conversation_view(db, conversation)
+    return _stable_conversation_view(db, conversation, compact=view == "workbench")
 
 
 @router.patch("/workspaces/{conversation_id}", response_model=ConversationView)
 def update_workspace_state(
-    conversation_id: UUID, payload: WorkspaceStateUpdate, account: CurrentAccount, db: DbSession
+    conversation_id: UUID, payload: WorkspaceStateUpdate, account: CurrentAccount, db: DbSession,
+    view: WorkspaceViewHeader = None,
 ) -> ConversationView:
     conversation = _ensure_conversation(db, account.id, conversation_id)
     updates = payload.model_dump(exclude_none=True, exclude={"expected_collection_id"})
@@ -572,7 +580,7 @@ def update_workspace_state(
         raise HTTPException(409, "workspace_draft_changed")
     db.commit()
     db.refresh(conversation)
-    return _stable_conversation_view(db, conversation)
+    return _stable_conversation_view(db, conversation, compact=view == "workbench")
 
 
 @router.delete(

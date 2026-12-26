@@ -1312,14 +1312,11 @@ export function watchGeneration(
         // Terminal polling remains authoritative if a transient event is malformed.
       }
     });
-    source.addEventListener("brief.completed", () => {
-      finish(() => { void getGeneration(jobId).then(resolve, reject); });
-    });
-    source.addEventListener("qa.completed", () => {
-      finish(() => {
-        void getGeneration(jobId).then(resolve, reject);
+    for (const type of ["brief.completed", "brief.failed", "rewrite.completed", "rewrite.failed", "qa.completed", "generation.completed"]) {
+      source.addEventListener(type, () => {
+        finish(() => { void getGeneration(jobId).then(resolve, reject); });
       });
-    });
+    }
     source.addEventListener("qa.failed", (event) => {
       const payload = JSON.parse(
         (event as MessageEvent<string>).data,
@@ -1329,11 +1326,6 @@ export function watchGeneration(
           new Error(publicErrorMessage(payload.error_code ?? "generation_failed")),
         ),
       );
-    });
-    source.addEventListener("generation.completed", () => {
-      finish(() => {
-        void getGeneration(jobId).then(resolve, reject);
-      });
     });
     source.addEventListener("generation.awaiting_input", () => {
       finish(() => {
@@ -1508,11 +1500,13 @@ export function getLatestConversation(
   );
 }
 
+const workbenchHeaders = { "X-CasePilot-View": "workbench" };
+
 export function getOrCreateWorkspace(
   collectionId: string,
 ): Promise<ConversationDto> {
   return apiRequest(`/api/v1/collections/${collectionId}/workspace`, {
-    method: "PUT",
+    method: "PUT", headers: workbenchHeaders,
   });
 }
 
@@ -1556,7 +1550,7 @@ export function updateWorkspaceState(
   },
 ): Promise<ConversationDto> {
   return apiRequest(`/api/v1/workspaces/${conversationId}`, {
-    method: "PATCH",
+    method: "PATCH", headers: workbenchHeaders,
     body: JSON.stringify(input),
   });
 }
@@ -1677,7 +1671,7 @@ export function commitWorkspaceCandidates(
 export function getConversation(
   conversationId: string,
 ): Promise<ConversationDto> {
-  return apiRequest<ConversationDto>(`/api/v1/conversations/${conversationId}`).then((conversation) => {
+  return apiRequest<ConversationDto>(`/api/v1/conversations/${conversationId}`, { headers: workbenchHeaders }).then((conversation) => {
     sendSubmission.acknowledge(conversationId, conversation.messages.flatMap((message) => {
       const requestId = message.metadata?.submission_request_id;
       return typeof requestId === "string" ? [requestId] : [];
@@ -2155,15 +2149,17 @@ export async function waitForKnowledgeSource(
   timeoutMs = 600_000,
 ): Promise<KnowledgeSourceDto> {
   const startedAt = Date.now();
+  let delay = 200;
   while (Date.now() - startedAt < timeoutMs) {
     const source = await apiRequest<KnowledgeSourceDto>(`/api/v1/knowledge-sources/${sourceId}`);
-    if (source.space_id !== spaceId) throw new Error("知识来源不属于当前空间");
     if (!source) throw new Error("知识来源不存在或已删除");
+    if (source.space_id !== spaceId) throw new Error("知识来源不属于当前空间");
     if (source.status === "ready") return source;
     if (source.status === "failed") {
       throw new Error(publicErrorMessage(source.error_code ?? "资料解析失败，请重新上传。"));
     }
-    await new Promise((resolve) => window.setTimeout(resolve, 1200));
+    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    delay = Math.min(1200, delay * 2);
   }
   throw new Error("资料解析超时，请稍后在知识库查看状态");
 }

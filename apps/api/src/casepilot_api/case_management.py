@@ -99,12 +99,14 @@ def create_test_case_record(
     case_key: str,
     position: int,
 ) -> TestCase:
-    test_case = TestCase(
-        space_id=collection.space_id, case_key=case_key, import_fields=payload.import_fields
-    )
-    db.add(test_case)
-    db.flush()
-    revision = TestCaseRevision(
+    return _create_case_records(
+        db, collection=collection, account=account, rows=[(case_key, payload)],
+        start_position=position,
+    )[0]
+
+
+def _initial_revision(test_case: TestCase, payload: TestCaseCreate) -> TestCaseRevision:
+    return TestCaseRevision(
         test_case_id=test_case.id,
         revision_number=1,
         title=payload.title.strip(),
@@ -123,26 +125,50 @@ def create_test_case_record(
         test_domains=normalize_tags(payload.test_domains),
         automation_type=payload.automation_type,
     )
-    db.add(revision)
+
+
+def _create_case_records(
+    db: Session,
+    *,
+    collection: CaseCollection,
+    account: Account,
+    rows: list[tuple[str, TestCaseCreate]],
+    start_position: int,
+) -> list[TestCase]:
+    # Save in FK order, with one flush per dependency level for the entire batch.
+    cases = [
+        TestCase(space_id=collection.space_id, case_key=key, import_fields=payload.import_fields)
+        for key, payload in rows
+    ]
+    db.add_all(cases)
     db.flush()
-    test_case.current_revision_id = revision.id
-    db.add(
-        CollectionCaseMembership(
-            collection_id=collection.id,
-            test_case_id=test_case.id,
-            position=position,
+    revisions = [
+        _initial_revision(case, payload)
+        for case, (_, payload) in zip(cases, rows, strict=True)
+    ]
+    db.add_all(revisions)
+    db.flush()
+    for position, (test_case, revision) in enumerate(
+        zip(cases, revisions, strict=True), start_position
+    ):
+        test_case.current_revision_id = revision.id
+        db.add(
+            CollectionCaseMembership(
+                collection_id=collection.id,
+                test_case_id=test_case.id,
+                position=position,
+            )
         )
-    )
-    write_audit(
-        db,
-        space_id=collection.space_id,
-        actor_id=account.id,
-        action="test_case.created",
-        resource_type="test_case",
-        resource_id=test_case.id,
-        payload={"case_key": case_key},
-    )
-    return test_case
+        write_audit(
+            db,
+            space_id=collection.space_id,
+            actor_id=account.id,
+            action="test_case.created",
+            resource_type="test_case",
+            resource_id=test_case.id,
+            payload={"case_key": test_case.case_key},
+        )
+    return cases
 
 
 def write_audit(
@@ -1637,17 +1663,13 @@ def create_test_cases_batch(
 
     start_position = collection_to_view(db, collection).case_count
     try:
-        created = [
-            create_test_case_record(
-                db,
-                collection=collection,
-                payload=item,
-                account=account,
-                case_key=case_keys[index],
-                position=start_position + index,
-            )
-            for index, item in enumerate(payload.cases)
-        ]
+        created = _create_case_records(
+            db,
+            collection=collection,
+            account=account,
+            rows=list(zip(case_keys, payload.cases, strict=True)),
+            start_position=start_position,
+        )
         db.commit()
     except IntegrityError as error:
         db.rollback()

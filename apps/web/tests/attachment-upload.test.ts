@@ -61,3 +61,22 @@ test('attachment readiness checks only its own source, not the full library', as
   assert.ok(paths[0].endsWith('/api/v1/knowledge-sources/source-1'));
   await assert.rejects(waitForKnowledgeSource('another-space', 'source-1'), /当前空间/);
 });
+
+test('attachment polling checks fast sources early and backs off during long indexing', async t => {
+  const { waitForKnowledgeSource } = await import('../lib/casepilot-api');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const delays: number[] = [];
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    setTimeout: (done: () => void, delay: number) => { delays.push(delay); done(); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    id: 'doc', space_id: 'space', status: delays.length < 7 ? 'processing' : 'ready',
+  }));
+  await waitForKnowledgeSource('space', 'doc');
+  assert.ok(delays[0] <= 250);
+  assert.deepEqual(delays.slice(-2), [1200, 1200]);
+});

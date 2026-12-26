@@ -610,9 +610,16 @@ def _approved_binding_delta(db, run, conversation, token, updates, removed, adop
         raise HTTPException(409, "workbench_approval_delta_outside_artifact")
     if adopted and token.source_kind != "candidates":
         raise HTTPException(409, "workbench_approval_adoption_invalid")
+    asset_ids = {UUID(ref[6:]) for ref in changed if ref.startswith("asset:")}
+    assets = {
+        f"asset:{case.id}": case for case in db.scalars(
+            select(TestCase).where(TestCase.id.in_(asset_ids)).execution_options(
+                populate_existing=True)
+        )
+    } if asset_ids else {}
     for ref, version in updates.items():
         if ref.startswith("asset:"):
-            case = db.get(TestCase, UUID(ref.split(":", 1)[1]), populate_existing=True)
+            case = assets.get(ref)
             valid = (case is not None and case.space_id == run.space_id and case.deleted_at is None
                      and str(case.current_revision_id) == str(version))
         else:
@@ -626,7 +633,7 @@ def _approved_binding_delta(db, run, conversation, token, updates, removed, adop
             raise HTTPException(409, "workbench_approval_effect_mismatch")
     for ref in removed:
         if ref.startswith("asset:"):
-            case = db.get(TestCase, UUID(ref.split(":", 1)[1]), populate_existing=True)
+            case = assets.get(ref)
             valid = (case is not None and case.space_id == run.space_id
                      and case.deleted_at is not None)
             if collection_delete:

@@ -103,6 +103,18 @@ def create_test_brief(
             dict(source_operation.payload).get("reference_binding") if source_operation else {}
         )
     content_data = payload.content.model_dump(mode="json")
+    planning = content_data["planning"]
+    if "evidence_brief_id" in planning:
+        # A compact snapshot may only inherit evidence from the exact locked
+        # predecessor in this conversation. Never look up a client-supplied ID.
+        if (
+            previous is None
+            or payload.base_version != previous.version
+            or planning.pop("evidence_brief_id") != str(previous.id)
+            or not (previous.content.get("planning") or {}).get("evidence")
+        ):
+            raise HTTPException(409, "test_brief_version_changed")
+        planning["evidence"] = previous.content["planning"]["evidence"]
     from casepilot_api.workbench_plan_authority import edited_plan
 
     try:

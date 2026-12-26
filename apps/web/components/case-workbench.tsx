@@ -13,6 +13,7 @@ import { CaseDrawerControls, ReviewCaseContent } from "@/components/case-review-
 import { ChatReferences } from "@/components/chat-references";
 import { CaseIdentifier } from "@/components/case-automation";
 import { CaseFilterBar } from "@/components/case-filter-bar";
+import { WorkbenchCaseRows } from "@/components/workbench-case-rows";
 import { emptyCaseFilters } from "@/lib/case-filters";
 import { adjacentIndex, useCaseNavigation } from "@/lib/use-case-navigation";
 import { filterWorkbenchCases, workbenchPlaylistCases } from "@/lib/workbench-case-list";
@@ -47,7 +48,7 @@ import { changeCodexThread, changeDesign, CodexThreadError, publishContext, reus
 import { ContextSwitch, WorkspaceContext } from "@/components/workspace-context";
 import { WorkspaceFiles } from "@/components/workspace-files";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
-import { activeConversationAttachments, ConversationAttachments, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
+import { activeConversationAttachments, bindStoredFiles, ConversationAttachments, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 import { caseMapHints } from "@/lib/case-map-branches";
 import { planningModuleAliases } from "@/lib/case-module-tree";
 import { matchesRewriteScope, rewriteSelectionLabel } from "@/lib/rewrite-selection";
@@ -1419,7 +1420,7 @@ export function CaseWorkbench({
         (percent) => update({ percent, status: percent === 100 ? "processing" : "uploading" }),
       );
       persisted = true;
-      update({ percent: 100, status: "processing" });
+      setAttachments(current => bindStoredFiles(current, entries, result.document_ids));
       await readWorkspaceSnapshot(() => getConversation(workspace.id));
       await waitForKnowledgeSource(spaceId, result.source.id);
       setSourceIds((current) => [...new Set([...current, result.source.id])]);
@@ -4318,7 +4319,7 @@ export function CaseWorkbench({
                 {!filteredCases.length && <p className="principle-empty">{!reviewingDrafts && !cases.length && candidates.length
                   ? pick("No cases in this collection yet. Adopt drafts to add them here.", "当前集合暂无用例。采纳候选后，用例会显示在这里。")
                   : pick("No matching cases. Adjust or clear the filters.", "没有匹配用例，请调整或清空筛选条件。")}</p>}
-                {filteredCases.map((testCase) => {
+                <WorkbenchCaseRows cases={filteredCases} activeIndex={activeListIndex}>{testCase => {
                   const draft = draftsById.get(testCase.id);
                   const candidate = draft?.candidate;
                   const adopted = adoptedDrafts.get(testCase.id);
@@ -4418,7 +4419,7 @@ export function CaseWorkbench({
                       </div>}
                     </div>
                   );
-                })}
+                }}</WorkbenchCaseRows>
               </div>
             )}
           </section>

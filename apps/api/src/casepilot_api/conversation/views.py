@@ -254,7 +254,6 @@ def _brief_view(
         stored_content["test_object"] = resolved_test_object
         stored_content["open_questions"] = []
     content = TestBriefContent.model_validate(stored_content)
-    normalized_content = content.model_dump(mode="json")
     return WorkspaceTestBriefView(
         id=brief.id,
         source_operation_id=brief.source_operation_id,
@@ -263,7 +262,7 @@ def _brief_view(
         markdown_content=(
             brief.markdown_content
             if not recovered_test_object and brief.markdown_content
-            else render_test_brief_markdown(brief.version, normalized_content)
+            else render_test_brief_markdown(brief.version, content.model_dump(mode="json"))
         ),
         status=brief.status,
         confirmed_at=brief.confirmed_at,
@@ -595,8 +594,27 @@ def _change_set_view(change_set: CaseChangeSet) -> CaseChangeSetView:
     )
 
 
+def _compact_workbench_view(view: ConversationView) -> ConversationView:
+    # Project only the response DTOs. Jobs, approvals and downloads always
+    # operate on the original plan and immutable evidence stored in the DB.
+    for brief in view.test_briefs:
+        planning = brief.content.planning
+        if planning.get("evidence"):
+            brief.content.planning = {
+                **{key: value for key, value in planning.items() if key != "evidence"},
+                "evidence_brief_id": str(brief.id),
+            }
+    for operation in view.operation_history:
+        operation.result.pop("test_brief", None)
+    if view.operation_plan:
+        for operation in view.operation_plan.operations:
+            operation.result.pop("test_brief", None)
+    return view
+
+
 def _stable_conversation_view(
-    db: Session, conversation: Conversation, *, expected_collection_id: UUID | None = None
+    db: Session, conversation: Conversation, *, expected_collection_id: UUID | None = None,
+    compact: bool = False,
 ) -> ConversationView:
     # This projection reads several tables under READ COMMITTED. Retry if a
     # concurrent turn changed the workspace while we were assembling it.
@@ -613,7 +631,7 @@ def _stable_conversation_view(
         if current is None:
             raise HTTPException(404, "conversation_not_found")
         if tuple(current) == observed:
-            return view
+            return _compact_workbench_view(view) if compact else view
         # Also discard any mapped child rows retained by this session.
         db.expire_all()
         db.refresh(conversation)

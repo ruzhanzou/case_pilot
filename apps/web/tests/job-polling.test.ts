@@ -64,5 +64,19 @@ for (const mode of ["generation", "conversation"] as const) {
     assert.equal(Source.current.closed, true);
     poll();
     assert.equal(fetch.mock.callCount(), 2);
+    if (mode === "generation") {
+      for (const status of ["completed", "failed"]) {
+        const result = watchGeneration("edit", () => {});
+        const before = fetch.mock.callCount();
+        Source.current.dispatchEvent(new MessageEvent("rewrite." + status, { data: "{}" }));
+        await flush();
+        assert.equal(fetch.mock.callCount(), before + 1, "resolve from the rewrite event without a poll");
+        assert.equal(Source.current.closed, true);
+        resolveRequest(Response.json({ id: "edit", status }));
+        assert.equal((await result).status, status);
+        poll();
+        assert.equal(fetch.mock.callCount(), before + 1);
+      }
+    }
   });
 }

@@ -177,7 +177,14 @@ celery_app.conf.update(
         },
         "dispatch-task-outbox": {
             "task": "casepilot.agent.dispatch_task_outbox",
-            "schedule": 1.0,
+            "schedule": 0.5,
+            # Only redundant wake-ups may expire. Business tasks remain in the
+            # transactional outbox until a worker actually dispatches them.
+            "options": {"expires": 2.0},
+        },
+        "cleanup-task-outbox": {
+            "task": "casepilot.agent.cleanup_task_outbox",
+            "schedule": 3600.0,
         },
         "deliver-integration-callbacks": {
             "task": "casepilot.agent.deliver_integration_callbacks",
@@ -334,12 +341,10 @@ def recover_unclaimed_deliveries() -> dict[str, int]:
     return {"requeued": len(ids)}
 
 
-@celery_app.task(name="casepilot.agent.dispatch_task_outbox")
-def dispatch_task_outbox() -> dict[str, int]:
-    """Deliver committed outbox entries; failed deliveries remain retryable."""
+@celery_app.task(name="casepilot.agent.cleanup_task_outbox")
+def cleanup_task_outbox() -> dict[str, int]:
+    """Keep retention scans out of the latency-sensitive dispatcher."""
     store = JobStore(settings.database_url, settings.redis_url)
-    dispatched = 0
-    failed = 0
     with store.connection() as connection:
         cleaned = connection.execute(
             delete(task_outbox).where(
@@ -347,6 +352,16 @@ def dispatch_task_outbox() -> dict[str, int]:
                 task_outbox.c.dispatched_at < datetime.now(UTC) - timedelta(days=7),
             )
         ).rowcount
+    return {"cleaned": cleaned}
+
+
+@celery_app.task(name="casepilot.agent.dispatch_task_outbox")
+def dispatch_task_outbox() -> dict[str, int]:
+    """Deliver committed outbox entries; failed deliveries remain retryable."""
+    store = JobStore(settings.database_url, settings.redis_url)
+    dispatched = 0
+    failed = 0
+    with store.connection() as connection:
         rows = list(
             connection.execute(
                 select(task_outbox)
@@ -388,7 +403,7 @@ def dispatch_task_outbox() -> dict[str, int]:
                     )
                 )
                 failed += 1
-    return {"dispatched": dispatched, "failed": failed, "cleaned": cleaned}
+    return {"dispatched": dispatched, "failed": failed}
 
 
 STAGE_PROGRESS = {

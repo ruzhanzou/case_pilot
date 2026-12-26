@@ -1,15 +1,16 @@
 """Real ASGI/PG exact human-review transactions; no model calls."""
+from contextlib import contextmanager
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_workbench_bridge_integration import setup
 from test_workbench_reuse_journey import create_case
 
 from casepilot_api import workbench_continuation
-from casepilot_api.database import get_session_factory
+from casepilot_api.database import get_engine, get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
     Account,
@@ -28,7 +29,8 @@ from casepilot_api.workbench_continuation import TASK_NAME, create_run
 
 async def review_fixture(client, *, proposal_size=2, pin_selection=True):
     owner, collection, workspace = await setup(client)
-    cases = [await create_case(client, collection["id"], f"Review {index}") for index in range(2)]
+    cases = [await create_case(client, collection["id"], f"Review {index}")
+             for index in range(max(2, proposal_size))]
     payload = {"destination_collection_id": collection["id"]}
     if pin_selection:
         selected = await client.patch(f"/api/v1/workspaces/{workspace['id']}/selection", json={
@@ -69,6 +71,100 @@ async def review_fixture(client, *, proposal_size=2, pin_selection=True):
         ids = (run.id, change.id, operation.id)
         db.commit()
     return ids, cases
+
+
+@contextmanager
+def count_statements():
+    calls = []
+
+    def record(conn, cursor, statement, *args):
+        calls.append(statement.split()[0])
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield calls
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+@pytest.mark.asyncio
+async def test_batch_import_uses_grouped_writes_in_file_order():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, collection, _ = await setup(client)
+        rows = [{"title": f"Case {i}", "import_fields": {"source": str(i)},
+                 "steps": [{"action": "打开", "expected": "显示"}]} for i in range(20)]
+        with count_statements() as calls:
+            result = await client.post(
+                f"/api/v1/collections/{collection['id']}/test-cases/batch", json={"cases": rows})
+        assert result.status_code == 201, result.text
+        cases = result.json()
+        assert [case["title"] for case in cases] == [row["title"] for row in rows]
+        assert [case["import_fields"] for case in cases] == [row["import_fields"] for row in rows]
+        assert all(case["revision_number"] == 1 for case in cases)
+        assert len(calls) < 30
+
+
+@pytest.mark.asyncio
+async def test_batch_apply_groups_revision_checks_and_writes():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        (_, change_id, _), cases = await review_fixture(client, proposal_size=20)
+        refs = [case["id"] for case in cases]
+        with count_statements() as calls:
+            result = await client.post(f"/api/v1/case-change-sets/{change_id}/apply",
+                                       json={"review_refs": refs})
+        assert result.status_code == 200, result.text
+        saved = result.json()["test_cases"]
+        assert [case["id"] for case in saved] == refs
+        assert all(case["revision_number"] == 2 and case["priority"] == "P2" for case in saved)
+        assert len(calls) < 65
+
+
+@pytest.mark.asyncio
+async def test_compact_workbench_keeps_evidence_bound_to_exact_brief():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, _, workspace = await setup(client)
+        drafts = f"/api/v1/workspaces/{workspace['id']}/test-briefs"
+        view = f"/api/v1/conversations/{workspace['id']}"
+        evidence = [{"label": "source", "excerpt": "original"}]
+        content = {"test_object": "登录", "planning": {
+            "feature_points": [{"id": "f", "name": "登录", "module": "登录"}],
+            "test_points": [{"id": "p", "title": "验证登录", "feature_point_ids": ["f"]}],
+            "evidence": evidence}}
+        created = await client.post(drafts, json={"content": content})
+        assert created.status_code == 201, created.text
+        headers = {"X-CasePilot-View": "workbench"}
+        brief = (await client.get(view, headers=headers)).json()["test_briefs"][0]
+        assert "evidence" not in brief["content"]["planning"]
+        assert brief["content"]["planning"]["evidence_brief_id"] == brief["id"]
+        brief["content"]["test_objective"] = "检查登录状态"
+        brief["content"]["planning"]["evidence"] = [{"label": "untrusted"}]
+        unversioned = await client.post(drafts, json={"content": brief["content"]})
+        assert unversioned.status_code == 409
+        edited = await client.post(drafts, json={"content": brief["content"], "base_version": 1})
+        assert edited.status_code == 201, edited.text
+        stored = (await client.get(view)).json()["test_briefs"]
+        assert len(stored) == 2
+        assert all(row["content"]["planning"]["evidence"] == evidence for row in stored)
+        stale = await client.post(drafts, json={"content": brief["content"], "base_version": 2})
+        assert stale.status_code == 409
+        assert stale.json()["detail"] == "test_brief_version_changed"
+
+
+@pytest.mark.asyncio
+async def test_compact_view_omits_repeated_briefs_without_mutating_operation():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        (_, _, operation_id), _ = await review_fixture(client)
+        with get_session_factory()() as db:
+            op = db.get(ConversationOperation, operation_id)
+            op.result = {"test_brief": {"planning": {"evidence": ["large"]}}, "count": 2}
+            url = f"/api/v1/conversations/{op.conversation_id}"
+            db.commit()
+        compact = (await client.get(url, headers={"X-CasePilot-View": "workbench"})).json()
+        assert compact["operation_plan"]["operations"][0]["result"] == {"count": 2}
+        assert compact["operation_history"][0]["result"] == {"count": 2}
+        full = (await client.get(url)).json()
+        assert full["operation_history"][0]["result"]["test_brief"] == op.result["test_brief"]
 
 
 @pytest.mark.asyncio

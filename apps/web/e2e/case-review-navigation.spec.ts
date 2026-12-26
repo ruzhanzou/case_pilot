@@ -4,8 +4,8 @@ import { openCaseView } from "./open-case-view";
 test.use({ viewport: { width: 1560, height: 910 } });
 
 async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes" | "findings", {
-  singleModule = false, generated = false, locale = "zh-CN", stepsByCase = [],
-}: { singleModule?: boolean; generated?: boolean; locale?: string; stepsByCase?: { action: string; expected: string }[][] } = {}) {
+  singleModule = false, generated = false, locale = "zh-CN", stepsByCase = [], extraCases = 0,
+}: { singleModule?: boolean; generated?: boolean; locale?: string; stepsByCase?: { action: string; expected: string }[][]; extraCases?: number } = {}) {
   const collection = { id: "alpha", space_id: "space", name: "账号登录", lifecycle_status: "maintenance", case_count: 4, mind_map_notes: [] };
   const cases = ["手机号登录", "解绑设备", "验证码登录", "扫码登录"].map((title, index) => ({
     id: `case-${index}`, case_key: `TC-0${index}`, title, collection_ids: ["alpha"],
@@ -13,6 +13,10 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
     priority: index === 3 ? "P1" : "P0", case_type: "功能", tags: ["Smoke"], source: "manual", source_refs: [],
     preconditions: ["账号已注册"], steps: stepsByCase[index] ?? [{ id: "step", action: title, expected: "显示确认信息" }],
   }));
+  for (let i = 0; i < extraCases; i++) {
+    cases.push({ ...cases[0], id: `more-${i}`, case_key: `ROW-${i}`, title: `订单明细 ${i}` });
+  }
+  collection.case_count = cases.length;
   const candidates = mode === "candidates" ? cases.map((snapshot, position) => ({
     id: snapshot.id, ref: generated ? `codex-batch-${position + 1}` : snapshot.case_key, snapshot, position, version: 1, included: true, status: "candidate",
   })) : [];
@@ -73,6 +77,23 @@ async function openWorkspace(page: Page, mode: "list" | "candidates" | "changes"
   await page.goto("/workbench/collections/alpha");
   return writes;
 }
+
+test("large lists mount nearby rows and keep search and keyboard navigation across the full collection", async ({ page }) => {
+  await openWorkspace(page, "list", { extraCases: 500 });
+  const rows = page.locator(".principle-case-row");
+  await expect(rows.first()).toContainText("手机号登录");
+  expect(await rows.count()).toBeLessThan(150);
+  const area = page.locator(".principle-case-area");
+  await area.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  const last = rows.filter({ hasText: "订单明细 499" });
+  await expect(last).toBeVisible();
+  await last.getByRole("button").first().click();
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.locator('button[aria-pressed="true"]')).toContainText("订单明细 498");
+  await page.locator('.workbench-case-filter input[type="search"]').fill("订单明细 222");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("订单明细 222");
+});
 
 test("the list inspector displays procedure and validation as independent ordered sections", async ({ page }, info) => {
   const writes = await openWorkspace(page, "list", { locale: "en", stepsByCase: [

@@ -519,14 +519,12 @@ def refresh_selection_after_apply(
         return
     assert_selection_binding(conversation, operation)
     affected, removed = set(affected_refs), set(removed_refs)
-    items = []
-    for item in state["items"]:
-        if item["ref"] in removed:
-            continue
-        if item["ref"] in affected:
-            items.extend(_resolve_sources(db, account, conversation, [{"ref": item["ref"]}]))
-        else:
-            items.append(item)
+    kept = [item for item in state["items"] if item["ref"] not in removed]
+    changed = [{"ref": item["ref"]} for item in kept if item["ref"] in affected]
+    refreshed = {
+        item["ref"]: item for item in _resolve_sources(db, account, conversation, changed)
+    } if changed else {}
+    items = [refreshed.get(item["ref"], item) for item in kept]
     if items != state["items"]:
         _write(
             conversation,

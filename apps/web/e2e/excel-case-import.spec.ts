@@ -1,8 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import * as XLSX from "xlsx";
 
 const api = (process.env.CASEPILOT_E2E_API_URL ?? "http://localhost:8000") + "/api/v1";
+
+async function holdIndexStatus(page: Page) {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/knowledge-sources/*", async route => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
 
 test("mixed Excel rows can be reviewed, exported for repair and imported separately", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
@@ -21,12 +31,15 @@ test("mixed Excel rows can be reviewed, exported for repair and imported separat
   const composer = page.locator(".principle-composer");
   const upload = composer.locator('input[type="file"]');
   await expect(upload).toBeEnabled();
+  // Hold the index status request open until after import. The selected file
+  // is sufficient for the preview but must not be sent as evidence yet.
+  const release = await holdIndexStatus(page);
   await upload.setInputFiles({
     name: "mixed.xlsx", buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }),
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   const review = composer.getByRole("button", { name: "预览导入" });
-  await expect(review).toBeEnabled({ timeout: 60_000 });
+  await expect(review).toBeEnabled({ timeout: 5_000 });
   const input = composer.locator("textarea").first();
   await input.fill("退出后返回登录页。");
   await review.click();
@@ -49,6 +62,11 @@ test("mixed Excel rows can be reviewed, exported for repair and imported separat
   await expect(composer).toContainText("已导入 1 条用例");
   expect(await list()).toMatchObject([{ title: "登录" }]);
   await expect(input).toHaveValue(/第 4、5 行/);
+  const send = composer.locator('button[type="submit"]');
+  await expect(send).toBeDisabled();
+  release();
+  await expect(send).toBeEnabled({ timeout: 30_000 });
+  await expect(review).toHaveCount(0);
   await composer.getByRole("button", { name: "查看 2 条待补齐用例" }).click();
   await expect(dialog.getByRole("button", { name: "下载待补齐用例" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "导入 0 条用例" })).toBeDisabled();
@@ -92,12 +110,21 @@ for (const mode of ["new", "workspace"] as const) {
     const composer = page.locator(mode === "new" ? ".new-conversation__composer" : ".principle-composer");
     const input = composer.locator('input[type="file"]');
     await expect(input).toBeEnabled();
+    const release = await holdIndexStatus(page);
+    // Ensure the first snapshot is pending even when indexing wins the race.
+    await page.route("**/api/v1/conversations/*", async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      for (const file of snapshot.context.pending_attachments ?? []) file.status = "uploaded";
+      await route.fulfill({ response, json: snapshot });
+    }, { times: 1 });
     const upload = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/attachments"));
     await input.setInputFiles({ name: "login.xlsx", buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }),
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const thread = (await upload).url().replace(/\/attachments$/, "");
     const review = composer.getByRole("button", { name: "预览导入" });
-    await expect(review).toBeEnabled({ timeout: 60_000 });
+    await expect(review).toBeEnabled({ timeout: 5_000 });
     await expect(composer).toContainText("首张表识别到 1 条用例");
     if (mode === "new") await expect(composer).toContainText("随需求发送即可，无需导入");
     await expect(composer.locator(".case-import__question")).toHaveCount(0);
@@ -125,6 +152,14 @@ for (const mode of ["new", "workspace"] as const) {
     expect(rows).toHaveLength(1);
     expect(rows[0].import_fields).toEqual(fields);
     expect(rows[0].steps).toHaveLength(2);
+    // Creating an import destination must not cancel the pending index refresh
+    // for the unbound conversation.
+    await composer.locator("textarea").first().fill("根据这份表格生成登录用例");
+    const send = composer.locator('button[type="submit"]');
+    await expect(send).toBeDisabled();
+    release();
+    await expect(send).toBeEnabled({ timeout: 10_000 });
+    await expect(composer).toContainText("已导入 1 条用例");
     expect((await (await page.request.get(thread)).json()).context.pending_attachments).toHaveLength(1);
     await page.goto(`/cases/${destination.id}/${rows[0].id}`);
     await expect(page.locator(".case-table").getByRole("img", { name: "自动化用例" })).toBeVisible();

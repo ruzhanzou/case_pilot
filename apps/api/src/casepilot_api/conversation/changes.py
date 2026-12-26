@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from casepilot_api.auth import CurrentAccount
 from casepilot_api.candidate_scope import active_candidate_scope
-from casepilot_api.case_management import case_to_view, normalize_tags, write_audit
+from casepilot_api.case_management import cases_to_views, normalize_tags, write_audit
 from casepilot_api.conversation.access import _ensure_conversation
 from casepilot_api.conversation.candidates import _edited_candidate_snapshot
 from casepilot_api.conversation.intents import CHANGE_FIELDS
@@ -46,7 +46,6 @@ from casepilot_api.schemas import (
     CaseChangeSetView,
     ChangeSetApplyRequest,
     ConversationOperationView,
-    TestCaseView,
 )
 
 router = APIRouter()
@@ -480,12 +479,18 @@ def apply_change_set(
         raise HTTPException(status_code=409, detail=detail)
 
     formal_items = [item for item in write_items if item["target_type"] == "formal"]
-    formal_cases: dict[str, TestCase] = {}
-    for item in formal_items:
-        test_case = db.scalar(
-            select(TestCase).where(TestCase.id == UUID(item["test_case_id"]))
+    formal_ids = {UUID(item["test_case_id"]) for item in formal_items}
+    # Lock the complete write set in stable order. A stale row still aborts
+    # the entire decision, and deferred or rejected siblings stay unlocked.
+    locked_cases = {
+        case.id: case for case in db.scalars(
+            select(TestCase).where(TestCase.id.in_(formal_ids)).order_by(TestCase.id)
             .with_for_update().execution_options(populate_existing=True)
         )
+    } if formal_ids else {}
+    formal_cases: dict[str, TestCase] = {}
+    for item in formal_items:
+        test_case = locked_cases.get(UUID(item["test_case_id"]))
         if (
             test_case is None
             or test_case.deleted_at is not None
@@ -513,6 +518,29 @@ def apply_change_set(
             write_conflict("candidate_changed")
         candidate_cases[item["ref"]] = candidate
 
+    editing = [formal_cases[item["ref"]] for item in formal_items
+               if item.get("operation") != "delete"]
+    current_revisions = {
+        rev.id: rev for rev in db.scalars(select(TestCaseRevision).where(
+            TestCaseRevision.id.in_([case.current_revision_id for case in editing])
+        ))
+    } if editing else {}
+    # Rollbacks can point at an older revision, so allocate from the maximum.
+    latest_numbers = dict(db.execute(
+        select(TestCaseRevision.test_case_id, func.max(TestCaseRevision.revision_number))
+        .where(TestCaseRevision.test_case_id.in_([case.id for case in editing]))
+        .group_by(TestCaseRevision.test_case_id)
+    ).all()) if editing else {}
+    proposal_ids = {
+        UUID(item["candidate_revision_id"]) for item in change_set.items
+        if item["ref"] in reviewing and item.get("candidate_revision_id")
+    }
+    proposals = {
+        rev.id: rev for rev in db.scalars(select(CandidateRevision).where(
+            CandidateRevision.id.in_(proposal_ids)
+        ))
+    } if proposal_ids else {}
+    new_revisions: list[TestCaseRevision] = []
     created_cases: list[TestCase] = []
     candidate_snapshots: list[dict] = []
     updated_items: list[dict] = []
@@ -528,7 +556,7 @@ def apply_change_set(
         if not accepted:
             updated_items.append({**item, "status": "rejected"})
             if item.get("candidate_revision_id"):
-                candidate_revision = db.get(CandidateRevision, UUID(item["candidate_revision_id"]))
+                candidate_revision = proposals.get(UUID(item["candidate_revision_id"]))
                 if candidate_revision is not None and candidate_revision.status == "pending":
                     candidate_revision.status = "rejected"
             continue
@@ -576,18 +604,12 @@ def apply_change_set(
             )
         else:
             test_case = formal_cases[item["ref"]]
-            current_revision = db.get(TestCaseRevision, test_case.current_revision_id)
+            current_revision = current_revisions.get(test_case.current_revision_id)
             if current_revision is None:
                 raise HTTPException(status_code=409, detail="test_case_revision_not_found")
-            latest_number = (
-                db.scalar(
-                    select(func.max(TestCaseRevision.revision_number)).where(
-                        TestCaseRevision.test_case_id == test_case.id
-                    )
-                )
-                or 0
-            )
+            latest_number = latest_numbers[test_case.id]
             revision = TestCaseRevision(
+                id=uuid4(),
                 test_case_id=test_case.id,
                 revision_number=latest_number + 1,
                 title=str(merged["title"]).strip(),
@@ -615,12 +637,10 @@ def apply_change_set(
                 automation_type=current_revision.automation_type,
                 automation_cases=list(current_revision.automation_cases),
             )
-            db.add(revision)
-            db.flush()
-            test_case.current_revision_id = revision.id
+            new_revisions.append(revision)
             candidate_id = item.get("candidate_revision_id")
             if candidate_id:
-                candidate = db.get(CandidateRevision, UUID(candidate_id))
+                candidate = proposals.get(UUID(candidate_id))
                 if candidate is not None:
                     candidate.status = "applied"
                     candidate.proposed_snapshot = merged
@@ -647,6 +667,11 @@ def apply_change_set(
             }
         )
 
+    if new_revisions:
+        db.add_all(new_revisions)
+        db.flush()
+        for test_case, revision in zip(created_cases, new_revisions, strict=True):
+            test_case.current_revision_id = revision.id
     change_set.items = updated_items
     pending_count = sum(pending_decision(item) for item in updated_items)
     has_applied = any(item.get("status") == "applied" for item in updated_items)
@@ -797,13 +822,9 @@ def apply_change_set(
         ],
     )
     db.commit()
-    for test_case in created_cases:
-        db.refresh(test_case)
     return CaseChangeSetApplyView(
         change_set=_change_set_view(change_set),
-        test_cases=[
-            TestCaseView.model_validate(case_to_view(db, test_case)) for test_case in created_cases
-        ],
+        test_cases=cases_to_views(db, created_cases),
         candidate_snapshots=candidate_snapshots,
     )
 

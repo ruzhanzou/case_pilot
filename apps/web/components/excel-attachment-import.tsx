@@ -33,9 +33,10 @@ export function ImportQuestions({ preview, values, onChange, disabled }: {
   });
 }
 
-// Read the authenticated attachment by ID, including after a refresh. Unrelated
-// spreadsheets remain normal chat references and never trigger an import.
-export function ExcelAttachmentImport({ id, name, disabled, onReview, showReferenceHint }: {
+// Keep the initial source while the upload card transitions to ready. After a
+// page reload there is no selected File, so read the authenticated document.
+export function ExcelAttachmentImport({ id, name, localFile, disabled, onReview, showReferenceHint }: {
+  localFile?: File;
   id: string;
   name: string;
   disabled: boolean;
@@ -43,6 +44,7 @@ export function ExcelAttachmentImport({ id, name, disabled, onReview, showRefere
   showReferenceHint: boolean;
 }) {
   const { pick } = useI18n();
+  const [selectedFile] = useState(localFile);
   const [preview, setPreview] = useState<ExcelCaseImportPreview>();
   const [imported, setImported] = useState("");
   const [failed, setFailed] = useState(false);
@@ -50,13 +52,13 @@ export function ExcelAttachmentImport({ id, name, disabled, onReview, showRefere
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      const blob = await downloadKnowledgeDocument(id, controller.signal);
+      const blob = selectedFile ?? await downloadKnowledgeDocument(id, controller.signal);
       if (controller.signal.aborted || blob.size > MAX_EXCEL_IMPORT_BYTES) return;
-      const result = await parseTestCaseExcel(new File([blob], name), extensions.caseImportFields);
+      const result = await parseTestCaseExcel(selectedFile ?? new File([blob], name), extensions.caseImportFields);
       if (!controller.signal.aborted && result.hasCaseHeaders) setPreview(result);
     })().catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [id, name, retry]);
+  }, [id, name, retry, selectedFile]);
 
   if (failed) return <button className="excel-suggestion-retry" type="button" disabled={disabled}
     onClick={() => { setFailed(false); setRetry(value => value + 1); }}>
