@@ -49,7 +49,7 @@ async def test_real_voice_generation_then_two_edits(
     body = draft["snapshot"]
     print(body["title"], body["steps"])
     assert draft["version"] == 1
-    assert 1 <= len(body["steps"]) <= 4
+    assert all(s["action"] or s["expected"] for s in body["steps"])
     actions = " ".join(s["action"] for s in body["steps"])
     assert "停止" in actions
     checks = " ".join(s["expected"] for s in body["steps"]).lower()

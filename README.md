@@ -580,7 +580,7 @@ PYTHONPATH="$PWD/apps/api/src:$PWD/apps/agent/src" .venv/bin/python \
 
 ### 使用用例生成 Skill
 
-新用例默认用英文撰写，中文提问也适用。要切换语言，请明确写出“用中文生成用例”等要求。标题、前置条件、操作和预期按[统一格式](./docs/test-case-generation-standard.md#用例结构)输出，步骤通常为 1–4 行。口令和要求逐字核对的文案保留原文。
+新用例默认用英文撰写，中文提问也适用。要切换语言，请明确写出“用中文生成用例”等要求。标题、前置条件、操作和预期按[统一格式](./docs/test-case-generation-standard.md#用例结构)输出。步数由实际流程决定，每步简明描述一个操作，关键状态变化和独立检查点都要保留。口令和要求逐字核对的文案保留原文。
 
 **分享给其他 Codex 用户**时，可以直接[下载两个 Skill 的安装包](./docs/downloads/casepilot-codex-skills.zip?raw=true)，按[安装说明和示例](./docs/codex-skills.md)选用原版生成 Skill 或[独立对话版](./apps/agent/skills/casepilot-case-workflow/SKILL.md)。独立对话版可根据提供的需求和已有用例比对覆盖范围、规划测试点、补充或改写候选。访问工作台数据仍需单独接入。
 

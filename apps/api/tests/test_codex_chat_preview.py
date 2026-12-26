@@ -1,11 +1,12 @@
-"""Exercise the real chat API with a scripted App Server transport."""
+"""Exercise the chat API with a scripted transport and an opt-in live workflow."""
 
 import json
+import os
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
+from casepilot_agent.contracts import MAX_CASE_STEPS, NEW_CASE_WRITING_INSTRUCTION
 from test_codex_candidate_sync import keys, sandbox  # noqa: F401
 from test_codex_workbench_acceptance import ScriptedCodex
 
@@ -18,6 +19,60 @@ from casepilot_api.models import Conversation, ConversationMessage
 from casepilot_api.schemas import ConversationMessageCreate
 from casepilot_api.schemas import TestCaseCreate as CaseCreate
 from casepilot_api.workbench_agent import FinalAnswer
+
+LOGIN_STEPS = [
+    {"action": "打开登录页", "expected": ""},
+    {"action": "输入账号 2", "expected": ""},
+    {"action": "请求验证码", "expected": ""},
+    {"action": "", "expected": "显示验证码输入框"},
+    {"action": "输入错误验证码", "expected": "显示验证码错误"},
+    {"action": "重新获取验证码", "expected": "收到新验证码"},
+    {"action": "提交新验证码", "expected": "显示账号 2"},
+    {"action": "", "expected": "登录错误提示消失"},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("CASEPILOT_RUN_REAL_CODEX") != "1", reason="opt-in real Codex")
+@pytest.mark.parametrize("preview", [True, False])
+async def test_real_recording_workflow_preserves_transitions(
+    sandbox, monkeypatch, preview,  # noqa: F811
+):
+    client, post, collection, _, wid = sandbox
+    monkeypatch.setattr(entry, "run_codex_workbench", runtime.run_codex_workbench)
+    if preview:
+        sid = (await client.get("/auth/me")).json()["spaces"][0]["id"]
+        wid = (await post("/conversations", {"space_id": sid}))["id"]
+    path = f"/conversations/{wid}"
+    transitions = [
+        ("Start", "REC_ACTIVE"), ("Pause", "REC_PAUSED"), ("Resume", "REC_RESUMED"),
+        ("Stop", "REC_STOPPED"), ("Save", "REC_SAVED"), ("Reopen", "REC_OPENED"),
+    ]
+    goal = (
+        "为录音工具从开始录制到重新打开同一录音的完整流程生成 1 条测试用例。"
+        "初始状态为空闲，已授权麦克风。依次执行以下操作，按钮和状态栏文案均需逐字匹配。"
+        + "".join(f"点击“{action}”后状态栏显示“{status}”。" for action, status in transitions)
+    )
+    turn = await post(path + "/messages", {
+        "content": goal, "context_build_enabled": False, "use_space_knowledge": False,
+        "generation_strategy": "generate", **({} if preview else {"workbench_action": "generate"}),
+    })
+    if preview:
+        message = turn["assistant_message"]
+        assert message["metadata"]["chat_preview"]["case_count"] == 1
+        assert all(status in message["content"] for _, status in transitions)
+        await post(path + f"/chat-preview/{message['id']}/prepare", {
+            "collection_id": collection, "direct_generation": True,
+        })
+    case, = (await client.get(path)).json()["candidates"]
+    steps = case["snapshot"]["steps"]
+    print(case["snapshot"]["title"], steps)
+    # Operations and assertions can occupy different rows. Both must remain in order.
+    for field, index in (("action", 0), ("expected", 1)):
+        rows = iter(steps)
+        for transition in transitions:
+            assert any(transition[index] in row[field] for row in rows), transition
+    assert (await client.get(f"/collections/{collection}/test-cases")).json() == []
 
 
 @pytest.fixture
@@ -56,6 +111,9 @@ def turns(monkeypatch):
                         ],
                     },
                 }
+                second = call["arguments"]["cases"][1]
+                del second["action"], second["expected"]
+                second["steps"] = LOGIN_STEPS
                 first = call["arguments"]["cases"][0]
                 rejected = kwargs["on_tool"]({
                     **call, "callId": "duplicate", "arguments": {
@@ -126,8 +184,12 @@ def test_preview_field_limits_match_the_tool_schema_and_persistable_drafts():
     tool = preview_tool(bridge)
     fields = tool.input_schema["$defs"]["PreviewCase"]["properties"]
     limits = {"title": 300, "test_point": 400, "case_type": 40, "platform": 80, "feature": 60,
-              "precondition": 1000, "action": 1000, "expected": 1000}
+              "precondition": 1000}
     case = {"priority": "P1", **{key: "文" * limit for key, limit in limits.items()}}
+    case["steps"] = [{"action": "测" * 1000, "expected": "验" * 1000}]
+    assert fields["steps"]["maxItems"] == MAX_CASE_STEPS
+    step_fields = tool.input_schema["$defs"]["PreviewStep"]["properties"]
+    assert step_fields["action"]["maxLength"] == step_fields["expected"]["maxLength"] == 1000
     payload = {"topic": "名" * 120, "review_notes": ["注" * 1000], "cases": [case]}
     assert tool.input_schema["properties"]["topic"]["maxLength"] == 120
     assert tool.input_schema["properties"]["review_notes"]["items"]["maxLength"] == 1000
@@ -135,6 +197,14 @@ def test_preview_field_limits_match_the_tool_schema_and_persistable_drafts():
         assert fields[key]["maxLength"] == limit
         invalid = {**case, key: case[key] + "字"}
         reply = tool.handler({**payload, "cases": [invalid]})
+        assert reply["error_code"] == "invalid_chat_preview" and bridge.chat_preview is None
+    for steps in (
+        [], [{"action": " ", "expected": ""}],
+        [{"action": "测" * 1001, "expected": "显示账号"}],
+        [{"action": "登录", "expected": "验" * 1001}],
+        [{"action": "登录", "expected": "显示账号"}] * (MAX_CASE_STEPS + 1),
+    ):
+        reply = tool.handler({**payload, "cases": [{**case, "steps": steps}]})
         assert reply["error_code"] == "invalid_chat_preview" and bridge.chat_preview is None
     assert tool.handler(payload)["status"] == "preview_ready"
     draft = bridge.chat_preview.validated_drafts("pending").cases[0]
@@ -216,6 +286,7 @@ async def test_internal_or_bound_chat_keeps_evidence_rules(
         assert entry._CHAT_PREVIEW not in instructions
         assert entry._GENERATE in instructions
         assert NEW_CASE_WRITING_INSTRUCTION in instructions
+        assert "Prefer 1–4 steps" not in instructions
         assert ("public namesakes" in instructions) == (wid == unbound)
         assert "preview_case_drafts" not in instructions
 
@@ -227,6 +298,8 @@ async def test_confirm_only_numbered_preview_points_in_original_order(sandbox, t
     wid = (await post("/conversations", {"space_id": space}))["id"]
     path = f"/conversations/{wid}"
     answer = (await post(path + "/messages", {"content": "生成候选"}))["assistant_message"]
+    assert "**操作 6** 提交新验证码" in answer["content"]
+    assert "登录错误提示消失" in answer["content"]
     base = path + f"/chat-preview/{answer['id']}"
     await post(base + "/prepare", {"collection_id": collection})
     confirm = base + "/confirm"
@@ -238,6 +311,10 @@ async def test_confirm_only_numbered_preview_points_in_original_order(sandbox, t
     state = await post(confirm, {**payload, "point_numbers": [15, 2]})
     rows = state["candidates"]
     assert len(rows) == 2
+    assert rows[0]["snapshot"]["steps"] == LOGIN_STEPS
+    assert rows[0]["snapshot"]["step_evidence_ids"] == [
+        ["PREVIEW-2"] if step["expected"] else [] for step in LOGIN_STEPS
+    ]
     for row, number, feature in zip(rows, [2, 15], ["会话管理", "账号校验"], strict=True):
         snapshot = row["snapshot"]
         assert snapshot["title"] == f"登录场景 {number}"
@@ -389,6 +466,8 @@ async def test_legacy_preview_retains_original_scenarios_without_editing_stored_
         for case in metadata["chat_preview_data"]["cases"]:
             del case["test_point"]
             del case["feature"]
+            if len(case["steps"]) == 1:
+                case.update(case.pop("steps")[0])
         metadata["chat_preview"].update(collection_id=collection, consumed_at="previous")
         message.message_metadata = metadata
         db.commit()
@@ -421,6 +500,7 @@ async def test_direct_preview_stages_exactly_once_with_explicit_destination(
     result = await post(url, direct)
     rows = result["candidates"]
     assert len(rows) == 15 and rows[0]["snapshot"]["title"] == "登录场景 1"
+    assert rows[1]["snapshot"]["steps"] == LOGIN_STEPS
     assert result["messages"][-1]["metadata"]["preview_message_id"] == answer["id"]
     assert not (await client.get(f"/collections/{result['collection_id']}/test-cases")).json()
     assert (await post(url, direct))["candidates"] == rows

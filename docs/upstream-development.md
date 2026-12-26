@@ -18,7 +18,7 @@
 
 | 用户操作 | 对话区 | 工作区与写入条件 | 主要回归 |
 | --- | --- | --- | --- |
-| 用中文需求生成新用例，或明确指定用例语言 | 对话说明跟随用户语言。用例默认英文，明确指定时切换。独立 Skill 使用相同的[固定模板](codex-skills.md) | 按标题、前置条件、操作和预期组织正文。步骤简明，保留原始输入、精确文案和必要检查点。直接复用和局部改写保留未修改字段 | [安装包](../apps/agent/tests/test_generation_skill.py) · [批量生成](../apps/api/tests/test_codex_batch_generation.py) · [真实模型](../apps/api/tests/test_codex_voice_workflow.py) |
+| 用中文需求生成新用例，或明确指定用例语言 | 对话说明跟随用户语言。用例默认英文，明确指定时切换。独立 Skill 使用相同的[固定模板](codex-skills.md) | 按实际流程确定步数，每步写一个明确操作。对话预览转为候选后保留关键状态变化、原始输入和独立检查点。直接复用和局部改写保留未修改字段 | [安装包](../apps/agent/tests/test_generation_skill.py) · [多步预览与生成](../apps/api/tests/test_codex_chat_preview.py) · [批量生成](../apps/api/tests/test_codex_batch_generation.py) · [真实模型](../apps/api/tests/test_codex_voice_workflow.py) |
 | 在已绑定的 Codex 工作台续聊、压缩或新建 Thread | 顶部提示共享范围和编号。操作前确认，切换后标出原因并保留聊天、草稿与审阅状态。旧页面核对后重发 | 同一集合串行写入，跨账号不继承私有资料。压缩后恢复当前状态。新建时提取当前会话最近 20 轮内的可用片段、最多 5 个近期文件索引，按需读取其他授权资料 | [集合与事务](../apps/api/tests/test_collection_codex_threads.py) · [界面](../apps/web/e2e/shared-codex-thread.spec.ts) · [压缩、切换与连续修订](../apps/web/e2e/context-pack.spec.ts) |
 | 对话修订测试计划或 Context | 明确要修改的测试点或需求。展示新版本和确认入口 | 本轮先读再写，按版本校验。保留历史证据，变更触发条件、预期或需求事实时校验用户原文。引用文档按权限分页和续读 | [设计维护](../apps/api/tests/test_codex_design_tools.py) · [附件](../apps/api/tests/test_codex_evidence_pages.py) |
 | 首次打开工作台、审阅或新建用例 | 未设置显示语言时默认使用英文。切换中英文后，同一浏览器刷新保留选择 | 新建用例的默认类型和来源随界面语言显示。切换语言保留已有用例原文 | [工作区语言和新建默认值](../apps/web/e2e/workspace-case-tags.spec.ts) |

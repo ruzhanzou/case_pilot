@@ -11,9 +11,16 @@ from casepilot_agent.codex_voice_generation import (
     build_generation_request,
     validate_generation_output,
 )
-from casepilot_agent.contracts import SourceRef
+from casepilot_agent.contracts import MAX_CASE_STEPS, SourceRef
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 from sqlalchemy import select
 
 from casepilot_api.codex_workbench_runtime import CodexTool
@@ -30,7 +37,22 @@ from casepilot_api.workbench_selection import selection_state
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
                                         pattern=r"^[^\x00\r\n]+$")]
 DetailLine = Annotated[Line, Field(max_length=1000)]
+StepText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000,
+                                           pattern=r"^[^\x00\r\n]*$")]
 NOTICE = "通用测试草案，待核实，未入库"
+
+
+class PreviewStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: StepText
+    expected: StepText
+
+    @model_validator(mode="after")
+    def require_content(self):
+        if not self.action and not self.expected:
+            raise ValueError("empty_preview_step")
+        return self
 
 
 class PreviewCase(BaseModel):
@@ -49,19 +71,35 @@ class PreviewCase(BaseModel):
     priority: Literal["P0", "P1", "P2"]
     case_type: Line = Field(max_length=40)
     precondition: DetailLine
-    action: DetailLine
-    expected: DetailLine
+    steps: list[PreviewStep] = Field(min_length=1, max_length=MAX_CASE_STEPS)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_single_step_preview(cls, data):
+        # Retain saved previews and in-flight calls made with the original tool schema.
+        if isinstance(data, dict) and "steps" not in data and {"action", "expected"} <= data.keys():
+            data = data.copy()
+            data["steps"] = [{"action": data.pop("action"), "expected": data.pop("expected")}]
+        return data
 
     def render(self, index: int) -> str:
         indent = " " * (len(str(index)) + 2)
         feature = f"{self.feature} · " if self.feature else ""
-        return (
+        lines = [
             f"{index}. **{self.title}** · {feature}{self.platform} · "
-            f"{self.priority} · {self.case_type}  \n"
-            f"{indent}**测试点** {self.test_point}  \n"
-            f"{indent}**前提** {self.precondition}  \n{indent}**操作** {self.action}  \n"
-            f"{indent}**建议结果** {self.expected}"
-        )
+            f"{self.priority} · {self.case_type}",
+            f"{indent}**测试点** {self.test_point}",
+            f"{indent}**前提** {self.precondition}",
+        ]
+        action_number = 0
+        for step in self.steps:
+            if step.action:
+                action_number += 1
+                suffix = f" {action_number}" if len(self.steps) > 1 else ""
+                lines.append(f"{indent}**操作{suffix}** {step.action}")
+            if step.expected:
+                lines.append(f"{indent}**建议结果** {step.expected}")
+        return "  \n".join(lines)
 
 
 class ChatPreview(BaseModel):
@@ -120,7 +158,9 @@ class ChatPreview(BaseModel):
                 "case_type": case.case_type, "tags": [case.platform, "待核实"],
                 "preconditions": [case.platform, case.precondition],
                 "steps": [
-                    {"action": case.action, "expected": case.expected, "evidence_ids": [key]},
+                    {"action": step.action, "expected": step.expected,
+                     "evidence_ids": [key] if step.expected else []}
+                    for step in case.steps
                 ],
             })
         request = build_generation_request(self.topic, max_cases=20)

@@ -118,8 +118,8 @@ supplement. Never replace a draft by adding a batch.
 Respect the requested number of NEW cases. For a target total, query current cases in
 scope and add only the difference. Do not count examples, steps or business values.
 Never pad with duplicates or unsupported expectations. If evidence cannot support the
-count, explain the gap. Each draft must be independently runnable. Prefer 1–4 steps
-for simple cases and keep the necessary steps for longer scenarios.
+count, explain the gap. Each draft must be independently runnable. Follow the full
+workflow in order, with a concise action for each distinct operation.
 Group cases under stable functional module paths. Reuse a path for points of the
 same feature. Describe the specific trigger and observable outcome in test_point.
 Use priority P0, P1 or P2. Make initial data explicit for exact totals. Each case needs
@@ -152,6 +152,7 @@ _CHAT_PREVIEW = "\n" + NEW_CASE_WRITING_INSTRUCTION + """
 用简短的 topic 概括本次测试对象，功能清单放在各条的 feature 中。同一业务功能的多个测试点共用功能名。
 每条先写独立测试点 test_point，说明适用平台、触发条件和可观察的验证目标。
 再给出简明标题、平台、优先级、前提、具体操作和建议结果。每条聚焦一个独立风险，
+用 steps 按序列出必要操作与校验点。准备动作无独立结果时 expected 留空，附加校验可留空 action。
 按要求给足数量。优先覆盖主路径、异常恢复与真实平台差异，避免仅替换平台名来凑数。
 先读用户指定的资料。只把用户或资料给出的内容作为产品事实，此前助手举例的功能不算依据。
 缺少产品资料时，用通用测试经验设计不依赖具体实现的检查。主流程只使用当前版本实际可用的

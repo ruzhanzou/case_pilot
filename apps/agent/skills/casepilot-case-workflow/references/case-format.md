@@ -19,5 +19,5 @@ Use exactly `Title`, `Preconditions`, `Step`, `Action`, `Expected Result`, `Refe
 Use the example only for layout. Number cases within the response unless IDs are supplied. Restart step numbers at 1 for each case. Reference the actual test point and source, using a message or document location when no source ID exists. Map distinct sources to step numbers if needed. Keep open questions outside the case.
 
 - State one objective in the title. Leave the preconditions field empty when no setup is required.
-- Prefer 1–4 short rows. Start with the action verb and name the target. Keep the exact input and timing. Omit routine navigation unless it matters to the test.
+- Let the workflow determine the number of rows. Start each action with a verb and name its target. Keep the exact input, timing and order. Give actions that trigger important state changes, retries or recovery their own steps. Omit redundant wording without skipping required navigation or splitting a simple action.
 - Group immediate results of one action in its row. Translate state descriptions, retaining only literal test strings such as “停止” verbatim. Avoid “verify that”, “works as expected” and repeated setup. Leave a cell empty when the result is shared or a separate check has no new action. Never drop a required check to shorten a case.

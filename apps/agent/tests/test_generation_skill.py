@@ -14,7 +14,9 @@ from casepilot_agent.skills import (
 def test_case_output_language_is_scoped_to_new_content():
     writing = stage_language_guidance("test_case.generated")
     assert "默认使用英文" in writing and "明确指定用例语言" in writing
-    assert "1–4" in writing and "原样保留话术" in writing
+    assert "按实际流程确定步数" in writing and "原样保留话术" in writing
+    assert "关键状态变化" in writing and "所有独立校验点" in writing
+    assert "1–4" not in writing
     assert stage_language_guidance("enhancement.completed") == writing
     assert "保留各用例的原有语言" in stage_language_guidance("test_case.grounded")
     for stage in ("feature.generated", "test_point.generated", "test_case.rewritten"):
@@ -39,7 +41,9 @@ def test_codex_download_matches_both_standalone_skills():
             assert 'Say “停止” during playback.' in template
         assert sorted(archive.namelist()) == sorted(expected)
         for key, path in expected.items():
-            assert archive.read(key) == path.read_bytes(), key
+            content = archive.read(key)
+            assert content == path.read_bytes(), key
+            assert "1–4" not in content.decode(), key
 
 
 @pytest.mark.parametrize("project", [None, "untrusted project name"])

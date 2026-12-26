@@ -28,7 +28,9 @@
 | 操作步骤 | `steps[].action` | 用动词开头的短句写明对象、触发时机和输入，省略重复铺垫。要验证的动作不能提前写成已完成的前提 |
 | 预期结果 | `steps[].expected` | 写出可观察的状态、输出、数据或副作用。未明确的文案、阈值和规则列为待确认项 |
 
-新候选建议写成 1 至 4 行，复杂场景可以保留更多操作和校验点。各入口与用例管理接口统一，最多 100 行步骤、50 项前置条件。没有明确前提时留空。每条用例至少有一个操作和一个可观察的校验点。操作和校验点分别按顺序填写，多步可以共用一个预期，也可以单列额外校验点。Codex 草稿中，每个非空预期仍须关联本次可用的证据 ID。生成时清理无内容、无引用的空白占位行，不补写产品行为。
+步数由实际流程决定。每步写一个明确操作，触发关键状态变化的操作单独成步。保留先后顺序、输入、触发时机及所有独立检查点。省略重复铺垫，避免把不同操作挤进一行或把简单动作拆碎。未绑定用例集时，对话预览也按顺序展示各步，转为候选后保留步骤和对应引用。
+
+各入口与用例管理接口的存储上限为 100 行步骤、50 项前置条件。没有明确前提时留空。每条用例至少有一个操作和一个可观察的校验点。操作和校验点分别按顺序填写，多步可以共用一个预期，也可以单列额外校验点。Codex 草稿中，每个非空预期仍须关联本次可用的证据 ID。生成时清理无内容、无引用的空白占位行，不补写产品行为。
 
 ## 需求、功能、测试点与用例
 
@@ -77,4 +79,9 @@ python scripts/qa/run_offline.py -q --asyncio-mode=auto apps/agent/tests/test_co
   apps/api/tests/test_codex_draft_revision.py apps/api/tests/test_workbench_skills.py
 ```
 
-真实模型测试使用合成需求，会产生模型调用。配置可用的 Codex App Server 后，在隔离环境执行 `CASEPILOT_RUN_REAL_VOICE_WORKFLOW=1 python -m pytest -qs apps/api/tests/test_codex_voice_workflow.py`。它验证生成、两次改写与正式集合保持为空。性能对比应分别记录阶段输入字节、模型返回的 token、重试次数、首批和整批时间。仅凭请求缩小不能判断速度或费用变化。
+真实模型测试使用合成需求，会产生模型调用。配置可用的 Codex App Server 后，在隔离环境运行以下测试。
+
+- `CASEPILOT_RUN_REAL_CODEX=1 python -m pytest -qs --asyncio-mode=auto apps/api/tests/test_codex_chat_preview.py::test_real_recording_workflow_preserves_transitions` 检查对话预览和已绑定集合生成是否保留开始录音、暂停、恢复、停止、保存与重新打开的操作顺序和各状态。
+- `CASEPILOT_RUN_REAL_VOICE_WORKFLOW=1 python -m pytest -qs --asyncio-mode=auto apps/api/tests/test_codex_voice_workflow.py` 检查默认英文、指定中文和连续两次改写。两项测试均核对正式集合保持为空。
+
+性能对比应分别记录阶段输入字节、模型返回的 token、重试次数、首批和整批时间。仅凭请求缩小不能判断速度或费用变化。

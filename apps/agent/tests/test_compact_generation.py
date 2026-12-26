@@ -395,7 +395,8 @@ def test_long_flows_keep_all_setup_and_checkpoints_through_review(size):
 
     def generate(stage, instruction, payload, result_type, model_id):
         if stage == "test_case.generated":
-            assert "建议用 1–4 行" in instruction and payload["retry_attempt"] == 0
+            assert "按实际流程确定步数" in instruction and payload["retry_attempt"] == 0
+            assert "连续动作合并至同一action" not in instruction
             return result_type.model_validate({"test_cases": [row]})
         if result_type is PointSemanticChecks:
             assert payload["test_cases"][0]["steps"] == steps
@@ -575,7 +576,7 @@ def test_batch_configuration_preserves_coverage(size, concurrency, count):
 
             return OutputQuantity()
         calls.append(payload)
-        assert payload["prompt_version"] == "case-batch-v18-english-default"
+        assert payload["prompt_version"] == "case-batch-v19-workflow-steps"
         assert payload["batch_count"] <= size
         return execute(stage, instruction, payload, result_type, model_id)
 

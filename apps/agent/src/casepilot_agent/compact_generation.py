@@ -19,10 +19,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
+    CASE_STEP_GUIDANCE,
     GENERATION_GROUNDING_INSTRUCTION,
     MAX_CASE_PRECONDITIONS,
     MAX_CASE_STEPS,
-    STEP_COUNT_GUIDANCE,
     FeaturePlan,
     GenerationRequest,
     GenerationResult,
@@ -45,7 +45,7 @@ CONTRACT = "case_batch_v2"
 BATCH_SIZE = 5
 BATCH_CONCURRENCY = 4
 MAX_REPAIR_ROUNDS = 2
-PROMPT_VERSION = "case-batch-v18-english-default"
+PROMPT_VERSION = "case-batch-v19-workflow-steps"
 
 
 class CaseContent(BaseModel):
@@ -1067,7 +1067,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "test_case.generated",
                 GENERATION_GROUNDING_INSTRUCTION
                 + CASE_DESIGN_INSTRUCTION
-                + STEP_COUNT_GUIDANCE
+                + CASE_STEP_GUIDANCE
                 + context.voice
                 + "当前已确认测试说明约束本轮范围；对话中的要求按时" \
                     "间顺序理解，后续明确纠正覆盖旧要求，其余约束保留"
@@ -1085,8 +1085,7 @@ def run_compact(request, provider, execute_stage, on_batch, count):
                 "输入原文中的空格、设备和触发顺序，不添加未约定的中间结果。"
                 "user_specified_slots的场景与目标由用户逐点提供。以本条scenario区分初态和操作，"
                 "打开、查看、重新进入等用户动作放在action，不能写成自动跳转或额外断言。"
-                "只对objective给出的结果做断言。无独立结果的连续动作合并至同一action，"
-                "按原顺序写全动作，配上完整预期。对重复触发场景区分桩的预设行为和已执行次数。"
+                "只对objective给出的结果做断言。对重复触发场景区分桩的预设行为和已执行次数。"
                 "操作和校验点分别按顺序填写，数量可不同。准备动作无独立结果时expected留空，不补造预期。"
                 "逐条落实本测试点要求的全部可观察结果，包括错误码、状态、计数、数值边界和持续时间；不得因其他测试点已经覆盖而省略。"
                 "这些要求必须落实到前置、操作及预期，不能只出现在标题或来源引用；例如要求锁定时长时，应明确校验该时长或解锁时间，不能仅写锁定时刻正确。"

@@ -17,8 +17,8 @@ from pydantic import Field, ValidationError, create_model
 
 from casepilot_agent.contracts import (
     CASE_DESIGN_INSTRUCTION,
+    CASE_STEP_GUIDANCE,
     GENERATION_GROUNDING_INSTRUCTION,
-    STEP_COUNT_GUIDANCE,
     TEST_POINT_DESIGN_INSTRUCTION,
     AgentProvider,
     EnhancementResult,
@@ -827,6 +827,7 @@ class GenerationPipeline:
                     "test_case.generated",
                     GENERATION_GROUNDING_INSTRUCTION
                     + CASE_DESIGN_INSTRUCTION
+                    + CASE_STEP_GUIDANCE
                     + voice
                     + "为本批每个测试点各生成1条可执行用例，一次返回本" \
                         "批全部用例，不重新规划或扩大范围。"
@@ -1091,7 +1092,7 @@ class GenerationPipeline:
                 "不重复 previous_titles 中的测试目标。"
                 "严格遵循四段式用例规范：title 是单一测试目标；"
                 "preconditions 是环境、状态、身份、权限和测试数据前提；"
-                f"{STEP_COUNT_GUIDANCE}"
+                f"{CASE_STEP_GUIDANCE}"
                 "steps 按序写操作和校验点，action 不混入预期，expected 为可观察且可判定断言。"
                 "准备动作无独立结果时 expected 留空。每条用例至少有一个操作和一个校验点。"
                 "补充来源引用，避免‘正常’‘符合预期’等模糊表达。",
