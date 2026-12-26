@@ -1,0 +1,4 @@
+interface:
+  display_name: "CasePilot 用例工作流（独立对话版）"
+  short_description: "从需求与已有用例中找出覆盖缺口，规划测试点，生成和改写候选用例"
+  default_prompt: "使用 $casepilot-case-workflow 对照需求和已有用例，只为缺失的测试点生成候选，并标注依据。"
