@@ -3,12 +3,13 @@
 import { CollectionFields, useCollectionFields } from "@/components/collection-fields";
 import { ImportQuestions, type AttachmentImport } from "@/components/excel-attachment-import";
 import { extensions } from "@/extensions/installed";
-import type { CaseCollectionDto, TestCaseInput } from "@/lib/casepilot-api";
+import { excelRecognitionApi, type CaseCollectionDto, type TestCaseInput } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
 import {
   MAX_EXCEL_IMPORT_BYTES,
   MAX_EXCEL_IMPORT_ROWS,
   parseTestCaseExcel,
+  recognizeExcel,
   withImportDefaults,
   type ExcelCaseImportPreview,
 } from "@/lib/test-case-excel";
@@ -17,24 +18,27 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   LoaderCircle,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 type CaseImportDialogProps = {
+  spaceId: string;
   collection?: CaseCollectionDto;
   collections: CaseCollectionDto[];
   attachment?: AttachmentImport;
   saving: boolean;
   onClose: () => void;
-  onImport: (cases: TestCaseInput[], collectionId: string, newName: string, customFields?: Record<string, string>) => Promise<unknown>;
+  onImport: (preview: ExcelCaseImportPreview, collectionId: string, newName: string, customFields?: Record<string, string>) => Promise<unknown>;
 };
 
 const EXCEL_ACCEPT =
   ".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel";
 
 export function CaseImportDialog({
+  spaceId,
   collection,
   collections,
   attachment,
@@ -46,6 +50,10 @@ export function CaseImportDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ExcelCaseImportPreview | null>(attachment?.preview ?? null);
+  const [original, setOriginal] = useState<ExcelCaseImportPreview | null>(null);
+  const [progress, setProgress] = useState("");
+  const [page, setPage] = useState(0);
+  const request = useRef<AbortController | null>(null);
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [target, setTarget] = useState(collections.length ? "" : "new");
   const [newName, setNewName] = useState("");
@@ -57,11 +65,16 @@ export function CaseImportDialog({
   useLayoutEffect(() => {
     const dialog = dialogRef.current!;
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      request.current?.abort();
+      dialog.close();
+    };
   }, []);
 
   const readFile = async (file?: File) => {
-    if (!file || parsing || saving) return;
+    if (!file || parsing || saving || progress) return;
+    setOriginal(null);
+    setPage(0);
     setParsing(true);
     setError("");
     setPreview(null);
@@ -81,8 +94,39 @@ export function CaseImportDialog({
     }
   };
 
+  const recognize = async () => {
+    if (!preview?.sheet || request.current || saving) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setError("");
+    setProgress(pick("Identifying columns…", "正在识别列…"));
+    try {
+      const result = await recognizeExcel(preview, excelRecognitionApi(spaceId, controller.signal),
+        (batch, total) => setProgress(pick(`Reviewing batch ${batch}/${total}…`, `正在整理用例 ${batch}/${total}…`)));
+      if (controller.signal.aborted) return;
+      setOriginal(preview);
+      setPreview(result);
+      setPage(0);
+    } catch {
+      if (!controller.signal.aborted) setError(pick(
+        "AI recognition is unavailable. The original preview is unchanged. Check the model configuration or try again.",
+        "AI 识别暂不可用，已保留原表预览。请检查模型配置或稍后重试。",
+      ));
+    } finally {
+      request.current = null;
+      setProgress("");
+    }
+  };
+
+  const fieldLabels = {
+    title: pick("Title", "用例名称"), module: pick("Module", "模块"), setup: pick("Preconditions", "前置条件"),
+    test_procedure: pick("Procedure", "操作步骤"), validation: pick("Validation", "预期结果"),
+    description: pick("Description", "用例描述"), tags: pick("Tags", "标签"),
+    case_type: pick("Type", "用例类型"), priority: pick("Priority", "优先级"),
+  };
+  const pageSize = 10;
   const canImport = Boolean(
-    preview && preview.cases.length && !preview.blocked && !saving && !parsing &&
+    preview && preview.cases.length && !preview.blocked && !saving && !parsing && !progress &&
     (targetId === "new" ? newName.trim() : collections.some(item => item.id === targetId)),
   );
   const withDefaults = (item: TestCaseInput) => withImportDefaults(item, defaults);
@@ -182,8 +226,8 @@ export function CaseImportDialog({
             onChange={(event) => void readFile(event.target.files?.[0])}
           />
 
-          {(!preview || preview.blocked && !preview.issues.length) && <div className="case-import__columns">
-            <strong>{pick("Required columns", "列要求")}</strong>
+          {!preview && <div className="case-import__columns">
+            <strong>{pick("Standard headers", "标准表头")}</strong>
             <div>
               <span className="is-required">Title / Test_Case_Name / 用例标题 / 用例名称 {pick("required", "必填")}</span>
               <span>Description / Case Description / 用例描述 {pick("optional", "选填")}</span>
@@ -195,7 +239,12 @@ export function CaseImportDialog({
               <span>Priority / Level / 优先级</span>
               <span>Tag / Tags / 标签</span>
               <span>Module / 模块</span>
+              <span>Case Type / 用例类型</span>
             </div>
+            <p>{pick(
+              "For other headers or missing modules, choose AI recognition after selecting a file.",
+              "表头不同或缺少模块时，选择文件后可用 AI 识别与补齐。",
+            )}</p>
             <p>
               {pick(
                 `Priority or Level accepts P0/P1/P2, 0/1/2, High/Medium/Low, or 高/中/低. Priority takes precedence; blank values default to P1. Separate tags with commas, semicolons, or newlines. Up to ${MAX_EXCEL_IMPORT_ROWS} rows per import.`,
@@ -231,10 +280,38 @@ export function CaseImportDialog({
                     </small>
                   </span>
                 </div>
-                {!attachment && <button type="button" disabled={saving || parsing} onClick={() => inputRef.current?.click()}>
+                {!attachment && <button type="button" disabled={saving || parsing || !!progress} onClick={() => inputRef.current?.click()}>
                   {pick("Choose another", "重新选择")}
                 </button>}
               </div>
+
+              {preview.sheet && <div className="case-import__ai">
+                <div aria-live="polite">
+                  {preview.ai ? <>
+                    <strong>{pick(
+                      `${preview.ai.matches.length} columns matched · ${preview.ai.inferred.size} rows with suggestions`,
+                      `识别 ${preview.ai.matches.length} 列 · ${preview.ai.inferred.size} 行有补齐建议`,
+                    )}</strong>
+                    {preview.ai.matches.map(({ column, field }) =>
+                      <span key={column}>{preview.headers[column] || `#${column + 1}`} → {fieldLabels[field]}</span>)}
+                    {preview.ai.incomplete && <span role="alert">{pick(
+                      "Recognition stopped early. Check the remaining rows or restore the original and retry.",
+                      "部分数据未完成识别，请核对其余行，或恢复原表后重试。",
+                    )}</span>}
+                  </> : <span>{progress || pick(
+                    "Send unfamiliar columns with sample values and rows needing completion to the model. Keep original values and group cases with blank modules for the mind map.",
+                    "将未识别列的样本和待补齐行发给模型，保留原表已有值，为缺少模块的用例归纳脑图分组。",
+                  )}</span>}
+                </div>
+                {original ? <button className="management-button" type="button" disabled={saving}
+                  onClick={() => { setPreview(original); setOriginal(null); setPage(0); }}>
+                  {pick("Restore original", "恢复原表")}
+                </button> : <button className="management-button" type="button" disabled={saving || !!progress}
+                  onClick={() => void recognize()}>
+                  {progress ? <LoaderCircle className="auth-spinner" size={15} /> : <Sparkles size={15} />}
+                  {pick("Recognize and fill with AI", "AI 识别与补齐")}
+                </button>}
+              </div>}
 
               {preview.issues.length > 0 && <div className="case-import__pending">
                 <strong>{pick(`${preview.issues.length} rows need review`, `${preview.issues.length} 条待补齐`)}</strong>
@@ -258,43 +335,65 @@ export function CaseImportDialog({
               )}
 
               {!preview.blocked && (
-                <div className="case-import__table-wrap">
-                  <table className="case-import__table">
-                    <thead>
-                      <tr>
-                        <th>{pick("Test case", "用例名称")}</th>
-                        {extensions.caseImportFields.map(({ key, headers }) => <th key={key}>{headers[0]}</th>)}
-                        <th>{pick("Description", "用例描述")}</th>
-                        <th>{pick("Procedure", "操作步骤")}</th>
-                        <th>{pick("Validation", "预期结果")}</th>
-                        <th>automation_info</th>
-                        <th>{pick("Module", "模块")}</th>
-                        <th>Priority</th>
-                        <th>Tag</th>
-                        <th>{pick("Preconditions", "前置条件")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.cases.slice(0, 5).map(withDefaults).map((testCase, index) => (
-                        <tr key={`${testCase.title}-${index}`}>
-                          <td>{testCase.title}</td>
-                          {extensions.caseImportFields.map(({ key }) => <td key={key}>{testCase.import_fields?.[key] || "—"}</td>)}
-                          <td>{testCase.description || "—"}</td>
-                          <td>{testCase.import_fields?.test_procedure}</td>
-                          <td>{testCase.import_fields?.validation}</td>
-                          <td>{testCase.import_fields?.automation_info || "—"}</td>
-                          <td>{testCase.module || "—"}</td>
-                          <td>{testCase.priority}</td>
-                          <td>{testCase.tags.join("、") || "—"}</td>
-                          <td>{testCase.preconditions.length || "—"}</td>
+                <>
+                  <div className="case-import__table-wrap">
+                    <table className="case-import__table">
+                      <thead>
+                        <tr>
+                          <th>{pick("Row", "原行")}</th>
+                          <th>{fieldLabels.title}</th>
+                          <th>{fieldLabels.module}</th>
+                          <th>{fieldLabels.test_procedure}</th>
+                          <th>{fieldLabels.validation}</th>
+                          <th>{fieldLabels.setup}</th>
+                          <th>{fieldLabels.description}</th>
+                          {extensions.caseImportFields.map(({ key, headers }) => <th key={key}>{headers[0]}</th>)}
+                          <th>{fieldLabels.priority}</th>
+                          <th>{fieldLabels.case_type}</th>
+                          <th>{fieldLabels.tags}</th>
+                          <th>automation_info</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {preview.cases.length > 5 && (
-                    <p>{pick(`Showing the first 5. The remaining ${preview.cases.length - 5} will be imported after confirmation.`, `仅预览前 5 条，其余 ${preview.cases.length - 5} 条将在确认后一起导入。`)}</p>
-                  )}
-                </div>
+                      </thead>
+                      <tbody>
+                        {preview.cases.slice(page * pageSize, (page + 1) * pageSize).map(withDefaults).map((testCase, i) => {
+                          const index = page * pageSize + i;
+                          const row = preview.caseRows[index];
+                          const patch = preview.ai?.inferred.get(row);
+                          const mark = <small className="case-import__mark">AI</small>;
+                          return <tr key={row}>
+                            <td>{row}</td>
+                            <td>{patch?.title && mark}{testCase.title}</td>
+                            <td>{patch?.module && mark}{patch?.module
+                              ? <input aria-label={pick(`Module for row ${row}`, `第 ${row} 行模块`)}
+                                  placeholder={pick("Uncategorized", "未分类")}
+                                  maxLength={160} disabled={saving} value={testCase.module}
+                                  onChange={event => {
+                                    const cases = preview.cases.slice();
+                                    cases[index] = { ...cases[index], module: event.target.value };
+                                    setPreview({ ...preview, cases });
+                                  }} />
+                              : testCase.module || "—"}</td>
+                            <td>{patch?.test_procedure && mark}{testCase.import_fields?.test_procedure ?? patch?.test_procedure}</td>
+                            <td>{patch?.validation && mark}{testCase.import_fields?.validation ?? patch?.validation}</td>
+                            <td>{patch?.setup && mark}{testCase.preconditions.join("\n") || "—"}</td>
+                            <td>{testCase.description || "—"}</td>
+                            {extensions.caseImportFields.map(({ key }) => <td key={key}>{testCase.import_fields?.[key] || "—"}</td>)}
+                            <td>{testCase.priority}</td>
+                            <td>{testCase.case_type}</td>
+                            <td>{testCase.tags.join("、") || "—"}</td>
+                            <td>{testCase.import_fields?.automation_info || "—"}</td>
+                          </tr>;
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {preview.cases.length > pageSize && <div className="case-import__pages">
+                    <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>{pick("Previous", "上一页")}</button>
+                    <span>{page + 1} / {Math.ceil(preview.cases.length / pageSize)}</span>
+                    <button type="button" disabled={(page + 1) * pageSize >= preview.cases.length}
+                      onClick={() => setPage(page + 1)}>{pick("Next", "下一页")}</button>
+                  </div>}
+                </>
               )}
             </div>
           )}
@@ -317,7 +416,7 @@ export function CaseImportDialog({
               if (!preview || !canImport) return;
               setError("");
               try {
-                await onImport(preview.cases.map(withDefaults), targetId, newName.trim(),
+                await onImport({ ...preview, cases: preview.cases.map(withDefaults) }, targetId, newName.trim(),
                   targetId === "new" ? collectionFields.changes : undefined);
               } catch (caught) {
                 setError(caught instanceof Error ? caught.message : pick("Failed to import test cases", "用例导入失败"));

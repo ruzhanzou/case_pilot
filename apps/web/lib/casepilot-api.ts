@@ -1,3 +1,4 @@
+import type { ExcelRecognition } from "./test-case-excel";
 import type { CaseSearchCriteria } from "./case-search";
 import { isImageAttachment, isVideoAttachment } from "./image-attachments";
 import type { CollectionConfirmationReceipt } from "./workbench-collection-proposal";
@@ -2295,6 +2296,18 @@ export function createTestCase(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function excelRecognitionApi(spaceId: string, signal: AbortSignal): ExcelRecognition {
+  const base = `/api/v1/spaces/${spaceId}/case-import`;
+  return {
+    columns: columns => apiRequest(`${base}/columns`, {
+      method: "POST", signal, body: JSON.stringify({ columns }),
+    }),
+    suggestions: (rows, modules) => apiRequest(`${base}/suggestions`, {
+      method: "POST", signal, body: JSON.stringify({ rows, modules }),
+    }),
+  };
 }
 
 export function createTestCasesBatch(

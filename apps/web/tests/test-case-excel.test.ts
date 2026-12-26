@@ -3,7 +3,7 @@ import test from "node:test";
 
 import * as XLSX from "xlsx";
 
-import { parseTestCaseExcel } from "../lib/test-case-excel";
+import { parseTestCaseExcel, recognizeExcel } from "../lib/test-case-excel";
 
 for (const count of [100, 101, 147, 1000]) {
   test(`imports all ${count} rows without truncation`, async () => {
@@ -310,4 +310,113 @@ test("list markers do not consume decimals, version numbers or negative measurem
   assert.deepEqual(result.cases[0].steps, [
     { action: "打开", expected: "1.5 V" }, { action: "关闭", expected: "-0.5 V" },
   ]);
+});
+
+test("AI maps unfamiliar columns without replacing known cells or exposing extension data", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["用例标题", "怎么操作", "检查点", "业务域", "模块", "Ticket", "automation_info"],
+    ["原名", " 1. 点击登录 ", "显示首页", "登录", "已有模块", "0007", "script"],
+    [], ["退出", "点击退出", "显示登录页", "账号/退出", "", "0008", ""],
+  ]), [{ key: "ticket", headers: ["Ticket"] }]);
+  assert.ok(preview.sheet, "unrecognized headers must be available for review");
+  const result = await recognizeExcel(preview, {
+    columns: async columns => {
+      assert.deepEqual(columns.map(c => c.column), [1, 2, 3]);
+      return { matches: [
+        { column: 1, field: "test_procedure" }, { column: 2, field: "validation" },
+        { column: 3, field: "module" },
+      ] };
+    },
+    suggestions: async () => assert.fail("no blanks to infer"),
+  });
+  assert.deepEqual(result.cases.map(c => c.module), ["已有模块", "账号/退出"]);
+  assert.deepEqual(result.caseRows, [2, 4]);
+  assert.deepEqual(result.cases[0].import_fields, {
+    title: "原名", test_procedure: " 1. 点击登录 ", validation: "显示首页",
+    ticket: "0007", automation_info: "script",
+  });
+  assert.equal(preview.blocked, true);
+});
+
+test("AI fills missing titles and module paths, keeps invented assertions out of the import", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["操作步骤", "预期结果", "用例描述", "模块"],
+    ["点击登录", "显示首页", "", "账号/登录"], [],
+    ["点击退出", "", "显示登录页", ""], ["点击重试", "", "", ""],
+  ]));
+  assert.ok(preview.sheet);
+  const result = await recognizeExcel(preview, {
+    columns: async () => assert.fail("all headers recognized"),
+    suggestions: async (rows, modules) => {
+      assert.deepEqual(rows.map(r => r.row), [2, 4, 5]);
+      assert.deepEqual(modules, ["账号/登录"]);
+      return { suggestions: [
+        { row: 4, title: "退出", module: "账号/退出", validation: "显示登录页" },
+        { row: 2, title: "登录", module: "替换", validation: "错误" },
+        { row: 5, title: "重试", validation: "显示首页" },
+      ] };
+    },
+  });
+  assert.deepEqual(result.cases.map(c => c.title), ["登录", "退出"]);
+  assert.deepEqual(result.cases.map(c => c.module), ["账号/登录", "账号/退出"]);
+  assert.deepEqual(result.cases[1].steps, [{ action: "点击退出", expected: "显示登录页" }]);
+  assert.deepEqual(result.cases[0].import_fields, { test_procedure: "点击登录", validation: "显示首页" });
+  assert.equal(result.cases[1].import_fields?.validation, undefined);
+  assert.deepEqual(result.issues.map(r => r.row), [5]);
+});
+
+test("AI classification shares prior module names across batches, and partial failure keeps valid rows", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["用例标题", "测试步骤", "预期结果"],
+    ...Array.from({ length: 41 }, (_, i) => [`登录 ${i}`, "点击登录", "打开首页"]),
+  ]));
+  assert.ok(preview.sheet);
+  const result = await recognizeExcel(preview, {
+    columns: async () => assert.fail("no unknown headers"),
+    suggestions: async (rows, modules) => {
+      if (rows[0].row === 2) return { suggestions: rows.map(r => ({ row: r.row, module: "账号/登录" })) };
+      assert.deepEqual(modules, ["账号/登录"]);
+      throw new Error("unavailable");
+    },
+  });
+  assert.equal(result.cases.length, 41);
+  assert.equal(result.cases[39].module, "账号/登录");
+  assert.equal(result.cases[40].module, "");
+  assert.equal(result.ai?.incomplete, true);
+});
+
+test("an AI priority mapping never outranks an explicit Level and a missing type stays optional", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["用例标题", "测试步骤", "预期结果", "功能模块", "Level", "紧迫程度", "用例类型"],
+    ["登录", "点击登录", "打开首页", "账号", "高", "低", "安全"],
+    ["退出", "点击退出", "打开登录页", "账号", "", "低", ""],
+  ]));
+  const result = await recognizeExcel(preview, {
+    columns: async () => ({ matches: [{ column: 5, field: "priority" }] }),
+    suggestions: async () => assert.fail("all fields present"),
+  });
+  assert.deepEqual(result.cases.map(c => [c.priority, c.case_type]), [["P0", "安全"], ["P2", "功能"]]);
+});
+
+test("extension keys cannot shadow built-in module values or enter model input", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["用例标题", "测试步骤", "预期结果", "模块", "External group"],
+    ["登录", "点击登录", "打开首页", "账号", "0017"],
+  ]), [{ key: "module", headers: ["External group"] }]);
+  assert.equal(preview.cases[0].import_fields?.module, "0017");
+  const result = await recognizeExcel(preview, {
+    columns: async () => assert.fail("extension values must stay local"),
+    suggestions: async () => assert.fail("all fields present"),
+  });
+  assert.equal(result.cases[0].module, "账号");
+});
+
+test("common reference headers work offline in a direct import", async () => {
+  const preview = await parseTestCaseExcel(excelFile([
+    ["测试用例名称", "步骤", "Expected Result", "测试准备", "所属模块"],
+    ["登录", "点击登录", "打开首页", "账号可用", "账号"],
+  ]));
+  assert.deepEqual(preview.errors, []);
+  assert.deepEqual(preview.cases[0].preconditions, ["账号可用"]);
+  assert.equal(preview.cases[0].module, "账号");
 });

@@ -7010,6 +7010,54 @@ button.case-tag:hover {
   cursor: pointer;
 }
 
+.case-import__ai,
+.case-import__pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 12px;
+  color: #415574;
+}
+
+.case-import__ai {
+  background: #f1f6ff;
+  border-block: 1px solid #dbe7fa;
+}
+
+.case-import__ai > div {
+  flex: 1 1 290px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.case-import__ai strong { display: block; }
+.case-import__ai span { margin-right: 12px; }
+.case-import__ai span[role="alert"] { display: block; color: #87490d; }
+.case-import__pages { justify-content: center; }
+.case-import__pages button,
+.case-import__table input {
+  padding: 5px 8px;
+  border: 1px solid #c7d5eb;
+  border-radius: 5px;
+  background: white;
+  color: inherit;
+}
+
+.case-import__pages button:not(:disabled) { cursor: pointer; }
+.case-import__pages button:disabled { opacity: .5; }
+.case-import__table input { width: 150px; font: inherit; }
+.case-import__mark {
+  display: inline-block;
+  margin: 0 4px 4px 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: #1e50aa;
+  background: #e6efff;
+  font-weight: 650;
+}
+
 .case-import__pending {
   display: flex;
   align-items: center;
@@ -7087,6 +7135,8 @@ button.case-tag:hover {
   overflow-wrap: anywhere;
 }
 
+.case-import__table :is(td, th):first-child { min-width: 46px; }
+.case-import__table td:nth-child(2) { min-width: 120px; color: #34445a; }
 .case-import__table td:first-child {
   overflow: hidden;
   color: #34445a;

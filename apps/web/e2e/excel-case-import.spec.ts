@@ -166,3 +166,89 @@ for (const mode of ["new", "workspace"] as const) {
     await expect(page.locator(".case-detail .case-automation-original pre")).toHaveJSProperty("textContent", fields.automation_info);
   });
 }
+
+test("AI import previews mappings and editable mind map modules before saving", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  const registration = await page.request.post(`${api}/auth/register`, { data: {
+    email: `excel-ai-${Date.now()}@casepilot.test`, display_name: "Preview", password: "CasePilot123!",
+  } });
+  const space = (await registration.json()).spaces[0].id;
+  const collection = (await (await page.request.get(`${api}/spaces/${space}/collections`)).json())[0];
+  const list = async () => (await page.request.get(`${api}/collections/${collection.id}/test-cases`)).json();
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+    ["用例名称", "怎么做", "验证点", "模块"],
+    ["登录", "点击登录", "显示首页", "账号/登录"],
+    ["退出", "点击退出", "显示登录页", ""],
+  ]), "Cases");
+  await page.route("**/case-import/columns", route => route.fulfill({ json: { matches: [
+    { column: 1, field: "test_procedure" }, { column: 2, field: "validation" },
+  ] } }));
+  await page.route("**/case-import/suggestions", route => route.fulfill({ json: {
+    suggestions: [{ row: 3, module: "账号/退出" }],
+  } }));
+  await page.goto(`/cases/${collection.id}`);
+  await page.getByRole("button", { name: "从 Excel 导入用例" }).click();
+  const dialog = page.getByRole("dialog", { name: "从 Excel 导入用例" });
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "custom.xlsx", buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }),
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  await expect(dialog).toContainText("缺少必填列");
+  const recognize = dialog.getByRole("button", { name: "AI 识别与补齐" });
+  await recognize.click({ timeout: 4000 });
+  await expect(dialog).toContainText("怎么做 → 操作步骤");
+  await expect(dialog.getByLabel("第 3 行模块")).toHaveValue("账号/退出");
+  await dialog.getByRole("button", { name: "恢复原表" }).click();
+  await expect(dialog.getByRole("button", { name: "导入 0 条用例" })).toBeDisabled();
+  await recognize.click();
+  await dialog.getByLabel("第 3 行模块").fill("账号/退出登录");
+  expect(await list()).toHaveLength(0);
+  await dialog.getByRole("button", { name: "导入 2 条用例" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await list()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ title: "登录", module: "账号/登录" }),
+    expect.objectContaining({ title: "退出", module: "账号/退出登录" }),
+  ]));
+  await page.getByRole("button", { name: "用例脑图" }).click();
+  await expect(page.locator(`.react-flow__node[data-id="module-${encodeURIComponent("账号/退出登录")}"]`)).toBeVisible();
+});
+
+test("chat can review custom Excel headers and reports only the confirmed import", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("casepilot.locale.v1", "zh-CN"));
+  const registration = await page.request.post(`${api}/auth/register`, { data: {
+    email: `excel-chat-${Date.now()}@casepilot.test`, display_name: "Preview", password: "CasePilot123!",
+  } });
+  const space = (await registration.json()).spaces[0].id;
+  const collection = (await (await page.request.get(`${api}/spaces/${space}/collections`)).json())[0];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+    ["场景名", "执行动作", "应看到", "模块"],
+    ["登录", "提交", "显示首页", "账号/登录"], ["退出", "点击退出", "", "账号/退出"],
+  ]), "Cases");
+  await page.goto(`/workbench/collections/${collection.id}`);
+  const composer = page.locator(".principle-composer");
+  const upload = composer.locator('input[type="file"]');
+  await expect(upload).toBeEnabled();
+  await upload.setInputFiles({
+    name: "custom.xlsx", buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }),
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  await composer.getByRole("button", { name: "识别「custom.xlsx」中的用例" }).click();
+  const dialog = page.getByRole("dialog", { name: "从 Excel 导入用例" });
+  const recognize = dialog.getByRole("button", { name: "AI 识别与补齐" });
+  await page.route("**/case-import/columns", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await recognize.click();
+  await expect(dialog).toContainText("已保留原表预览");
+  await page.route("**/case-import/columns", route => route.fulfill({ json: { matches: [
+    { column: 0, field: "title" }, { column: 1, field: "test_procedure" }, { column: 2, field: "validation" },
+  ] } }));
+  await page.route("**/case-import/suggestions", route => route.fulfill({ json: { suggestions: [] } }));
+  await recognize.click();
+  await dialog.getByRole("button", { name: "仅导入 1 条完整用例" }).click();
+  await expect(composer).toContainText("已导入 1 条用例");
+  await composer.getByRole("button", { name: "查看 1 条待补齐用例" }).click();
+  await expect(dialog.getByText("第 3 行缺少", { exact: false })).toBeVisible();
+  await expect(recognize).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "导入 0 条用例" })).toBeDisabled();
+});

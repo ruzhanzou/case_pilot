@@ -21,6 +21,7 @@ from casepilot_api.config import get_settings
 from casepilot_api.conversations import router as conversation_router
 from casepilot_api.database import check_database
 from casepilot_api.dictation import router as dictation_router
+from casepilot_api.excel_import import router as excel_import_router
 from casepilot_api.extensions import install_extensions
 from casepilot_api.generation import router as generation_router
 from casepilot_api.integrations import router as integrations_router
@@ -49,6 +50,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(case_management_router)
+app.include_router(excel_import_router)
 app.include_router(generation_router)
 app.include_router(dictation_router)
 app.include_router(knowledge_router)

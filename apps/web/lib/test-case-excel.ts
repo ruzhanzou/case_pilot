@@ -10,12 +10,51 @@ export type ExcelCaseColumn = {
 };
 
 const ORIGINAL_COLUMNS = [
-  { key: "title", headers: ["Test_Case_Name", "Title", "用例标题", "用例名称"], required: true },
+  { key: "title", headers: ["Test_Case_Name", "Title", "用例标题", "用例名称", "测试用例名称", "测试标题", "Test Case Title"], required: true },
   { key: "description", headers: ["Case Description", "Test Case Description", "Description", "用例描述"], required: false },
-  { key: "test_procedure", headers: ["Test Procedure", "操作步骤", "测试步骤"], required: true },
-  { key: "validation", headers: ["Test Validation", "Validation", "Vaildtion", "Test Vaildtion", "预期结果"], required: true },
+  { key: "test_procedure", headers: ["Test Procedure", "操作步骤", "测试步骤", "步骤", "测试过程", "Steps", "Test Steps"], required: true },
+  { key: "validation", headers: ["Test Validation", "Validation", "Vaildtion", "Test Vaildtion", "预期结果", "预期", "Expected Result", "Expected Results", "Expected"], required: true },
   { key: "automation_info", headers: ["automation_info"], required: false },
 ] as const;
+
+const ADDITIONAL_COLUMNS = [
+  { key: "setup", headers: ["Test Setup", "前置条件", "前提条件", "测试准备", "Precondition", "Preconditions"] },
+  { key: "level", headers: ["Level"] },
+  { key: "priority", headers: ["Priority", "优先级"] },
+  { key: "tags", headers: ["Tag", "Tags", "标签"] },
+  { key: "module", headers: ["Module", "Feature Module", "模块", "功能模块", "所属模块"] },
+  { key: "case_type", headers: ["Case Type", "用例类型", "测试类型"] },
+] as const;
+
+type Field = Exclude<(typeof ORIGINAL_COLUMNS | typeof ADDITIONAL_COLUMNS)[number]["key"], "automation_info" | "level">;
+export type ExcelMatch = { column: number; field: Field };
+export type ExcelSample = { column: number; header: string; samples: string[] };
+export type ExcelEvidence = {
+  row: number;
+  title: string;
+  description: string;
+  test_procedure: string;
+  validation: string;
+  setup: string;
+  module: string;
+};
+export type ExcelSuggestion = { row: number } & Partial<Omit<ExcelEvidence, "row" | "description">>;
+export type ExcelRecognition = {
+  columns: (columns: ExcelSample[]) => Promise<{ matches: ExcelMatch[] }>;
+  suggestions: (rows: ExcelEvidence[], modules: string[]) => Promise<{ suggestions: ExcelSuggestion[] }>;
+};
+
+type Sheet = {
+  rows: { row: number; values: string[] }[];
+  originalColumns: (ExcelCaseColumn & { indexKey: string })[];
+  indexes: Map<string, number[]>;
+};
+
+type RecognitionResult = {
+  matches: ExcelMatch[];
+  inferred: Map<number, ExcelSuggestion>;
+  incomplete: boolean;
+};
 
 export type ExcelCaseImportPreview = {
   fileName: string;
@@ -23,6 +62,9 @@ export type ExcelCaseImportPreview = {
   hasCaseHeaders: boolean;
   totalRows: number;
   cases: TestCaseInput[];
+  caseRows: number[];
+  sheet?: Sheet;
+  ai?: RecognitionResult;
   blocked: boolean;
   headers: string[];
   issues: { row: number; values: string[]; reason: string }[];
@@ -111,7 +153,7 @@ export async function parseTestCaseExcel(
   const sheetName = workbook.SheetNames[0];
   const blocked = (message: string, totalRows = 0, hasCaseHeaders = false): ExcelCaseImportPreview => ({
     fileName: file.name, sheetName: sheetName ?? "", hasCaseHeaders, totalRows,
-    cases: [], headers: [], issues: [], errors: [message], blocked: true,
+    cases: [], caseRows: [], headers: [], issues: [], errors: [message], blocked: true,
   });
   if (!sheetName) {
     return blocked("工作簿中没有可读取的工作表");
@@ -132,60 +174,87 @@ export async function parseTestCaseExcel(
     const aliases = new Set(names.map(normalizeHeader));
     return headers.flatMap((header, i) => aliases.has(header) ? [i] : []);
   };
-  const originalColumns = [...ORIGINAL_COLUMNS, ...extraColumns].map(column => ({
-    ...column, indexes: indexesFor(...column.headers),
-  }));
-  const setupIndexes = indexesFor("Test Setup", "前置条件");
-  const levelIndexes = indexesFor("Level");
-  const priorityIndexes = indexesFor("Priority", "优先级");
-  const tagIndexes = indexesFor("Tag", "Tags", "标签");
-  const moduleIndexes = indexesFor("Module", "Feature Module", "模块", "功能模块");
-
-  const requiredColumns = originalColumns.filter(column => "required" in column && column.required);
-  const missingColumns = requiredColumns
-    .filter(({ indexes }) => !indexes.length)
-    .map(({ headers }) => headers[0]);
-  if (missingColumns.length) {
-    return blocked(`缺少必填列：${missingColumns.join("、")}`, Math.max(rows.length - 1, 0), missingColumns.length === 1);
-  }
-
+  const originalColumns = [
+    ...ORIGINAL_COLUMNS.map(column => ({ ...column, indexKey: column.key })),
+    ...extraColumns.map(column => ({ ...column, indexKey: `extra:${column.key}` })),
+  ];
+  const indexes = new Map(originalColumns.map(column => [column.indexKey, indexesFor(...column.headers)]));
+  for (const column of ADDITIONAL_COLUMNS) indexes.set(column.key, indexesFor(...column.headers));
   const dataRows = rows.slice(1).filter(row => columns.some(key => textValue(row[key])));
-  const issues: ExcelCaseImportPreview["issues"] = [];
-  const cases: TestCaseInput[] = [];
   if (!dataRows.length) return blocked("工作表中没有可导入的数据行", 0, true);
   if (dataRows.length > MAX_EXCEL_IMPORT_ROWS) {
     return blocked(`单次最多导入 ${MAX_EXCEL_IMPORT_ROWS} 条用例，当前有 ${dataRows.length} 条`, dataRows.length, true);
   }
+  const sheet: Sheet = {
+    originalColumns, indexes,
+    rows: dataRows.map(record => ({
+      row: record.__rowNum__ + 1, values: columns.map(key => String(record[key] ?? "")),
+    })),
+  };
+  return buildPreview({ fileName: file.name, sheetName, headers: originalHeaders }, sheet);
+}
 
-  dataRows.forEach(record => {
-    const excelRow = record.__rowNum__ + 1;
-    const row = columns.map(key => String(record[key] ?? ""));
-    const invalid = (reason: string) => issues.push({ row: excelRow, values: row, reason });
-    // Keep the first populated alias per row, including its original whitespace and numbering.
-    const raw = (indexes: number[]) => {
-      const index = indexes.find((i) => textValue(row[i]));
-      return index === undefined ? "" : String(row[index]);
+function mappedIndexes(sheet: Sheet, matches: ExcelMatch[]) {
+  const indexes = new Map(sheet.indexes);
+  for (const { column, field } of matches) {
+    // A recognized alias can only fill an empty cell after all named aliases.
+    const key = field === "priority" ? "level" : field;
+    indexes.set(key, [...(indexes.get(key) ?? []), column]);
+  }
+  return indexes;
+}
+
+function readField(indexes: Map<string, number[]>, row: string[], key: string) {
+  const column = indexes.get(key)?.find(i => textValue(row[i]));
+  return column === undefined ? "" : row[column];
+}
+
+function buildPreview(
+  { fileName, sheetName, headers }: Pick<ExcelCaseImportPreview, "fileName" | "sheetName" | "headers">,
+  sheet: Sheet, ai?: RecognitionResult,
+): ExcelCaseImportPreview {
+  const indexes = mappedIndexes(sheet, ai?.matches ?? []);
+  const requiredColumns = ORIGINAL_COLUMNS.filter(column => column.required);
+  const missingColumns = requiredColumns
+    .filter(({ key }) => !indexes.get(key)?.length)
+    .map(({ headers }) => headers[0]);
+  const base = { fileName, sheetName, headers, sheet, ai, totalRows: sheet.rows.length };
+  if (missingColumns.length && !ai) {
+    return {
+      ...base, blocked: true, hasCaseHeaders: missingColumns.length === 1,
+      cases: [], caseRows: [], issues: [], errors: [`缺少必填列：${missingColumns.join("、")}`],
     };
+  }
+  const caseRows: number[] = [];
+  const issues: ExcelCaseImportPreview["issues"] = [];
+  const cases: TestCaseInput[] = [];
+
+  sheet.rows.forEach(({ row: excelRow, values: row }) => {
+    const invalid = (reason: string) => issues.push({ row: excelRow, values: row, reason });
+    const raw = (key: string) => readField(indexes, row, key);
+    const patch = ai?.inferred.get(excelRow);
+    // Only literal workbook values belong in the original import snapshot.
     const importFields: Record<string, string> = {};
-    for (const { key, headers, indexes } of originalColumns) {
-      const value = raw(indexes);
+    for (const { key, headers, indexKey } of sheet.originalColumns) {
+      const value = raw(indexKey);
       if (value.includes("\0") || value.length > 32767) {
         invalid(`第 ${excelRow} 行 ${headers[0]} 含非法空字符或超过 32767 个字符`);
         return;
       }
       if (value) importFields[key] = value;
     }
+    const title = raw("title").trim() || patch?.title || "";
+    const description = raw("description").trim();
+    const procedure = raw("test_procedure").trim() || patch?.test_procedure || "";
+    const validation = raw("validation").trim() || patch?.validation || "";
+    const resolved = { title, test_procedure: procedure, validation };
     const missingValues = requiredColumns
-      .filter(({ key }) => !importFields[key])
+      .filter(({ key }) => !resolved[key])
       .map(({ headers }) => headers[0]);
     if (missingValues.length) {
       invalid(`第 ${excelRow} 行缺少：${missingValues.join("、")}`);
       return;
     }
-    const title = importFields.title.trim();
-    const description = importFields.description?.trim() ?? "";
-    const procedure = importFields.test_procedure.trim();
-    const validation = importFields.validation.trim();
     const checks = splitStructuredLines(validation);
     if (!splitStructuredLines(procedure).length) {
       invalid(`第 ${excelRow} 行缺少操作步骤，请在编号后填写具体操作`);
@@ -197,11 +266,16 @@ export async function parseTestCaseExcel(
       invalid(`第 ${excelRow} 行预期结果不具体，请填写可观察的结果`);
       return;
     }
-    const setup = raw(setupIndexes).trim();
-    const level = raw(levelIndexes).trim();
-    const explicitPriority = raw(priorityIndexes).trim();
-    const tagValue = raw(tagIndexes).trim();
-    const caseModule = raw(moduleIndexes).trim();
+    const setup = raw("setup").trim() || patch?.setup || "";
+    const level = raw("level").trim();
+    const explicitPriority = raw("priority").trim();
+    const tagValue = raw("tags").trim();
+    const caseModule = raw("module").trim() || patch?.module || "";
+    const caseType = raw("case_type").trim() || "功能";
+    if (caseType.length > 40) {
+      invalid(`第 ${excelRow} 行 Case Type 超过 40 个字符`);
+      return;
+    }
     if (title.length > 300) {
       invalid(`第 ${excelRow} 行 Test_Case_Name 超过 300 个字符`);
       return;
@@ -243,29 +317,114 @@ export async function parseTestCaseExcel(
       invalid(`第 ${excelRow} 行步骤超过 100 项`);
       return;
     }
+    caseRows.push(excelRow);
     cases.push({
       import_fields: importFields,
       title,
       description,
       module: caseModule,
       priority,
-      case_type: "功能",
+      case_type: caseType,
       tags,
       preconditions,
       steps,
-      source: `Excel 导入：${file.name}`.slice(0, 500),
+      source: `Excel 导入：${fileName}`.slice(0, 500),
     });
   });
 
   return {
-    fileName: file.name,
-    sheetName,
+    ...base,
     hasCaseHeaders: true,
-    totalRows: dataRows.length,
     cases,
+    caseRows,
     blocked: cases.length === 0,
-    headers: originalHeaders,
     issues,
     errors: issues.map(issue => issue.reason),
   };
+}
+
+function columnSamples(preview: ExcelCaseImportPreview, sheet: Sheet) {
+  const known = new Set([...sheet.indexes.values()].flat());
+  return preview.headers.flatMap((header, column) => {
+    if (known.has(column)) return [];
+    const samples: string[] = [];
+    for (const { values } of sheet.rows) {
+      const value = textValue(values[column]);
+      if (value) samples.push(value.slice(0, 160));
+      if (samples.length === 3) break;
+    }
+    return samples.length ? [{ column, header: header.slice(0, 120), samples }] : [];
+  });
+}
+
+function evidenceBatches(sheet: Sheet, indexes: Map<string, number[]>, modules: Set<string>) {
+  const batches: ExcelEvidence[][] = [];
+  let batch: ExcelEvidence[] = [];
+  let size = 0;
+  for (const { row, values } of sheet.rows) {
+    const get = (key: string, limit = 4000) => readField(indexes, values, key).trim().slice(0, limit);
+    const evidence = {
+      row, title: get("title", 300), description: get("description"), module: get("module", 160),
+      test_procedure: get("test_procedure"), validation: get("validation"), setup: get("setup"),
+    };
+    if (evidence.module) modules.add(evidence.module);
+    if (!evidence.description && !evidence.test_procedure) continue;
+    if (evidence.title && evidence.module && evidence.test_procedure && evidence.validation &&
+        (!evidence.description || evidence.setup)) continue;
+    const length = JSON.stringify(evidence).length;
+    if (batch.length && (batch.length === 40 || size + length > 38_000)) {
+      batches.push(batch);
+      batch = [];
+      size = 0;
+    }
+    batch.push(evidence);
+    size += length + 1;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+// Fit columns once for the whole sheet. Suggestions always use physical row numbers.
+export async function recognizeExcel(
+  preview: ExcelCaseImportPreview, api: ExcelRecognition, progress?: (current: number, total: number) => void,
+): Promise<ExcelCaseImportPreview> {
+  const { sheet } = preview;
+  if (!sheet) return preview;
+  const samples = columnSamples(preview, sheet);
+  const ai: RecognitionResult = { matches: [], inferred: new Map(), incomplete: samples.length > 64 };
+  if (samples.length) {
+    const columns = samples.slice(0, 64);
+    const { matches } = await api.columns(columns);
+    ai.matches = matches.filter(({ column }) => columns.some(c => c.column === column));
+  }
+  const modules = new Set<string>();
+  const batches = evidenceBatches(sheet, mappedIndexes(sheet, ai.matches), modules);
+  for (const [index, rows] of batches.entries()) {
+    progress?.(index + 1, batches.length);
+    try {
+      const { suggestions } = await api.suggestions(rows, [...modules].slice(0, 40));
+      for (const item of suggestions) {
+        const source = rows.find(r => r.row === item.row);
+        if (!source) continue;
+        const patch: ExcelSuggestion = { row: item.row };
+        if (!source.title && item.title) patch.title = item.title;
+        if (!source.module && item.module) {
+          patch.module = item.module;
+          modules.add(item.module);
+        }
+        for (const key of ["test_procedure", "validation", "setup"] as const) {
+          const quote = item[key];
+          if (!source[key] && quote && source.description.includes(quote)) patch[key] = quote;
+        }
+        if (Object.keys(patch).length > 1) ai.inferred.set(item.row, patch);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      // Keep successful mappings and batches, without retrying every row during an outage.
+      if (!ai.inferred.size && !ai.matches.length) throw error;
+      ai.incomplete = true;
+      break;
+    }
+  }
+  return buildPreview(preview, sheet, ai);
 }

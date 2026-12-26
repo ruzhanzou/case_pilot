@@ -4,6 +4,7 @@ import { collectionDecisionDestination, loadCollectionDecisionSnapshot } from "@
 import { AccessTokenSettings } from "@/components/access-token-settings";
 import { CaseEditorDialog } from "@/components/case-editor-dialog";
 import type { AttachmentImport } from "@/components/excel-attachment-import";
+import type { ExcelCaseImportPreview } from "@/lib/test-case-excel";
 import { CaseImportDialog } from "@/components/case-import-dialog";
 import { QuickChat } from "@/components/quick-chat";
 import type { QuickHandoff, QuickKind, QuickScope } from "@/lib/quick-chat";
@@ -214,7 +215,7 @@ export function CaseManagementApp({
     spaceId: string;
     collection?: CaseCollectionDto;
     attachment?: AttachmentImport;
-    onImported?: (name: string) => void;
+    onImported?: AttachmentImport["onImported"];
   }>();
   const [importingCollectionId, setImportingCollectionId] = useState("");
 
@@ -1430,7 +1431,7 @@ export function CaseManagementApp({
   };
 
   const importExcel = async (
-    inputs: TestCaseInput[], targetId: string, newName: string, customFields?: Record<string, string>,
+    preview: ExcelCaseImportPreview, targetId: string, newName: string, customFields?: Record<string, string>,
   ) => {
     if (!caseImport || caseImport.spaceId !== activeSpaceId || savingImport) return;
     const navigation = collectionDecisionNavigation.current;
@@ -1454,10 +1455,10 @@ export function CaseManagementApp({
       }
       const id = target.id;
       setImportingCollectionId(id);
-      const created = await createTestCasesBatch(id, inputs);
+      const created = await createTestCasesBatch(id, preview.cases);
       if (!navigation.active) return;
       setCaseImport(undefined);
-      caseImport.onImported?.(target.name);
+      caseImport.onImported?.(target.name, preview);
       // The batch is already committed. Never offer to submit it again if refresh fails.
       setCollections(items => items.map(item => item.id === id
         ? { ...item, case_count: item.case_count + created.length } : item));
@@ -1901,6 +1902,7 @@ export function CaseManagementApp({
       )}
       {caseImport && caseImport.spaceId === activeSpaceId && (
         <CaseImportDialog
+          spaceId={caseImport.spaceId}
           collection={caseImport.collection}
           collections={collections}
           attachment={caseImport.attachment}

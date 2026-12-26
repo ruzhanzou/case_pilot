@@ -8,7 +8,7 @@ import { MAX_EXCEL_IMPORT_BYTES, parseTestCaseExcel, type ExcelCaseImportPreview
 
 export type AttachmentImport = {
   preview: ExcelCaseImportPreview;
-  onImported: (collectionName: string) => void;
+  onImported: (collectionName: string, result: ExcelCaseImportPreview) => void;
   onPrepareRepair?: (instruction: string) => void;
 };
 
@@ -55,7 +55,7 @@ export function ExcelAttachmentImport({ id, name, localFile, disabled, onReview,
       const blob = selectedFile ?? await downloadKnowledgeDocument(id, controller.signal);
       if (controller.signal.aborted || blob.size > MAX_EXCEL_IMPORT_BYTES) return;
       const result = await parseTestCaseExcel(selectedFile ?? new File([blob], name), extensions.caseImportFields);
-      if (!controller.signal.aborted && result.hasCaseHeaders) setPreview(result);
+      if (!controller.signal.aborted && (result.hasCaseHeaders || result.sheet)) setPreview(result);
     })().catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [id, name, retry, selectedFile]);
@@ -65,6 +65,16 @@ export function ExcelAttachmentImport({ id, name, localFile, disabled, onReview,
     {pick(`Retry reading cases from ${name}`, `重试读取 ${name} 中的用例`)}
   </button>;
   if (!preview) return null;
+  const onImported = (name: string, result: ExcelCaseImportPreview) => {
+    setImported(name);
+    setPreview(result);
+  };
+  if (!preview.hasCaseHeaders && !imported) {
+    return <button type="button" className="excel-suggestion-retry" disabled={disabled}
+      onClick={() => onReview({ preview, onImported })}>
+      {pick(`Identify test cases in ${name}`, `识别「${name}」中的用例`)}
+    </button>;
+  }
   const count = preview.cases.length;
   const pending = preview.issues.length;
   return <div className="excel-suggestion">
@@ -74,13 +84,13 @@ export function ExcelAttachmentImport({ id, name, localFile, disabled, onReview,
         ? pick(`${count} ready · ${pending} need review`, `可导入 ${count} 条，待补齐 ${pending} 条`)
         : pick(`${count} cases on the first sheet`, `首张表识别到 ${count} 条用例`)}</span>
       {showReferenceHint && <span>{pick("To use as examples, send with your requirement. Import is optional.", "仅作参考时，随需求发送即可，无需导入。")}</span>}
-      <button type="button" disabled={disabled} onClick={() => onReview({ preview, onImported: setImported })}>
+      <button type="button" disabled={disabled} onClick={() => onReview({ preview, onImported })}>
         {preview.blocked ? pick("Check errors", "查看导入错误") : pick("Review import", "预览导入")}
       </button>
     </>}
     {imported && pending > 0 && <button type="button" disabled={disabled} onClick={() => onReview({
-      preview: { ...preview, cases: [], blocked: true, totalRows: pending },
-      onImported: setImported,
+      preview: { ...preview, sheet: undefined, ai: undefined, caseRows: [], cases: [], blocked: true, totalRows: pending },
+      onImported,
     })}>
       {pick(`Review ${pending} pending rows`, `查看 ${pending} 条待补齐用例`)}
     </button>}
