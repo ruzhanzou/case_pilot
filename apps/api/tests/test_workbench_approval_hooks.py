@@ -336,3 +336,45 @@ async def test_repeated_clarification_cycles_emit_new_events_once(monkeypatch):
                 WorkbenchContinuation.run_id == run_id,
                 WorkbenchContinuation.event_kind == "job_completed")))
             assert versions == {"awaiting_input:1", "awaiting_input:2"}
+
+
+@pytest.mark.asyncio
+async def test_clarification_only_resumes_the_original_conversation_in_a_shared_collection():
+    from casepilot_api.models import GenerationJob
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        owner, collection, workspace = await setup(client)
+        other = (await client.post("/api/v1/conversations", json={
+            "collection_id": collection["id"],
+        })).json()
+        with get_session_factory()() as db:
+            job = GenerationJob(
+                space_id=UUID(owner["spaces"][0]["id"]), account_id=UUID(owner["id"]),
+                collection_id=UUID(collection["id"]), status="awaiting_input", operation="generate",
+                input_payload={"conversation_id": workspace["id"], "task_revision": 1},
+                output_payload={},
+            )
+            db.add(job)
+            db.commit()
+            job_id = job.id
+        answers = {"answers": [{"question_id": "q1", "answer": "明确要求"}]}
+        endpoint = f"/generation-jobs/{job_id}/answers"
+        wrong = await client.post(f"/api/v1/conversations/{other['id']}{endpoint}", json=answers)
+        assert wrong.status_code == 404, wrong.text
+        assert wrong.json()["detail"] == "generation_job_not_found"
+        with get_session_factory()() as db:
+            job = db.get(GenerationJob, job_id)
+            assert job.status == "awaiting_input"
+            assert job.input_payload == {"conversation_id": workspace["id"], "task_revision": 1}
+            assert db.scalar(select(TaskOutbox).where(TaskOutbox.task_id == str(job_id))) is None
+            assert db.scalar(select(ConversationMessage).where(
+                ConversationMessage.conversation_id == UUID(other["id"]),
+                ConversationMessage.role == "user",
+            )) is None
+        url = f"/api/v1/conversations/{workspace['id']}{endpoint}"
+        assert (await client.post(url, json=answers)).status_code == 202
+        assert (await client.post(url, json=answers)).status_code == 409
+        with get_session_factory()() as db:
+            assert db.get(GenerationJob, job_id).input_payload["answers"] == {"q1": "明确要求"}
+            assert len(list(db.scalars(select(TaskOutbox).where(
+                TaskOutbox.task_id == str(job_id))))) == 1

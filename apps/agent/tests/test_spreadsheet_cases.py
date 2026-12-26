@@ -271,13 +271,16 @@ def test_large_table_skips_model_only_with_complete_unambiguous_rows(tmp_path, i
     assert sum(len(b.metadata["case_import_rows"]) for b in blocks) == 100
 
 
-@pytest.mark.parametrize("expected_numbers", [(1, 2), (1, 3)])
-def test_model_layout_preserves_unambiguous_numbered_pairs(tmp_path, expected_numbers):
+@pytest.mark.parametrize("checks, paired", [
+    ("1. 待复签\n2. 已复签", True),
+    ("1. 待复签\n3. 已复签", False),
+    ("1.5 V\n2.5 V", False),
+])
+def test_model_layout_preserves_unambiguous_numbered_pairs(tmp_path, checks, paired):
     book = Workbook()
     sheet = book.active
     sheet.append(["标识", "检查事项", "如何操作", "应该看到什么"])
     actions = "1. 打开详情\n2. 点击复签"
-    checks = f"{expected_numbers[0]}. 待复签\n{expected_numbers[1]}. 已复签"
     sheet.append(["A01", "复签单据", actions, checks])
     path = tmp_path / "steps.xlsx"
     book.save(path)
@@ -286,7 +289,7 @@ def test_model_layout_preserves_unambiguous_numbered_pairs(tmp_path, expected_nu
     organize_spreadsheet_cases(blocks, provider)
     row = blocks[0].metadata["reference_cases"][0]
     assert row["source_cells"]["steps"] == ["C2"]
-    if expected_numbers == (1, 2):
+    if paired:
         assert row["steps"] == [
             {"action": "1. 打开详情", "expected": "1. 待复签"},
             {"action": "2. 点击复签", "expected": "2. 已复签"},

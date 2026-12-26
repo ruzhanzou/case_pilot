@@ -3,7 +3,7 @@
 import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { type ConversationDto, type ConversationTarget, getConversation, updateWorkbenchSelection } from "@/lib/casepilot-api";
 import { useI18n } from "@/lib/i18n";
-import { toggleRewriteSelection } from "@/lib/rewrite-selection";
+import { intersectRewriteSelection, toggleRewriteSelection } from "@/lib/rewrite-selection";
 import { canonicalSelection, createSelectionQueue, legacySelectionTargets } from "@/lib/workbench-selection";
 import type { WorkspaceWriter } from "./workspace-types";
 
@@ -60,7 +60,7 @@ export function useWorkbenchSelection({
     setSelectedTargets(targets);
   }, [pick]);
 
-  const restoreSelection = useCallback((result: ConversationDto) => {
+  const restoreSelection = useCallback((result: ConversationDto, recovering = false) => {
     if (!selectionSync.pending) {
       const canonical = canonicalSelection(result.context.workbench_selection);
       if (!canonical || canonical.version >= selectionSync.version) {
@@ -72,7 +72,11 @@ export function useWorkbenchSelection({
             label: item.target.kind === "case" && /^\d+ cases$/.test(item.label)
               ? pick(item.label, `${item.label.split(" ")[0]} 条用例`) : item.label,
           }));
-          setSelectedTargets(normalizedTargets);
+          const pendingRewrite = recovering && result.operation_plan?.operations.some(operation =>
+            operation.status === "awaiting_target" && operation.payload.modification_confirmation);
+          setSelectedTargets(local => pendingRewrite
+            ? intersectRewriteSelection(normalizedTargets, local, count => pick(`${count} cases`, `${count} 条用例`))
+            : normalizedTargets);
         }
       }
     }
@@ -97,14 +101,7 @@ export function useWorkbenchSelection({
       const current = await getConversation(id).catch(() => null);
       const saved = canonicalSelection(current?.context.workbench_selection);
       if (currentScope() && current && !selectionSync.pending && (saved?.version ?? 0) >= selectionSync.version) {
-        selectionSync.rebase(saved?.version ?? 0);
-        if (saved) {
-          restoreCanonicalTargets(current);
-        } else if (!legacySelectionTargets(current.context, "").length) {
-          // A failed first edit has no saved selection to restore. Never submit
-          // its optimistic pins or expand a narrowed legacy confirmation.
-          setSelectedTargets([]);
-        }
+        restoreSelection(current, true);
         setWorkspace(previous => previous?.id === id ? { ...previous, context: {
           ...previous.context, workbench_selection: current.context.workbench_selection,
           selected_targets: current.context.selected_targets,
@@ -112,7 +109,7 @@ export function useWorkbenchSelection({
       }
       throw caught;
     }
-  }, [refreshNavigation, restoreCanonicalTargets, pick, selectionSync, setError, setWorkspace]);
+  }, [refreshNavigation, restoreCanonicalTargets, restoreSelection, pick, selectionSync, setError, setWorkspace]);
   const persistTargetSelection = useCallback((next: typeof selectedTargets) => {
     if (!workspace) return;
     void submitTargetSelection({ id: workspace.id, targets: next.map(item => item.target) })

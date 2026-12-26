@@ -909,7 +909,10 @@ async def test_first_design_uses_supplied_pack_without_redundant_reads(
 
 
 @pytest.mark.asyncio
-async def test_excel_mixed_batch_uses_verified_rows(sandbox, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("measurements", [False, True])
+async def test_excel_mixed_batch_uses_verified_rows(
+    sandbox, monkeypatch, tmp_path, measurements,  # noqa: F811
+):
     c, post, cid, _, wid = sandbox
     for cfg in (get_settings(), tasks.settings):
         monkeypatch.setattr(cfg, "knowledge_storage_path", str(tmp_path))
@@ -919,6 +922,9 @@ async def test_excel_mixed_batch_uses_verified_rows(sandbox, monkeypatch, tmp_pa
     book.active.append(["ID", "Title", "Module", "Steps", "Expected"])
     for i in range(1, 101):
         book.active.append([f"B{i}", f"Read {i}", "Books", f"1. Open {i}", "1. Page appears"])
+    if measurements:
+        book.active["D2"] = "\n".join(f"{i}. Switch to setting {i}" for i in range(1, 6))
+        book.active["E2"] = "\n".join(f"{i}.5 V" for i in range(1, 6))
     book.active.append(["B100", "Other", "Books", "Open another", "No page"])
     buf = BytesIO()
     book.save(buf)
@@ -956,7 +962,12 @@ async def test_excel_mixed_batch_uses_verified_rows(sandbox, monkeypatch, tmp_pa
     saved = (await c.get(path)).json()["candidates"]
     original, changed, fresh = [item["snapshot"] for item in saved]
     assert [s["excel_action"] for s in (original, changed, fresh)] == ["reuse", "modify", "new"]
-    assert original["steps"] == [{"action": "Open 1", "expected": "Page appears"}]
+    if measurements:
+        assert original["steps"] == [
+            {"action": book.active["D2"].value, "expected": book.active["E2"].value}
+        ]
+    else:
+        assert original["steps"] == [{"action": "Open 1", "expected": "Page appears"}]
     assert original["step_evidence_ids"] == [[original["excel_reference_id"]]]
     assert changed["step_evidence_ids"] == [["REQ-1"]]
     assert "B98" in changed["source_refs"][-1]["locator"]

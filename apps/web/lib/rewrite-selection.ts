@@ -10,16 +10,32 @@ export function toggleRewriteSelection(current: RewriteSelection[], target: Conv
   const refs = new Set(current.flatMap(item => item.target.kind === 'case' ? item.target.candidate_refs ?? [] : []));
   const remove = (target.case_ids ?? []).every(id => cases.has(id)) && (target.candidate_refs ?? []).every(ref => refs.has(ref));
   if (!remove) return [...current, { key, label, target }];
-  return current.flatMap(item => {
-    if (item.target.kind !== 'case') return [item];
-    const next = { ...item.target,
-      case_ids: (item.target.case_ids ?? []).filter(id => !target.case_ids?.includes(id)),
-      candidate_refs: (item.target.candidate_refs ?? []).filter(ref => !target.candidate_refs?.includes(ref)),
-    };
-    const count = next.case_ids.length + next.candidate_refs.length;
-    if (!count) return [];
-    const unchanged = count === (item.target.case_ids?.length ?? 0) + (item.target.candidate_refs?.length ?? 0);
-    return [{ key: JSON.stringify(next), label: unchanged ? item.label : countLabel(count), target: next }];
+  return current.flatMap(item => item.target.kind !== 'case' ? [item] : filterCases(item,
+    id => !target.case_ids?.includes(id), ref => !target.candidate_refs?.includes(ref), countLabel));
+}
+
+function filterCases(item: RewriteSelection, keepCase: (id: string) => boolean,
+  keepRef: (ref: string) => boolean, countLabel: (count: number) => string): RewriteSelection[] {
+  const next = { ...item.target,
+    case_ids: (item.target.case_ids ?? []).filter(keepCase),
+    candidate_refs: (item.target.candidate_refs ?? []).filter(keepRef),
+  };
+  const count = next.case_ids.length + next.candidate_refs.length;
+  if (!count) return [];
+  if (count === (item.target.case_ids?.length ?? 0) + (item.target.candidate_refs?.length ?? 0)) return [item];
+  return [{ key: JSON.stringify(next), label: countLabel(count), target: next }];
+}
+
+// A failed save must neither add unacknowledged cases nor expand a pending rewrite.
+export function intersectRewriteSelection(saved: RewriteSelection[], requested: RewriteSelection[],
+  countLabel: (count: number) => string): RewriteSelection[] {
+  return saved.flatMap(item => {
+    if (item.target.kind !== 'case') return requested.some(other => other.key === item.key) ? [item] : [];
+    const matching = requested.filter(other => other.target.kind === 'case' &&
+      other.target.collection_id === item.target.collection_id);
+    return filterCases(item,
+      id => matching.some(other => other.target.case_ids?.includes(id)),
+      ref => matching.some(other => other.target.candidate_refs?.includes(ref)), countLabel);
   });
 }
 

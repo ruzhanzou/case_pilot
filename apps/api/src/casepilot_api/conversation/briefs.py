@@ -427,8 +427,14 @@ def confirm_test_brief(
 
     if isinstance(brief.content.get(KEY), dict):
         brief_content[KEY] = copy.deepcopy(brief.content[KEY])
+    # Only regenerate text we can identify as our own. Older renderers and
+    # edited briefs may carry constraints absent from the structured content.
+    if not brief.markdown_content or (
+        brief.content != brief_content
+        and brief.markdown_content == render_test_brief_markdown(brief.version, brief.content)
+    ):
+        brief.markdown_content = render_test_brief_markdown(brief.version, brief_content)
     brief.content = brief_content
-    brief.markdown_content = render_test_brief_markdown(brief.version, brief_content)
     explicit_user_sources = user_sources_for_brief(db, conversation, brief)
     if brief.status == "draft":
         brief.status = "confirmed"

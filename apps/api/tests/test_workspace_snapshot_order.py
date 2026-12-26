@@ -226,3 +226,17 @@ async def test_projection_retries_when_collection_and_messages_change():
             release.set()
             await task
             event.remove(engine, "before_cursor_execute", intercept)
+
+
+@pytest.mark.asyncio
+async def test_chat_width_persists_up_to_the_workbench_maximum():
+    from test_workbench_bridge_integration import setup
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, _, workspace = await setup(client)
+        url = f"/api/v1/workspaces/{workspace['id']}"
+        saved = await client.patch(url, json={"chat_width": 720})
+        assert saved.status_code == 200, saved.text
+        assert (await client.patch(url, json={"chat_width": 721})).status_code == 422
+        restored = await client.get(f"/api/v1/conversations/{workspace['id']}")
+        assert restored.json()["context"]["chat_width"] == 720

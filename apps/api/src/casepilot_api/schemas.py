@@ -964,7 +964,7 @@ class WorkspaceStateUpdate(BaseModel):
     active_view: str | None = Field(default=None, pattern=r"^(list|map|plan|files|context)$")
     search_query: str | None = Field(default=None, max_length=500)
     filters: dict | None = None
-    chat_width: int | None = Field(default=None, ge=280, le=520)
+    chat_width: int | None = Field(default=None, ge=280, le=720)
     inspector_width: int | None = Field(default=None, ge=280, le=520)
     selected_brief_version: int | None = Field(default=None, ge=1)
 

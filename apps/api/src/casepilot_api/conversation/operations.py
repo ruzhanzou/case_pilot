@@ -956,8 +956,18 @@ def answer_conversation_generation(
 ) -> ConversationView:
     conversation = _ensure_conversation(db, account.id, conversation_id)
     db.refresh(conversation, with_for_update=True)
-    job = db.get(GenerationJob, job_id)
-    if job is None or job.collection_id != conversation.collection_id:
+    job = db.scalar(
+        select(GenerationJob)
+        .where(
+            GenerationJob.id == job_id,
+            GenerationJob.account_id == account.id,
+            GenerationJob.space_id == conversation.space_id,
+            GenerationJob.collection_id == conversation.collection_id,
+            GenerationJob.input_payload["conversation_id"].astext == str(conversation.id),
+        )
+        .with_for_update()
+    )
+    if job is None:
         raise HTTPException(status_code=404, detail="generation_job_not_found")
     status = job.status.value if hasattr(job.status, "value") else str(job.status)
     if status != "awaiting_input":
@@ -992,7 +1002,9 @@ def answer_conversation_generation(
     )
     assistant = db.scalar(
         select(ConversationMessage).where(
-            ConversationMessage.related_job_id == job.id, ConversationMessage.role == "assistant"
+            ConversationMessage.conversation_id == conversation.id,
+            ConversationMessage.related_job_id == job.id,
+            ConversationMessage.role == "assistant",
         )
     )
     if assistant is not None:

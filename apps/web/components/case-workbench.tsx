@@ -25,6 +25,7 @@ import { useCandidateReview, candidateToCase } from "@/features/workbench/use-ca
 import { useWorkbenchSelection } from "@/features/workbench/use-workbench-selection";
 import { useWorkbenchDraft, useDraftAutosave, acknowledgeDraft } from "@/features/workbench/use-workbench-draft";
 import { useWorkbenchPanels } from "@/features/workbench/use-workbench-panels";
+import { panelWidthLimits } from "@/features/workbench/panel-width";
 
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
@@ -523,7 +524,7 @@ export function CaseWorkbench({
   const [briefView, setBriefView] = useState<"map" | "text">("map");
   const {
     chatWidth, inspectorWidth, restorePanelWidths, startPanelResize, resizeWithKeyboard, resetPanelWidth,
-  } = useWorkbenchPanels(workspace);
+  } = useWorkbenchPanels({ workspace, refreshNavigation, setError });
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [workspaceClosed, setWorkspaceClosed] = useState(false);
   // A reply may arrive after the user has closed the panel or chosen another result.
@@ -3573,8 +3574,8 @@ export function CaseWorkbench({
         role="separator"
         aria-label={pick("Resize conversation panel", "调整对话区域宽度")}
         aria-orientation="vertical"
-        aria-valuemin={320}
-        aria-valuemax={720}
+        aria-valuemin={panelWidthLimits.chat.min}
+        aria-valuemax={panelWidthLimits.chat.max}
         aria-valuenow={chatWidth}
         tabIndex={0}
         onPointerDown={(event) => startPanelResize("chat", event)}
@@ -4441,8 +4442,8 @@ export function CaseWorkbench({
           role="separator"
           aria-label={pick("Resize details panel", "调整详情区域宽度")}
           aria-orientation="vertical"
-          aria-valuemin={280}
-          aria-valuemax={520}
+          aria-valuemin={panelWidthLimits.inspector.min}
+          aria-valuemax={panelWidthLimits.inspector.max}
           aria-valuenow={inspectorWidth}
           tabIndex={0}
           onPointerDown={(event) => startPanelResize("inspector", event)}

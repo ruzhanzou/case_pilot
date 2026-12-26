@@ -35,7 +35,7 @@
 | 在同一对话分批生成百条候选，跨批连续改写 | 每批显示技能、工具及结果。支持按标题点名、沿用范围、改选和原位重新生成。「所选正式用例」可精确修改优先级 | 审阅页跳到新批次，「用例工作区」→「历史结果」→「查看全部候选」的列表及脑图可检索全部待审批次。列表来源隐藏内部消息定位符。每轮只更新目标，正式用例先审阅后写入。参考生成与删除候选均保留正式来源 | [验收设计](acceptance-workbench-hundred.md) · [浏览器回归](../apps/web/e2e/workbench-hundred-journey.spec.ts) · [真实模型](../apps/web/e2e/workbench-hundred-model.spec.ts) |
 | 创建和编辑用例集合 | 新建集合时可填写已注册的文本字段，选择已有集合时不写入这些字段 | 集合支持保存、搜索和清空字段。扩展可通过原入口定制集合列表，保留集合和用例详情链接、独立页面与 Playlist 入口。工作区扩展可返回当前集合，离开前确认未保存的编辑，返回同空间同集合时保留列表搜索和分页。未注册时沿用内置导航和表单 | [注册契约](../apps/web/tests/extensions.test.ts) · [表单提交](../apps/web/tests/collection-fields.test.ts) · [保存与查询](../apps/api/tests/test_collection_batch_loading.py) |
 | 在新对话或已有工作区添加附件 | 待发送区显示文件卡片或图片缩略图，可预览、逐项移除。发送后附件在消息正文上方独立展示 | 上传不创建消息。刷新保留已发送的附件，停止引用后历史消息仍可预览。文件页按工作表展示 Excel，解析失败后已删除的附件重新打开时提示文件不存在 | [文件预览与隔离](../apps/web/e2e/workspace-files-acceptance.spec.ts) · [附件收发](../apps/web/e2e/attachment-composer.spec.ts) · [多附件](../apps/web/e2e/attachment-compatibility.spec.ts) · [图片预览](../apps/web/e2e/image-attachment-capability.spec.ts) |
-| 从集合或对话导入 Excel 用例 | 待发送的用例表可直接预览，普通资料仍可发送。新对话选择已有集合或新建集合 | 预览和取消不写入。确认后保留原始字段和结构化步骤，后续修订保留导入原文，导出反映当前修订 | [对话导入](../apps/web/e2e/excel-case-import.spec.ts) · [集合导入与编辑](../apps/web/e2e/case-description.spec.ts) · [导出](../apps/web/e2e/excel-export.spec.ts) |
+| 从集合或对话导入 Excel 用例 | 待发送的用例表可直接预览，普通资料仍可发送。新对话选择已有集合或新建集合 | 预览和取消不写入。确认后保留原始字段和结构化步骤，后续修订保留导入原文，导出反映当前修订。导入和参考复用均保留小数、版本号与负号。复用整段步骤时，只有操作和预期逐行编号一致且连续才拆分 | [对话导入](../apps/web/e2e/excel-case-import.spec.ts) · [集合导入与编辑](../apps/web/e2e/case-description.spec.ts) · [导出](../apps/web/e2e/excel-export.spec.ts) |
 | 从正式集合导出用例 | 保留对话中的候选和改写范围 | 有筛选条件时分别显示导出筛选结果和全部用例的条数，包含跨页结果。筛选无命中时不能导出筛选结果。下载前复核集合中的用例及版本，失效时提示刷新 | [导出范围](../apps/web/tests/excel-export.test.ts) · [浏览器下载](../apps/web/e2e/excel-export.spec.ts) |
 | 查看自动化用例 | 查询结果按快照标记自动化用例 | 用例集合、工作台和执行任务对自动化类型、已绑定脚本或有非空 `automation_info` 的用例显示机器人。详情分开展示导入原文和脚本绑定，创建任务后解绑不影响执行快照 | [标识判定](../apps/web/tests/case-automation.test.ts) · [列表和详情](../apps/web/e2e/case-automation.spec.ts) |
 | 在 Playlist 管理页或创建执行任务时筛选用例 | 工作台的勾选和待确认提案保持不变 | 按集合、优先级、自动化状态和 AND / OR 条件先筛选再分页。切换条件保留已选顺序，「加入全部匹配」跨页去重，超出 500 条或加载失败时保留原选择。已保存清单的筛选只影响查看，执行仍使用整份清单 | [跨页筛选](../apps/web/e2e/playlist-filters.spec.ts) · [切换与恢复](../apps/web/tests/playlist-picker-lifecycle.test.ts) · [空间搜索](../apps/api/tests/test_playlist_batch_loading.py) |
@@ -72,7 +72,7 @@
 | 选择测试点并生成 | 进度、完成与失败对应当前请求。规划已打开时仅在工作区提供生成按钮，选中测试点时只显示选中范围的生成操作 | 候选保留测试点归属，可单独审阅。只有用户明确采纳的内容才进入正式集合，刷新可追溯 | [语音通话](../apps/web/e2e/doubao-voice-flow.spec.ts) · [部分采纳](../apps/api/tests/test_partial_generation_commit.py) |
 | 对已生成的候选发起 AI 审阅 | 普通工作台确认规划后，生成通过基础校验即返回候选。语义校验和需求依据核对由用户单独发起，不占用对话 | 「用例工作区」的「质量」页签审阅本批，全部候选的列表和脑图保留全部可审阅候选的 AI 审阅操作，省去重复的业务核对提示。仅核对有风险的额外断言，按版本显示问题。刷新、取消、重试均保留候选，审阅期间可编辑或采纳 | [生成与审阅分离](../apps/agent/tests/test_deferred_candidate_review.py) · [审阅任务](../apps/api/tests/test_candidate_review_jobs.py) · [独立按钮](../apps/web/e2e/candidate-ai-review.spec.ts) · [实测](test-reports/candidate-ai-review-2026-12-16.md) |
 | 生成 VoiceAI 候选并连续改写 | 说清话轮、触发条件与可观察结果，缺少时延口径时不猜测阈值。Codex 标注疑似重复与未关联候选的测试点 | 局部修改以选中的最新版本为准，只改操作时保留原预期和引用。改写失败不扩大范围，正式写入仍需确认 | [生成规范](test-case-generation-standard.md) · [批量生成](../apps/agent/tests/test_compact_review.py) · [连续改写](../apps/api/tests/test_codex_draft_revision.py) · [真实模型](../apps/api/tests/test_codex_voice_workflow.py) |
-| 勾选后连续调整、切换或刷新 | 发起操作时使用已确认的范围和版本 | 保存中禁止带旧目标执行。失败后恢复服务端选择，失效或混合选择禁止扩展按子集执行 | [选择恢复](../apps/web/e2e/workbench-selection-recovery.spec.ts) · [示例扩展](../apps/web/e2e/enterprise-example.spec.ts) |
+| 勾选后连续调整、切换或刷新 | 发起操作时使用已确认的范围和版本 | 保存中禁止带旧目标执行。保存失败后恢复服务端选择。旧版会话有待确认的改写时，只保留用户与服务端共同选中的目标，避免重新勾选已移除的用例。失效或混合选择禁止扩展按子集执行 | [选择恢复](../apps/web/e2e/workbench-selection-recovery.spec.ts) · [示例扩展](../apps/web/e2e/enterprise-example.spec.ts) |
 | 查询、改写或删除用例 | 查询只读。范围有歧义时先澄清，写入必须有可核对的目标、差异和确认 | 查询保留待确认的修改。用例审阅集中展示修改要求、处理状态和涉及数量。若有未完成项，可填写只针对这些项的重试指令。取消不写入，确认时复核范围与版本。批量改写的条目只接受变更集审批，替换时保留沿用条目并作废其余待审条目。已删除用例无法再采纳单条修订。失败不显示为成功 | [待确认时查询](../apps/web/e2e/qa-dialogue-depth.spec.ts)（真实模型） · [未完成项与重试](../apps/web/e2e/deep-task-boundaries.spec.ts) · [修改验收](../apps/web/e2e/case-modification-acceptance.spec.ts) · [变更集与单条审批](../apps/api/tests/test_workbench_carryover_scope.py) |
 
 知识索引按需启用。普通生成路径可先审阅测试说明与规划。启用工作台 Agent 后，按实际运行时验证工具调用、提案及回执，允许直接准备候选。可选的上下文构建流程单独验收。各路径共用正式写入的人工确认要求。执行任务读取冻结的正式修订，执行结果不改变资产状态。保存和改派先锁定任务再锁记录，关闭后拒绝写入。任务列表支持可选分页，列表和详情按批次读取汇总及冻结版本。见[执行任务并发和查询次数](../apps/api/tests/test_execution_run_consistency.py)。
@@ -83,9 +83,9 @@
 
 | 改动范围 | 入口与约束 |
 | --- | --- |
-| 测试说明与分批生成 | API 与 Agent 共用 [说明渲染函数](../apps/agent/src/casepilot_agent/brief_contract.py)。仅当正文与完整渲染结果完全一致时，批次才省略重复的规划树。用户编辑和旧版正文原样保留。 |
-| 会话与工具动作 | [路由入口](../apps/api/src/casepilot_api/conversations.py) 组合各模块路由。普通消息进入 [inbox.py](../apps/api/src/casepilot_api/conversation/inbox.py)。工具经 [dispatch.py](../apps/api/src/casepilot_api/conversation/dispatch.py) 核对原始用户消息后准备动作。用例范围、候选、变更审批分别由同目录的 `scope.py`、`candidates.py` 和 `changes.py` 处理。 |
-| 勾选、草稿、候选审阅与面板 | [工作台组件](../apps/web/components/case-workbench.tsx) 组合 [各项交互](../apps/web/features/workbench/)。切换会话或集合时隔离旧请求，提交前等候选中范围保存成功。 |
+| 测试说明与分批生成 | API 与 Agent 共用 [说明渲染函数](../apps/agent/src/casepilot_agent/brief_contract.py)。仅当正文与完整渲染结果完全一致时，批次才省略重复的规划树。确认、下载和分批生成时原样保留用户编辑和旧版正文。 |
+| 会话与工具动作 | [路由入口](../apps/api/src/casepilot_api/conversations.py) 组合各模块路由。普通消息进入 [inbox.py](../apps/api/src/casepilot_api/conversation/inbox.py)。[澄清回答](../apps/api/src/casepilot_api/conversation/operations.py) 只能恢复当前账号、空间、集合和会话下等待输入的任务。工具经 [dispatch.py](../apps/api/src/casepilot_api/conversation/dispatch.py) 核对原始用户消息后准备动作。用例范围、候选、变更审批分别由同目录的 `scope.py`、`candidates.py` 和 `changes.py` 处理。 |
+| 勾选、草稿、候选审阅与面板 | [工作台组件](../apps/web/components/case-workbench.tsx) 组合 [各项交互](../apps/web/features/workbench/)。切换会话或集合时隔离旧请求，提交前等候选中范围保存成功。对话面板可调至 320–720 像素，刷新后恢复已保存宽度，保存失败时显示提示。 |
 
 ## 开发与验收顺序
 
@@ -109,7 +109,7 @@ pnpm --dir apps/web exec playwright test --workers=1 \
   e2e/agent-knowledge-flow.spec.ts e2e/doubao-voice-flow.spec.ts \
   e2e/case-modification-acceptance.spec.ts e2e/case-intent-workflows.spec.ts \
   e2e/workbench-navigation-ownership.spec.ts e2e/workspace-tool-routing.spec.ts e2e/coverage-plan.spec.ts \
-  e2e/workbench-selection-recovery.spec.ts e2e/workbench-use-case-mvp.spec.ts \
+  e2e/workbench-selection-recovery.spec.ts e2e/rewrite-selection-confirmation.spec.ts e2e/workbench-use-case-mvp.spec.ts \
   e2e/candidate-point-navigation.spec.ts e2e/candidate-ai-review.spec.ts e2e/test-planning.spec.ts \
   e2e/attachment-composer.spec.ts e2e/attachment-compatibility.spec.ts e2e/image-attachment-capability.spec.ts \
   e2e/excel-case-import.spec.ts e2e/case-description.spec.ts e2e/excel-export.spec.ts e2e/case-automation.spec.ts \

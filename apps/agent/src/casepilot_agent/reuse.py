@@ -109,12 +109,25 @@ def excel_header(values):
     return mapping if all(mapping[k] is not None for k in ("title", "steps", "expected")) else None
 
 
+# A digit after the dot belongs to a measurement or version, not a list marker.
+_EXCEL_NUMBER_SUFFIX = r"(?:\.(?!\d)|[)、])"
+_EXCEL_LIST_MARKER = re.compile(rf"^(?:\d+{_EXCEL_NUMBER_SUFFIX}|-(?!\.?\d)|[*•])\s*")
+
+
+def clean_excel_line(value: str) -> str:
+    text = value.strip()
+    # Unpaired multiline cells are a single procedure. Keep all their markers.
+    if len(text.splitlines()) > 1:
+        return text
+    return _EXCEL_LIST_MARKER.sub("", text)
+
+
 def numbered_excel_steps(action: str, expected: str) -> list[dict[str, str]]:
     """Keep shared checkpoints intact unless both cells explicitly pair every line."""
     actions = [line.strip() for line in action.splitlines() if line.strip()]
     checks = [line.strip() for line in expected.splitlines() if line.strip()]
     if 1 < len(actions) == len(checks) <= MAX_CASE_STEPS and all(
-        re.match(rf"^{index}[.)、]\s*\S", text)
+        re.match(rf"^{index}{_EXCEL_NUMBER_SUFFIX}\s*\S", text)
         for column in (actions, checks)
         for index, text in enumerate(column, 1)
     ):

@@ -69,8 +69,19 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   await expect(results.getByRole("button", { name: /已采纳.*8/ })).toBeVisible();
   await page.getByRole("button", { name: "用例资产管理" }).click();
   const collection = page.locator(".collection-item").filter({ hasText: destination });
-  await collection.click();
-  await expect(collection).toContainText("8 条用例");
+  const link = page.getByRole("link", { name: destination, exact: true });
+  await expect(collection.or(link)).toBeVisible();
+  const tableView = await link.isVisible();
+  if (tableView) {
+    const row = page.getByRole("row").filter({ has: link });
+    await expect(row.getByRole("cell", { name: "8", exact: true })).toBeVisible();
+    await link.click();
+  } else {
+    await collection.click();
+    await expect(collection).toContainText("8 条用例");
+  }
+  const activeCollection = page.getByRole("heading", { name: destination, exact: true });
+  await expect(activeCollection).toBeVisible();
   const search = page.getByLabel("搜索用例资产", { exact: true });
   await search.fill("弱网抖动");
   await expect(
@@ -92,7 +103,8 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   await demoPause(page, 1200);
 
   await page.reload();
-  await expect(collection).toHaveClass(/is-active/);
+  await expect(activeCollection).toBeVisible();
+  if (!tableView) await expect(collection).toHaveClass(/is-active/);
   await search.fill("释放资源");
   await expect(
     page.getByRole("button", {

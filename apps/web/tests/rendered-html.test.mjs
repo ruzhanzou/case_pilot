@@ -178,7 +178,7 @@ test("keeps the persisted case management and execution baseline", async () => {
   assert.match(caseWorkbench, /继续修改测试说明、维护当前用例/);
   assert.match(caseWorkbench, /downloadTestBrief/);
   const panels = await readFile(new URL("../features/workbench/use-workbench-panels.ts", import.meta.url), "utf8");
-  assert.match(caseWorkbench, /useWorkbenchPanels\(workspace\)/);
+  assert.match(caseWorkbench, /useWorkbenchPanels\(\{ workspace, refreshNavigation, setError \}\)/);
   assert.match(panels, /chat_width/);
   assert.match(panels, /inspector_width/);
   assert.match(caseWorkbench, /useStickToBottom/);

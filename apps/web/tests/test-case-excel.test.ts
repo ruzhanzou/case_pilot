@@ -264,3 +264,15 @@ test("reports row-level required values and unsupported levels", async () => {
     "第 3 行 Level 无法识别：P3",
   ]);
 });
+
+test("list markers do not consume decimals, version numbers or negative measurements", async () => {
+  const result = await parseTestCaseExcel(excelFile([
+    ["title", "Test Setup", "test procedure", "validation"],
+    ["Voltage", "1.2.3 firmware\n-10 °C", "1.打开\n2) 关闭", "1.5 V\n-0.5 V"],
+  ]));
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.cases[0].preconditions, ["1.2.3 firmware", "-10 °C"]);
+  assert.deepEqual(result.cases[0].steps, [
+    { action: "打开", expected: "1.5 V" }, { action: "关闭", expected: "-0.5 V" },
+  ]);
+});

@@ -2,9 +2,15 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { updateWorkspaceState, type ConversationDto } from "@/lib/casepilot-api";
-import { clampPanelWidth, defaultChatWidth, defaultInspectorWidth, panelWidthAfterMove } from "./panel-width";
+import { useI18n } from "@/lib/i18n";
+import { clampPanelWidth, defaultChatWidth, defaultInspectorWidth, panelWidthAfterMove, panelWidthLimits } from "./panel-width";
+import type { WorkspaceWriter } from "./workspace-types";
 
-export function useWorkbenchPanels(workspace: ConversationDto | null) {
+export function useWorkbenchPanels({
+  workspace, refreshNavigation, setError,
+}: Pick<WorkspaceWriter, "workspace" | "refreshNavigation" | "setError">) {
+  const { pick } = useI18n();
+  const saveRevision = useRef({ chat: 0, inspector: 0 });
   const [chatWidth, setChatWidth] = useState(defaultChatWidth);
   const [inspectorWidth, setInspectorWidth] = useState(defaultInspectorWidth);
   const cancelDrag = useRef<(() => void) | null>(null);
@@ -12,7 +18,7 @@ export function useWorkbenchPanels(workspace: ConversationDto | null) {
 
   const restorePanelWidths = useCallback((result: ConversationDto) => {
     const savedChatWidth = Number(result.context.chat_width ?? defaultChatWidth);
-    setChatWidth(savedChatWidth < 320 || savedChatWidth === 520 ? 400 : clampPanelWidth("chat", savedChatWidth));
+    setChatWidth(savedChatWidth < panelWidthLimits.chat.min ? 400 : clampPanelWidth("chat", savedChatWidth));
     setInspectorWidth(
       clampPanelWidth("inspector", Number(result.context.inspector_width ?? defaultInspectorWidth)),
     );
@@ -23,12 +29,18 @@ export function useWorkbenchPanels(workspace: ConversationDto | null) {
     value: number,
   ) => {
     if (!workspace) return;
+    const navigation = refreshNavigation.current;
+    const revision = ++saveRevision.current[panel];
     void updateWorkspaceState(
       workspace.id,
       panel === "chat"
         ? { chat_width: value, expected_collection_id: workspace.collection_id }
         : { inspector_width: value, expected_collection_id: workspace.collection_id },
-    ).catch(() => undefined);
+    ).catch(() => {
+      if (navigation.active && navigation === refreshNavigation.current && saveRevision.current[panel] === revision) {
+        setError(pick("Panel width could not be saved. Resize to retry.", "面板宽度未能保存，请重新调整。"));
+      }
+    });
   };
 
   const startPanelResize = (

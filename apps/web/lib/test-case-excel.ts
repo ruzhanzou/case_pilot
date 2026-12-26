@@ -52,7 +52,7 @@ function splitStructuredLines(value: string) {
     .map((item) =>
       item
         .trim()
-        .replace(/^(?:\d+[.)、]|[-*•])\s*/, "")
+        .replace(/^(?:\d+(?:\.(?!\d)|[)、])|-(?!\.?\d)|[*•])\s*/, "")
         .trim(),
     )
     .filter(Boolean);

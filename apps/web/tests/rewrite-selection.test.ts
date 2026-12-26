@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesRewriteScope, rewriteSelectionLabel, toggleRewriteSelection, type RewriteSelection } from '../lib/rewrite-selection';
+import { intersectRewriteSelection, matchesRewriteScope, rewriteSelectionLabel, toggleRewriteSelection, type RewriteSelection } from '../lib/rewrite-selection';
 const group = (ids: string[], refs: string[] = []): RewriteSelection => {
   const target = { kind: 'case' as const, case_ids: ids, candidate_refs: refs };
   return { key: JSON.stringify(target), label: 'Selected cases', target };
@@ -42,4 +42,15 @@ test('missing assets and grouped or cross-collection selections retain their own
     { key: 'module', label: 'Selected cases', target: { kind: 'module' as const, module: 'a' } }]) {
     assert.equal(rewriteSelectionLabel(selection, cases, []), 'Selected cases');
   }
+});
+
+test('a failed legacy confirmation keeps only the overlap of saved and requested cases', () => {
+  const saved = [group(['a', 'b'], ['ref'])];
+  const requested = [group(['b', 'c'], ['ref', 'new'])];
+  const result = intersectRewriteSelection(saved, requested, count => `${count} cases`);
+  assert.deepEqual(result.map(item => item.target), [group(['b'], ['ref']).target]);
+  assert.equal(result[0].label, '2 cases');
+  assert.deepEqual(intersectRewriteSelection(saved, [], String), []);
+  requested[0].target.collection_id = 'another';
+  assert.deepEqual(intersectRewriteSelection(saved, requested, String), []);
 });
