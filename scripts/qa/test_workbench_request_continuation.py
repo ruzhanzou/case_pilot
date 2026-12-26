@@ -13,9 +13,10 @@ from workbench_request_continuation import NaturalDurableJourney, RequestWorkerD
 async def test_natural_execute_keeps_real_outbox_and_single_shared_http_budget(
     monkeypatch, tmp_path
 ):
-    from casepilot_api import conversations, knowledge
+    from casepilot_api import knowledge
+    from casepilot_api.conversation import runtime
 
-    original = conversations.enqueue_task, knowledge.enqueue_task
+    original = runtime.enqueue_task, knowledge.enqueue_task
     budget = RequestBudget(60)
     entered = []
 
@@ -29,7 +30,7 @@ async def test_natural_execute_keeps_real_outbox_and_single_shared_http_budget(
         assert scenarios == {"natural_selection"}
         assert isinstance(self.dispatch, RequestWorkerDispatch)
         assert self.dispatch.journey is self
-        assert (conversations.enqueue_task, knowledge.enqueue_task) == original
+        assert (runtime.enqueue_task, knowledge.enqueue_task) == original
 
     monkeypatch.setattr(journey, "bounded_clients", bounded)
     monkeypatch.setattr(NaturalDurableJourney, "run", run)

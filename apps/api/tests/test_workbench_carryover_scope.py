@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from test_workbench_bridge_integration import activate, setup
 from test_workbench_collection_selection import post, seed
 
-from casepilot_api import conversations
+from casepilot_api.conversation import mutations, runtime, scope
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import AuditEvent, GenerationJob
@@ -176,7 +176,7 @@ def test_canonical_write_guard_is_typed_and_versioned(candidate):
         if candidate
         else {"target_type": "formal", "ref": ref, "test_case_id": ref, "base_revision_id": version}
     )
-    conversations._assert_canonical_write_items(conversation, [item])
+    mutations._assert_canonical_write_items(conversation, [item])
     invalid = [
         {**item, "ref": other},
         {**item, "base_version" if candidate else "base_revision_id": "stale"},
@@ -186,10 +186,10 @@ def test_canonical_write_guard_is_typed_and_versioned(candidate):
         invalid.append({**item, "test_case_id": other})
     for bad in invalid:
         with pytest.raises(HTTPException) as error:
-            conversations._assert_canonical_write_items(conversation, [bad])
+            mutations._assert_canonical_write_items(conversation, [bad])
         assert error.value.status_code == 409
     # Noncanonical legacy flows keep their existing domain review validation.
-    conversations._assert_canonical_write_items(SimpleNamespace(context={}), invalid)
+    mutations._assert_canonical_write_items(SimpleNamespace(context={}), invalid)
 
 
 @pytest.mark.asyncio
@@ -268,9 +268,9 @@ async def test_same_selection_but_nl_subset_does_not_carry_excluded_old_proposal
         first = await finish_worker(client, cid, first_op, job)
         assert {item["ref"] for item in first["items"]} == {case["id"] for case in cases}
         baseline = audit_count(protected["id"])
-        monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+        monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
         monkeypatch.setattr(
-            conversations,
+            scope,
             "select_case_scope",
             lambda *args, **kwargs: CaseScopeDecision(
                 ids=[target["id"]],

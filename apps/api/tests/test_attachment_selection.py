@@ -87,7 +87,7 @@ def test_resume_does_not_reattach_a_file_removed_after_task_was_paused():
 def test_detaching_file_excludes_whole_source_but_keeps_selected_siblings(
     monkeypatch, keep_sibling
 ):
-    from casepilot_api import conversations
+    from casepilot_api.conversation import workspace
 
     doc_id, source_id, space_id = uuid4(), uuid4(), uuid4()
     sibling_ids = [str(uuid4())] if keep_sibling else []
@@ -99,12 +99,12 @@ def test_detaching_file_excludes_whole_source_but_keeps_selected_siblings(
             "knowledge_source_ids": [str(source_id)],
         },
     )
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *_: conversation)
-    monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *_: None)
-    monkeypatch.setattr(conversations, "_conversation_view", lambda *_: conversation)
+    monkeypatch.setattr(workspace, "_ensure_conversation", lambda *_: conversation)
+    monkeypatch.setattr(workspace, "_require_idle_conversation", lambda *_: None)
+    monkeypatch.setattr(workspace, "_conversation_view", lambda *_: conversation)
     db = Mock()
     db.get.return_value = SimpleNamespace(space_id=space_id, source_id=source_id)
-    conversations.detach_conversation_attachment(uuid4(), doc_id, SimpleNamespace(id=uuid4()), db)
+    workspace.detach_conversation_attachment(uuid4(), doc_id, SimpleNamespace(id=uuid4()), db)
     assert conversation.context["document_ids"] == sibling_ids
     assert conversation.context["knowledge_source_ids"] == []
     assert conversation.context["excluded_document_ids"] == [str(doc_id)]
@@ -114,7 +114,7 @@ def test_detaching_file_excludes_whole_source_but_keeps_selected_siblings(
 
 @pytest.mark.parametrize("supported", [False, True])
 def test_image_send_requires_configured_image_model(monkeypatch, supported):
-    from casepilot_api import conversations
+    from casepilot_api.conversation import attachments
 
     doc_id, source_id = uuid4(), uuid4()
     db = Mock()
@@ -122,7 +122,7 @@ def test_image_send_requires_configured_image_model(monkeypatch, supported):
         SimpleNamespace(id=doc_id, source_id=source_id, mime_type="image/png", size_bytes=1024)
     ]
     monkeypatch.setattr(
-        conversations,
+        attachments,
         "settings",
         SimpleNamespace(
             ai_mode="live",
@@ -146,7 +146,7 @@ def test_image_send_requires_configured_image_model(monkeypatch, supported):
 
 
 def test_image_send_rejects_oversized_combined_payload(monkeypatch):
-    from casepilot_api import conversations
+    from casepilot_api.conversation import attachments
 
     document_ids = [uuid4(), uuid4()]
     source_id = uuid4()
@@ -161,7 +161,7 @@ def test_image_send_rejects_oversized_combined_payload(monkeypatch):
         for document_id in document_ids
     ]
     monkeypatch.setattr(
-        conversations,
+        attachments,
         "settings",
         SimpleNamespace(
             ai_mode="live",

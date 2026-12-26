@@ -17,6 +17,7 @@ import httpx
 from celery import Celery
 from sqlalchemy import String, and_, cast, delete, exists, or_, select, update
 
+from casepilot_agent.brief_contract import render_test_brief_markdown
 from casepilot_agent.case_analysis import (
     CaseAnalysisReport,
     analysis_batches,
@@ -84,7 +85,6 @@ from casepilot_agent.store import (
     knowledge_chunks,
     knowledge_documents,
     knowledge_sources,
-    render_test_brief_markdown,
     task_outbox,
 )
 

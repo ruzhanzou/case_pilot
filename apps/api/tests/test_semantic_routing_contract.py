@@ -154,17 +154,17 @@ def test_collection_reference_uses_model_instead_of_name_matching(monkeypatch):
     from unittest.mock import Mock
     from uuid import uuid4
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import collections, runtime
 
     collection = SimpleNamespace(id=uuid4(), name="订单")
     db = Mock()
     db.execute.return_value = [(collection.id, collection.name)]
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     interpreter = Mock(return_value=SimpleNamespace(target_collection_id=None))
-    monkeypatch.setattr(conversations, "interpret_generation_choice", interpreter)
+    monkeypatch.setattr(runtime, "interpret_generation_choice", interpreter)
     matcher = Mock(side_effect=AssertionError("No local semantic collection matching"))
-    monkeypatch.setattr(conversations, "_explicit_collection_mention", matcher)
-    candidates, chosen = conversations._collection_candidates(
+    monkeypatch.setattr(collections, "_explicit_collection_mention", matcher)
+    candidates, chosen = collections._collection_candidates(
         db,
         SimpleNamespace(space_id=uuid4(), collection_id=None),
         "不要切换到订单集合",
@@ -183,27 +183,28 @@ def test_asset_strategy_does_not_cancel_an_active_real_task(monkeypatch):
 
     from fastapi import HTTPException
 
-    from casepilot_api import conversations, generation
+    from casepilot_api import generation
+    from casepilot_api.conversation import dispatch, inbox, runtime
     from casepilot_api.schemas import ConversationMessageCreate
 
     cid, jid = uuid4(), uuid4()
     conversation = SimpleNamespace(id=cid, context={"active_job_id": str(jid)})
     db = Mock()
     db.get.return_value = SimpleNamespace(id=jid, status="running")
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *a: conversation)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(inbox, "_ensure_conversation", lambda *a: conversation)
     monkeypatch.setattr(
-        conversations, "interpret_generation_choice", lambda *a: SimpleNamespace(strategy="select")
+        runtime, "interpret_generation_choice", lambda *a: SimpleNamespace(strategy="select")
     )
     monkeypatch.setattr(
-        conversations,
+        dispatch,
         "_require_idle_conversation",
         Mock(side_effect=HTTPException(409, "conversation_task_running")),
     )
     cancel = Mock()
     monkeypatch.setattr(generation, "cancel_generation", cancel)
     with pytest.raises(HTTPException) as error:
-        conversations._send_message(
+        inbox._send_message(
             cid, ConversationMessageCreate(content="查询全部用例"), SimpleNamespace(id=uuid4()), db
         )
     assert error.value.status_code == 409
@@ -293,20 +294,20 @@ def test_real_knowledge_question_never_enters_asset_scope_parser(monkeypatch, ph
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime, scope
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     parser = Mock(side_effect=AssertionError("No regex scope for knowledge questions"))
-    monkeypatch.setattr(conversations, "resolve_scope", parser)
+    monkeypatch.setattr(scope, "resolve_scope", parser)
     selector = Mock(side_effect=AssertionError("No asset selection for knowledge questions"))
-    monkeypatch.setattr(conversations, "_resolve_model_scope", selector)
+    monkeypatch.setattr(scope, "_resolve_model_scope", selector)
     db = Mock()
     conv = SimpleNamespace(collection_id=uuid4(), context={"phase": phase})
     payload = ConversationMessageCreate(
         content="先不要修改或生成任何用例。解释一下等价类划分是什么。"
     )
-    result, error = conversations._resolve_action_scope(db, conv, payload, "KNOWLEDGE_QA")
+    result, error = scope._resolve_action_scope(db, conv, payload, "KNOWLEDGE_QA")
     assert result == payload and error is None
     db.scalars.assert_not_called()
     parser.assert_not_called()
@@ -326,10 +327,10 @@ def test_planning_revision_preserves_strategy_unless_model_detects_explicit_swit
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import actions, runtime
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     choice = SimpleNamespace(
         strategy="select_and_generate",
         brief_action="revise",
@@ -337,7 +338,7 @@ def test_planning_revision_preserves_strategy_unless_model_detects_explicit_swit
         rewrite_existing_assets=False,
         continue_cases=False,
     )
-    monkeypatch.setattr(conversations, "interpret_generation_choice", lambda *a: choice)
+    monkeypatch.setattr(runtime, "interpret_generation_choice", lambda *a: choice)
     db = Mock()
     db.scalar.return_value = SimpleNamespace(content={"generation_strategy": current})
     conv = SimpleNamespace(id=uuid4(), collection_id=uuid4())
@@ -348,8 +349,8 @@ def test_planning_revision_preserves_strategy_unless_model_detects_explicit_swit
         captured.append(payload)
         return sentinel
 
-    monkeypatch.setattr(conversations, "_collection_gate", gate)
-    result = conversations._start_action(
+    monkeypatch.setattr(actions, "_collection_gate", gate)
+    result = actions._start_action(
         db,
         SimpleNamespace(),
         conv,

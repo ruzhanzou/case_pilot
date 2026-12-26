@@ -127,7 +127,8 @@ async def test_skill_bound_real_worker_review_and_lifecycle(monkeypatch, ending,
     from test_workbench_goal_completion import send
     from workbench_request_continuation import RequestContinuation
 
-    from casepilot_api import conversations, workbench_skills
+    from casepilot_api import workbench_skills
+    from casepilot_api.conversation import runtime
     from casepilot_api.models import CaseChangeSet
     from casepilot_api.task_outbox import enqueue_task
     from casepilot_api.workbench_run_executor import execute_workbench_continuation
@@ -149,7 +150,7 @@ async def test_skill_bound_real_worker_review_and_lifecycle(monkeypatch, ending,
             }}),
             "prepare",
         ])
-        monkeypatch.setattr(conversations, "enqueue_task", enqueue_task)
+        monkeypatch.setattr(runtime, "enqueue_task", enqueue_task)
         initial = await send(client, cid, "把选中用例优先级改为P2")
         helper = RequestContinuation(cid, initial, {})
         await helper.advance(tasks, "message")

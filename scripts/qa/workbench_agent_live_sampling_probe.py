@@ -128,7 +128,7 @@ async def protocol(client, report, source_commit):
     from casepilot_agent import tasks
     from casepilot_agent.planning_boundary import sampling_instruction_sources
     from casepilot_agent.providers.safe_diagnostics import observe_structured_failures
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
     from casepilot_api.database import get_session_factory
     from casepilot_api.models import GenerationJob, TestCase, TestCaseRevision
     from sqlalchemy import select
@@ -162,7 +162,7 @@ async def protocol(client, report, source_commit):
             original_jobs = set(db.scalars(select(GenerationJob.id)))
         set_stage("nl_sampling_submit")
         report["last_stage"] = "nl_submit"
-        with patch.object(conversations, "enqueue_task", enqueue):
+        with patch.object(runtime, "enqueue_task", enqueue):
             turn = await call("POST", f"/conversations/{cid}/messages", {
                 "content": PROMPT, "client_request_id": str(uuid4())}, 202)
         job_id = turn.get("action", {}).get("job_id")

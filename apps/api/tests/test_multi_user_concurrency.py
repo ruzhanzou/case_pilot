@@ -10,8 +10,10 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import delete, text, update
 from starlette.datastructures import Headers
 
-from casepilot_api import cases, conversations, generation, knowledge
+from casepilot_api import cases, generation, knowledge
 from casepilot_api.case_management import create_test_case, delete_test_case
+from casepilot_api.conversation import access
+from casepilot_api.conversation import workspace as conversation_workspace
 from casepilot_api.database import get_session_factory
 from casepilot_api.models import (
     Account,
@@ -58,7 +60,7 @@ def team():
 def workspace(team):
     factory, accounts, _, collection = team
     with factory() as db:
-        return conversations.get_or_create_workspace(collection.id, accounts[0], db)
+        return conversation_workspace.get_or_create_workspace(collection.id, accounts[0], db)
 
 
 def test_workspace_draft_and_direct_access_are_account_scoped(team):
@@ -66,7 +68,7 @@ def test_workspace_draft_and_direct_access_are_account_scoped(team):
 
     def open_workspace(account):
         with factory() as db:
-            return conversations.get_or_create_workspace(collection.id, account, db)
+            return conversation_workspace.get_or_create_workspace(collection.id, account, db)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         first, second, again, other = list(pool.map(open_workspace, [a, b, a, b]))
@@ -74,15 +76,15 @@ def test_workspace_draft_and_direct_access_are_account_scoped(team):
     assert second.id == other.id
     assert first.id != second.id
     with factory() as db:
-        conversations.update_workspace_state(
+        conversation_workspace.update_workspace_state(
             first.id, WorkspaceStateUpdate(draft_text="A draft"), a, db
         )
     with factory() as db:
-        latest = conversations.get_latest_conversation(collection.id, b, db)
+        latest = conversation_workspace.get_latest_conversation(collection.id, b, db)
         assert latest.id == second.id
         assert latest.context["draft_text"] == ""
         with pytest.raises(HTTPException) as denied:
-            conversations.get_conversation(first.id, b, db)
+            conversation_workspace.get_conversation(first.id, b, db)
         assert denied.value.status_code == 404
 
 
@@ -113,7 +115,7 @@ def test_concurrent_uploads_merge_references_and_keep_new_task(team, monkeypatch
     monkeypatch.setattr(knowledge.settings, "knowledge_storage_path", str(tmp_path))
     monkeypatch.setattr(knowledge, "enqueue_task", lambda *args, **kwargs: None)
     barrier = Barrier(2)
-    original_store = conversations._store_uploads
+    original_store = knowledge._store_uploads
     new_job_id = str(uuid4())
 
     def store_with_overlap(*args, **kwargs):
@@ -122,11 +124,11 @@ def test_concurrent_uploads_merge_references_and_keep_new_task(team, monkeypatch
         barrier.wait(timeout=10)
         return result
 
-    monkeypatch.setattr(conversations, "_store_uploads", store_with_overlap)
+    monkeypatch.setattr(conversation_workspace, "_store_uploads", store_with_overlap)
 
     def upload(number):
         with factory() as db:
-            return conversations.upload_conversation_attachments(
+            return conversation_workspace.upload_conversation_attachments(
                 current.id,
                 a,
                 db,
@@ -155,7 +157,7 @@ def test_concurrent_uploads_merge_references_and_keep_new_task(team, monkeypatch
             db.commit()
         return result
 
-    monkeypatch.setattr(conversations, "_store_uploads", overlap_with_task)
+    monkeypatch.setattr(conversation_workspace, "_store_uploads", overlap_with_task)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(upload, [1, 2]))
     with factory() as db:
@@ -208,7 +210,7 @@ def test_stale_recovery_preserves_new_generation_and_other_context(team):
                 )
             )
             writer.commit()
-        conversations.recover_terminal_workspace_job(reader, stale)
+        access.recover_terminal_workspace_job(reader, stale)
         assert stale.context == {
             "phase": "generating",
             "active_job_id": str(new.id),
@@ -218,7 +220,7 @@ def test_stale_recovery_preserves_new_generation_and_other_context(team):
     with factory() as db:
         db.get(GenerationJob, new.id).status = "completed"
         db.commit()
-        conversations.recover_terminal_workspace_job(db, db.get(Conversation, current.id))
+        access.recover_terminal_workspace_job(db, db.get(Conversation, current.id))
         assert db.get(Conversation, current.id).context["active_job_id"] is None
         assert db.get(Conversation, current.id).context["draft_text"] == "keep"
 
@@ -276,7 +278,7 @@ def test_workspace_open_does_not_invert_message_collection_lock_order(team):
         with factory() as db:
             db.execute(text("SET LOCAL lock_timeout = '5s'"))
             conversation = db.get(Conversation, current.id)
-            conversations._require_idle_conversation(db, conversation)
+            access._require_idle_conversation(db, conversation)
             both_locked.wait(timeout=10)
             shared = db.get(CaseCollection, collection.id)
             db.refresh(shared, with_for_update=True)
@@ -294,7 +296,7 @@ def test_workspace_open_does_not_invert_message_collection_lock_order(team):
                     both_locked.wait(timeout=10)
 
             db.refresh = synchronized_refresh
-            return conversations.get_or_create_workspace(collection.id, a, db)
+            return conversation_workspace.get_or_create_workspace(collection.id, a, db)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         writer = pool.submit(message_write)

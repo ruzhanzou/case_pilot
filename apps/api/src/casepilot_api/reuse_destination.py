@@ -55,7 +55,7 @@ def proposal_metadata(conversation, destination):
 
 def validate_choice(db, account, conversation, operation, request, choice):
     """Validate the pre-effect authority, before creating any destination."""
-    from casepilot_api.conversations import _assert_workbench_selection
+    from casepilot_api.conversation.mutations import _assert_workbench_selection
     from casepilot_api.schemas import ConversationMessageCreate, ReuseDestination
 
     destination = ReuseDestination.model_validate(request["reuse_destination"])

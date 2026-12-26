@@ -8,7 +8,7 @@ export function canonicalSelection(value: unknown): WorkbenchSelection | null {
 
 /** Serial CAS: queued old intentions are invalidated on any failed acknowledgement. */
 export function createSelectionQueue<T, R>(patch: (version: number, input: T) => Promise<R>, versionOf: (result: R) => number) {
-  let version = 0, epoch = 0, pending = 0;
+  let version = 0, epoch = 0, scope = 0, pending = 0;
   let failure: unknown = null;
   let tail: Promise<unknown> = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -22,6 +22,16 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
     acknowledgedVersion: () => pending || failure ? null : version,
     get version() { return version; },
     get pending() { return pending > 0; },
+    // A previous collection's network requests may still finish. Detach the
+    // chain so they neither serialize the new scope nor decrement its counter.
+    resetScope() {
+      scope++;
+      epoch++;
+      pending = version = 0;
+      failure = null;
+      tail = Promise.resolve();
+      notify();
+    },
     rebase(next: number) {
       version = next;
       epoch++;
@@ -33,7 +43,7 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
     },
     async wait() { await tail; if (failure) throw failure; },
     submit(input: T): Promise<R> {
-      const ticket = epoch;
+      const ticket = epoch, owner = scope;
       pending++;
       notify();
       const request = tail.catch(() => undefined).then(async () => {
@@ -44,7 +54,11 @@ export function createSelectionQueue<T, R>(patch: (version: number, input: T) =>
           version = versionOf(result);
           return result;
         } catch (error) { if (ticket === epoch) { failure = error; epoch++; } throw error; }
-      }).finally(() => { pending--; notify(); });
+      }).finally(() => {
+        if (owner !== scope) return;
+        pending--;
+        notify();
+      });
       tail = request;
       return request;
     },

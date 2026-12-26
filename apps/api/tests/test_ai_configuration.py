@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from casepilot_api import conversations
 from casepilot_api.config import Settings
+from casepilot_api.conversation import rewrite, runtime
 from casepilot_api.rewrite_dialogue import RewriteReply
 
 
@@ -33,11 +33,11 @@ def ai_settings(monkeypatch):
     ("unconfigured", "default-model"),
 ])
 def test_rewrite_reply_uses_original_task_model(monkeypatch, ai_settings, model_id, expected):
-    monkeypatch.setattr(conversations, "settings", ai_settings)
+    monkeypatch.setattr(rewrite, "settings", ai_settings)
     interpreter = Mock(return_value=RewriteReply(action="clarify", clarification="请补充要求"))
-    monkeypatch.setattr(conversations, "interpret_rewrite_reply", interpreter)
-    monkeypatch.setattr(conversations, "_same_confirmation_targets", lambda *args: True)
-    monkeypatch.setattr(conversations, "_rewrite_reply_turn", lambda *args: None)
+    monkeypatch.setattr(runtime, "interpret_rewrite_reply", interpreter)
+    monkeypatch.setattr(rewrite, "_same_confirmation_targets", lambda *args: True)
+    monkeypatch.setattr(rewrite, "_rewrite_reply_turn", lambda *args: None)
     operation = SimpleNamespace(
         id=uuid4(), intent="CASE_MODIFY", confidence=1.0, target={},
         payload={"instruction": "修改步骤", "rewrite_draft": {
@@ -50,7 +50,7 @@ def test_rewrite_reply_uses_original_task_model(monkeypatch, ai_settings, model_
     db = Mock()
     # This legacy model-routing fixture has no durable run to invalidate.
     db.scalars.return_value = []
-    conversations._resume_rewrite_draft(
+    rewrite._resume_rewrite_draft(
         db, None, SimpleNamespace(id=uuid4()), operation, message, supplement,
     )
     assert interpreter.call_args.kwargs["model_name"] == expected

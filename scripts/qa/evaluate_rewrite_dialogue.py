@@ -20,13 +20,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
-
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
-from casepilot_api.models import Account, ConversationOperation, GenerationJob, Space, TestCase
+from casepilot_api.models import (
+    Account,
+    ConversationOperation,
+    GenerationJob,
+    Space,
+    TestCase,
+)
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete
 
 
 def expect_response(response, status):
@@ -173,7 +178,7 @@ async def run(args):
     if args.validate_only:
         print(f"Valid: {len(data['scenarios'])} scenarios, {sum(len(s['turns']) for s in data['scenarios'])} turns")
         return
-    settings = conversations.settings
+    settings = runtime.settings
     if settings.agent_provider == 'mock' or not settings.agent_api_key:
         raise SystemExit('Live provider and configured credentials required; mock results cannot be reported as live evaluation.')
     provider = settings.agent_provider
@@ -182,9 +187,9 @@ async def run(args):
         raise SystemExit('No scenarios selected')
     scenarios = [{**scenario, '_repeat': repeat} for repeat in range(1, args.repeat + 1) for scenario in scenarios]
     owned, prepared = [], []
-    original_enqueue = conversations.enqueue_task
+    original_enqueue = runtime.enqueue_task
     # This interception is process-local and does not affect the running API.
-    conversations.enqueue_task = lambda *a, **k: None
+    runtime.enqueue_task = lambda *a, **k: None
     try:
         settings.agent_provider = 'mock'
         for scenario in scenarios:
@@ -210,7 +215,7 @@ async def run(args):
         print(json.dumps({key: report[key] for key in ['summary', 'turn_count', 'latency_ms']}, ensure_ascii=False), flush=True)
     finally:
         settings.agent_provider = provider
-        conversations.enqueue_task = original_enqueue
+        runtime.enqueue_task = original_enqueue
         for item in prepared:
             await item['client'].aclose()
         with get_session_factory()() as db:

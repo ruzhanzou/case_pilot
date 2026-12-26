@@ -256,14 +256,15 @@ async def test_failed_review_charged_and_restart_resets(sandbox, monkeypatch):  
     client, post, _, _, wid = sandbox
     path = f"/conversations/{wid}"
     send = path + "/messages"
-    responses = iter([scenario(), {}, review(), review()])
+    # A malformed response and its single read-only repair each consume a call.
+    responses = iter([scenario(), {}, {}, review(), review()])
     attach_server(monkeypatch, lambda *_: next(responses))
     await post(send, context_req("Android 主题提醒"))
     await post(send, context_req("格式失败", 1))
     pack = (await client.get(path)).json()["context"]["context_pack"]
-    assert pack["rounds"] == 2 and pack["version"] == 1
+    assert pack["rounds"] == 3 and pack["version"] == 1
     result = await post(send, context_req("原播报停止", 1))
-    assert result["action"]["rounds"] == 3
+    assert result["action"]["rounds"] == 4
     fresh = await post(send, context_req("新需求", 2, context_restart=True))
     assert fresh["action"]["rounds"] == 1
 

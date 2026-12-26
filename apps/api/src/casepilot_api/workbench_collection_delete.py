@@ -211,7 +211,7 @@ def prepare_impact(db, collection, requester, proposal_id):
 
 def apply_soft_delete(db, transaction, account, requester, proposal):
     from casepilot_api.case_management import delete_collection, ensure_collection
-    from casepilot_api.conversations import _require_idle_conversation
+    from casepilot_api.conversation.access import _require_idle_conversation
     from casepilot_api.workbench_selection import _write
 
     # JSON selection references have no FK to the collection. Lock the space

@@ -46,6 +46,10 @@ test("knowledge clarification candidate review and formal revision survive refre
   await expect(
     page.getByRole("heading", { name: "今天想测试什么？" }),
   ).toBeVisible();
+  const planSwitch = page.getByRole("switch", { name: "先确认测试点" });
+  await expect(planSwitch).toBeEnabled();
+  if (await planSwitch.getAttribute("aria-checked") !== "true") await planSwitch.click();
+  await expect(planSwitch).toHaveAttribute("aria-checked", "true");
   const landingComposer = page.getByLabel("写给 CasePilot");
   await landingComposer.fill("请生成测试用例");
   await page.getByRole("button", { name: "发送" }).click();
@@ -62,7 +66,8 @@ test("knowledge clarification candidate review and formal revision survive refre
   const message = page.getByRole("textbox", { name: "对话消息" });
   await message.fill("测试对象是支付文档中的订单支付成功流程。目标用户为已登录商户，订单状态变为 paid 且可查询即为成功。");
   await message.press("Enter");
-  const selection = page.getByRole("button", { name: "确认 V2 并生成候选", exact: true });
+  await expect(page.getByRole("heading", { name: "测试范围 · V2" })).toBeVisible({ timeout: 45_000 });
+  const selection = page.getByRole("button", { name: "确认范围并生成用例", exact: true });
   await expect(selection).toBeEnabled({ timeout: 45_000 });
   await selection.click();
   const commitButton = page.getByRole("button", { name: "纳入正式集合" });

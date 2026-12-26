@@ -8,14 +8,20 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
-from uuid import UUID, uuid4
 from time import monotonic
+from uuid import UUID, uuid4
 
 from casepilot_agent import tasks
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
-from casepilot_api.models import Account, Space, WorkspaceCandidate, CollectionCaseMembership, GenerationJobStage
+from casepilot_api.models import (
+    Account,
+    CollectionCaseMembership,
+    GenerationJobStage,
+    Space,
+    WorkspaceCandidate,
+)
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
@@ -24,7 +30,7 @@ async def main(
     output_path="artifacts/semantic-acceptance/workflows.json", intents=None, topup=False, candidate_topup=False
 ):
     assert (
-        conversations.settings.agent_provider != "mock"
+        runtime.settings.agent_provider != "mock"
         and tasks.settings.provider != "mock"
     )
     output = Path(output_path)
@@ -32,8 +38,8 @@ async def main(
     records = []
     # Run each queued job ourselves against the current checkout, never an older
     # background worker. All actual model calls and persistence remain enabled.
-    original_enqueue = conversations.enqueue_task
-    conversations.enqueue_task = lambda *args, **kwargs: None
+    original_enqueue = runtime.enqueue_task
+    runtime.enqueue_task = lambda *args, **kwargs: None
     account = None
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -253,7 +259,7 @@ async def main(
                 output.write_text(json.dumps(records, ensure_ascii=False, indent=2))
                 print(json.dumps(record, ensure_ascii=False), flush=True)
         finally:
-            conversations.enqueue_task = original_enqueue
+            runtime.enqueue_task = original_enqueue
             if account:
                 with get_session_factory()() as db:
                     db.execute(

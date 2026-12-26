@@ -244,7 +244,8 @@ export function workspaceJobNeedsWatch(conversation: ConversationDto | null, job
     .filter(item => item.related_job_id === jobId);
   if (related.length && related.every(item => item.result.scope_stale === true)) return false;
   const operationRunning = related.some(item => item.status === "running" && item.result.scope_stale !== true);
-  return operationRunning || !run || !["completed", "failed", "cancelled"].includes(run.status);
+  // The stream ends while the user supplies missing input. A queued retry starts a new watch.
+  return operationRunning || !run || !["completed", "failed", "cancelled", "awaiting_input"].includes(run.status);
 }
 
 export function workspaceIsRunning(conversation: ConversationDto | null) {

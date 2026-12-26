@@ -7,7 +7,8 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from casepilot_api import conversations, workbench_tools
+from casepilot_api import workbench_tools
+from casepilot_api.conversation import runtime
 from casepilot_api.main import app
 from casepilot_api.workbench_agent import FinalAnswer, ModelTurn, ToolCall
 
@@ -89,8 +90,8 @@ async def setup(client):
 
 
 def activate(monkeypatch, calls, *, inject_plan=True, fixture_plan=None):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", True)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", True)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     provider = Provider(calls, inject_plan=inject_plan, fixture_plan=fixture_plan)
     monkeypatch.setattr(workbench_tools, "make_provider", lambda *a: provider)
     return provider
@@ -99,7 +100,7 @@ def activate(monkeypatch, calls, *, inject_plan=True, fixture_plan=None):
 @pytest.mark.asyncio
 async def test_turn_limit_reports_uncommitted_work_not_provider_failure(monkeypatch):
     activate(monkeypatch, [("get_workspace_context", {})])
-    monkeypatch.setattr(conversations.settings, "workbench_agent_max_turns", 1)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_max_turns", 1)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, _, conversation = await setup(client)
         response = await client.post(

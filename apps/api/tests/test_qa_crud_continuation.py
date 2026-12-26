@@ -13,8 +13,9 @@ from workbench_agent_live_crud import BAD_MARKER, GOOD_MARKER
 from workbench_agent_live_journey import JourneyFailure
 from workbench_crud_continuation import CrudDispatch, DurableCrudJourney, UploadBatch
 
-from casepilot_api import conversations, knowledge, workbench_tools
+from casepilot_api import knowledge, workbench_tools
 from casepilot_api.config import get_settings
+from casepilot_api.conversation import scope as case_scope_module
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import KnowledgeDocument, KnowledgeSource, TaskOutbox
@@ -149,7 +150,7 @@ async def test_original_nine_check_continuous_mock_protocol(monkeypatch, tmp_pat
             clarification=None,
         )
 
-    monkeypatch.setattr(conversations, "select_case_scope", scope)
+    monkeypatch.setattr(case_scope_module, "select_case_scope", scope)
     original_message = DurableCrudJourney.message
 
     async def message(self, cid, content, **kwargs):

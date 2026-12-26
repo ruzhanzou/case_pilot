@@ -8,7 +8,7 @@ from casepilot_agent.contracts import UsageMetadata
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete
 
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import Account, Space
@@ -16,8 +16,8 @@ from casepilot_api.models import Account, Space
 
 @pytest.fixture
 async def workspace(monkeypatch):
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     monkeypatch.setattr(tasks, "_prepare_rewrite_requests", lambda store, job, pipeline, r: r)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -73,7 +73,7 @@ async def test_cleared_selection_allows_first_generation_destination(
     workspace, monkeypatch, reselected
 ):
     client, collection, wid = workspace
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
     space = (await client.get(f"/api/v1/conversations/{wid}")).json()["space_id"]
     empty = (await client.post("/api/v1/conversations", json={"space_id": space})).json()
     selection = f"/api/v1/workspaces/{empty['id']}/selection"
@@ -120,7 +120,7 @@ async def test_chat_rewrites_continue_the_manually_selected_proposal(
     client, collection, wid = workspace
     provider = RewriteProvider()
     monkeypatch.setattr(tasks, "create_provider", lambda *args: provider)
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
     created = await client.post(
         f"/api/v1/collections/{collection}/test-cases",
         json={

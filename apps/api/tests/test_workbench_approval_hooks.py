@@ -285,11 +285,11 @@ async def test_repeated_clarification_cycles_emit_new_events_once(monkeypatch):
 
     from casepilot_agent.workbench_events import emit_job_completion
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
     from casepilot_api.models import GenerationJob
     from casepilot_api.workbench_run_executor import execute_workbench_continuation
 
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         owner, collection, workspace = await setup(client)
         cid = UUID(workspace["id"])

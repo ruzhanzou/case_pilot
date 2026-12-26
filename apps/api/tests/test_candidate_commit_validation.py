@@ -9,7 +9,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from casepilot_api import conversations
+from casepilot_api.conversation import candidates as conversation_candidates
+from casepilot_api.models import GenerationJob
 from casepilot_api.schemas import SourceRefInput, WorkspaceCandidateCommitRequest
 
 
@@ -21,7 +22,7 @@ def test_candidate_excerpt_preview_preserves_reference_and_original(length):
     }
     snapshot = {"source_refs": [ref]}
     original = deepcopy(snapshot)
-    normalized = conversations._candidate_source_refs(snapshot)
+    normalized = conversation_candidates._candidate_source_refs(snapshot)
     assert normalized == [{**ref, "excerpt": ref["excerpt"][:4000]}]
     SourceRefInput.model_validate(normalized[0])
     assert snapshot == original
@@ -62,22 +63,24 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
             space_id=conversation.space_id, collection_id=conversation.collection_id,
             input_payload={},
         )
-        if statement.column_descriptions[0].get("entity") is conversations.GenerationJob
+        if statement.column_descriptions[0].get("entity") is GenerationJob
         else None
     )
     from casepilot_api import workbench_continuation
     monkeypatch.setattr(workbench_continuation, "record_approval", lambda *a, **k: None)
     monkeypatch.setattr(workbench_continuation, "capture_approval_binding", lambda *a, **k: None)
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
-    monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
-    monkeypatch.setattr(conversations, "ensure_collection", lambda *args: SimpleNamespace())
+    monkeypatch.setattr(conversation_candidates, "_ensure_conversation", lambda *args: conversation)
+    monkeypatch.setattr(conversation_candidates, "_require_idle_conversation", lambda *args: None)
+    monkeypatch.setattr(
+        conversation_candidates, "ensure_collection", lambda *args: SimpleNamespace()
+    )
     create = Mock(
         side_effect=lambda *args, **kwargs: SimpleNamespace(id=uuid4(), current_revision_id=uuid4())
     )
-    monkeypatch.setattr(conversations, "create_test_case_record", create)
-    monkeypatch.setattr(conversations, "case_to_view", lambda db, case: case)
+    monkeypatch.setattr(conversation_candidates, "create_test_case_record", create)
+    monkeypatch.setattr(conversation_candidates, "case_to_view", lambda db, case: case)
     monkeypatch.setattr(
-        conversations, "TestCaseView", SimpleNamespace(model_validate=lambda case: case)
+        conversation_candidates, "TestCaseView", SimpleNamespace(model_validate=lambda case: case)
     )
     request = WorkspaceCandidateCommitRequest(
         candidate_ids=[row.id for row in candidates],
@@ -86,14 +89,14 @@ def test_commit_160_candidates_validates_whole_batch_before_writing(monkeypatch,
     args = (conversation.id, request, SimpleNamespace(id=uuid4()), db)
     if invalid_last:
         with pytest.raises(HTTPException) as caught:
-            conversations.commit_workspace_candidates(*args)
+            conversation_candidates.commit_workspace_candidates(*args)
         assert caught.value.status_code == 422
         assert caught.value.detail == "invalid_workspace_candidate"
         create.assert_not_called()
         db.commit.assert_not_called()
         assert all(item.status == "candidate" for item in candidates)
     else:
-        result = conversations.commit_workspace_candidates(*args)
+        result = conversation_candidates.commit_workspace_candidates(*args)
         assert len(result) == create.call_count == 160
         assert len(create.call_args_list[-1].kwargs["payload"].source_refs[0].excerpt) == 4000
         assert len(create.call_args_list[0].kwargs["payload"].source_refs[0].excerpt) == 50
@@ -116,9 +119,9 @@ def test_edit_legacy_candidate_with_long_excerpt(monkeypatch):
     db = Mock()
     conversation = SimpleNamespace(id=candidate.conversation_id, collection_id=uuid4(), context={})
     db.scalar.side_effect = [conversation.id, candidate]
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
-    monkeypatch.setattr(conversations, "_candidate_view", lambda item: item)
-    conversations.update_workspace_candidate(
+    monkeypatch.setattr(conversation_candidates, "_ensure_conversation", lambda *args: conversation)
+    monkeypatch.setattr(conversation_candidates, "_candidate_view", lambda item: item)
+    conversation_candidates.update_workspace_candidate(
         candidate.id, WorkspaceCandidateUpdate(base_version=1, snapshot=snapshot),
         SimpleNamespace(id=uuid4()), db,
     )

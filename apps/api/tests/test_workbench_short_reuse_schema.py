@@ -17,10 +17,10 @@ async def test_short_probe_real_approval_worker_protocol(monkeypatch, capsys, fa
     from casepilot_agent import tasks
     from workbench_agent_live_journey import JourneyFailure
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
     from casepilot_api.main import app
 
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     monkeypatch.setattr(tasks.settings, "embedding_provider", "mock")
     monkeypatch.setattr(tasks.celery_app, "send_task",
                         lambda *a, **kw: pytest.fail("unexpected external dispatch"))
@@ -114,10 +114,10 @@ async def test_short_probe_through_real_generation_and_exact_adoption(
 ):
     from casepilot_agent import tasks
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
     from casepilot_api.main import app
 
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     monkeypatch.setattr(tasks.settings, "embedding_provider", "mock")
     monkeypatch.setattr(tasks.celery_app, "send_task",
                         lambda *a, **kw: pytest.fail("unexpected external dispatch"))

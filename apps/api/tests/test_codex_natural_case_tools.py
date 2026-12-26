@@ -12,7 +12,7 @@ from test_codex_workbench_acceptance import REQUIREMENT, ScriptedCodex
 
 from casepilot_api import codex_workbench_entry as entry
 from casepilot_api import codex_workbench_runtime as runtime
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime as conversation_runtime
 
 
 @pytest.fixture
@@ -108,7 +108,7 @@ async def test_regenerate_fifteen_formal_cases_in_one_batch(workspace, monkeypat
     if real and os.environ.get("CASEPILOT_RUN_REAL_CODEX") != "1":
         pytest.skip("opt-in real model on synthetic cases")
     w = workspace
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(conversation_runtime, "enqueue_task", lambda *a, **k: None)
     for index in range(2, 16):
         await w.post(w.official, {
             "case_key": f"LOG-{index}", "title": f"登录场景 {index}", "priority": "P2",
@@ -169,7 +169,7 @@ async def test_full_regeneration_pins_a_hundred_long_cases_without_reading_bodie
     workspace, monkeypatch,
 ):
     w = workspace
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(conversation_runtime, "enqueue_task", lambda *a, **k: None)
     added = await w.post(w.official + "/batch", {"cases": [
         {
             "case_key": f"AUTH-{i}",

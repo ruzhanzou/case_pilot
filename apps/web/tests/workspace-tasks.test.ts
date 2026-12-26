@@ -404,3 +404,15 @@ test('modification requirements follow the displayed draft instead of stale init
   assert.equal(workspaceModificationRequirements({ plan: { constraints: ['其他不变'] } }), '');
   assert.equal(workspaceModificationRequirements(), '');
 });
+
+test("a generation waiting for user input must not restart its progress stream", () => {
+  const state = conversation([message("question", { status: "awaiting_clarification", related_job_id: "job" })]);
+  state.workflow_runs = [{
+    job_id: "job", message_id: "question", operation: "generate", status: "awaiting_input",
+    current_stage: "generation.awaiting_input", progress: 25, error_code: null, stages: [], created_at: "", updated_at: "",
+  }];
+  assert.equal(workspaceIsRunning(state), false);
+  assert.equal(workspaceJobNeedsWatch(state, "job"), false);
+  state.workflow_runs[0].status = "queued";
+  assert.equal(workspaceJobNeedsWatch(state, "job"), true);
+});

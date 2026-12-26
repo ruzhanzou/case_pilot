@@ -17,9 +17,9 @@ from casepilot_api.conversations import classify_intent
 def legacy_mock_scope(monkeypatch):
     # Deterministic demo-provider contracts. Production semantics are exercised
     # by test_model_scope and real-model acceptance.
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
 
 
 CASES = [
@@ -130,17 +130,18 @@ def test_each_operation_resolves_its_own_module():
 def test_server_explicit_scope_overrides_stale_selection(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import actions
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda db, conversation: CASES)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda db, conversation: CASES)
 
     class Db:
         def scalars(self, query):
             return CASES
 
     monkeypatch.setattr(
-        conversations,
+        actions,
         "case_to_view",
         lambda db, item: SimpleNamespace(model_dump=lambda **kwargs: item),
     )
@@ -148,12 +149,12 @@ def test_server_explicit_scope_overrides_stale_selection(monkeypatch):
         id=uuid4(), collection_id=uuid4(), context={"phase": "maintenance"}
     )
     payload = ConversationMessageCreate(content="修改TC-10", target_case_ids=[CASES[0]["id"]])
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = case_scope_module._resolve_action_scope(
         Db(), conversation, payload, "CASE_MODIFY"
     )
     assert error is None
     assert [str(item) for item in resolved.target_case_ids] == [CASES[1]["id"]]
-    missing, error = conversations._resolve_action_scope(
+    missing, error = case_scope_module._resolve_action_scope(
         Db(), conversation, payload.model_copy(update={"content": "修改不存在模块"}), "CASE_MODIFY"
     )
     assert error
@@ -162,19 +163,20 @@ def test_server_explicit_scope_overrides_stale_selection(monkeypatch):
 def test_query_scope_does_not_truncate_at_twenty(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import actions
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
     cases = [{**CASES[0], "id": str(uuid4()), "case_key": f"TC-{index}"} for index in range(1000)]
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda db, conversation: cases)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda db, conversation: cases)
 
     class Db:
         def scalars(self, query):
             return cases
 
     monkeypatch.setattr(
-        conversations,
+        actions,
         "case_to_view",
         lambda db, item: SimpleNamespace(model_dump=lambda **kwargs: item),
     )
@@ -182,7 +184,9 @@ def test_query_scope_does_not_truncate_at_twenty(monkeypatch):
         id=uuid4(), collection_id=uuid4(), context={"phase": "maintenance"}
     )
     payload = ConversationMessageCreate(content="查询支付模块全部 P0 用例")
-    resolved, error = conversations._resolve_action_scope(Db(), conversation, payload, "CASE_QUERY")
+    resolved, error = case_scope_module._resolve_action_scope(
+        Db(), conversation, payload, "CASE_QUERY"
+    )
     assert error is None
     assert len(resolved.target_case_ids) == 1000
 
@@ -226,7 +230,8 @@ def test_query_action_returns_all_matching_cases(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import actions
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
     snapshots = [{**CASES[0], "id": str(uuid4()), "case_key": f"TC-{i}"} for i in range(25)]
@@ -235,16 +240,16 @@ def test_query_action_returns_all_matching_cases(monkeypatch):
     db = MagicMock()
     db.execute.return_value.all.return_value = rows
     monkeypatch.setattr(
-        conversations, "_collection_gate", lambda *args, resolved_collection=None: None
+        actions, "_collection_gate", lambda *args, resolved_collection=None: None
     )
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: snapshots)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: snapshots)
     monkeypatch.setattr(
-        conversations,
+        actions,
         "case_to_view",
         lambda db, item, **kwargs: SimpleNamespace(model_dump=lambda **kwargs: by_id[str(item.id)]),
     )
     conversation = SimpleNamespace(id=uuid4(), collection_id=uuid4(), space_id=uuid4(), context={})
-    assistant, action, task = conversations._start_action(
+    assistant, action, task = actions._start_action(
         db,
         SimpleNamespace(id=uuid4()),
         conversation,
@@ -261,16 +266,16 @@ def test_query_action_returns_all_matching_cases(monkeypatch):
 def test_delete_redundant_module_does_not_prepare_whole_module_deletion(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate, ConversationTarget
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: CASES)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: CASES)
     conversation = SimpleNamespace(collection_id=uuid4(), context={})
     payload = ConversationMessageCreate(
         content="删除支付模块的重复用例",
         targets=[ConversationTarget(kind="case", case_ids=[CASES[2]["id"]])],
     )
-    _, error = conversations._resolve_action_scope(None, conversation, payload, "CASE_DELETE")
+    _, error = case_scope_module._resolve_action_scope(None, conversation, payload, "CASE_DELETE")
     assert error and "具体用例" in error
 
 
@@ -333,13 +338,13 @@ def test_explicit_case_key_takes_precedence_over_new_title_matching_other_case()
 def test_semantic_target_without_module_marker_cannot_bypass_explicit_missing_module(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda db, conversation: CASES)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda db, conversation: CASES)
     conversation = SimpleNamespace(collection_id=uuid4(), context={"phase": "maintenance"})
     payload = ConversationMessageCreate(content="修改「未支付」模块，优先级统一改为P0。")
-    _, error = conversations._resolve_action_scope(
+    _, error = case_scope_module._resolve_action_scope(
         None, conversation, payload, "CASE_MODIFY", "未支付"
     )
     assert error and "未找到指定模块" in error
@@ -348,15 +353,15 @@ def test_semantic_target_without_module_marker_cannot_bypass_explicit_missing_mo
 def test_semantic_generation_can_intentionally_create_unknown_module(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda db, conversation: CASES)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda db, conversation: CASES)
     conversation = SimpleNamespace(collection_id=uuid4(), context={"phase": "maintenance"})
     payload = ConversationMessageCreate(
         content="新增「发票」模块，生成10条用例。", target_case_ids=[CASES[0]["id"]]
     )
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = case_scope_module._resolve_action_scope(
         None, conversation, payload, "CASE_GENERATE", "发票"
     )
     assert error is None
@@ -416,10 +421,10 @@ def test_mutation_conditions_cannot_expand_to_whole_module(text, monkeypatch):
     from casepilot_api.schemas import ConversationMessageCreate
 
     db = Mock()
-    from casepilot_api import conversations
+    from casepilot_api.conversation import scope as case_scope_module
 
     monkeypatch.setattr(
-        conversations,
+        case_scope_module,
         "_load_scope_snapshots",
         lambda *args: [
             {**CASES[0], "module": "登录"},
@@ -430,7 +435,7 @@ def test_mutation_conditions_cannot_expand_to_whole_module(text, monkeypatch):
     def unavailable(*args, **kwargs):
         raise ValueError("ambiguous")
 
-    monkeypatch.setattr(conversations, "select_query_case_ids", unavailable)
+    monkeypatch.setattr(case_scope_module, "select_query_case_ids", unavailable)
     conversation = SimpleNamespace(collection_id=uuid4(), context={"phase": "maintenance"})
     resolved, error = _resolve_action_scope(
         db, conversation, ConversationMessageCreate(content=text), "CASE_MODIFY", "登录"
@@ -450,13 +455,13 @@ def test_quoted_new_content_is_not_a_scope_condition():
 def test_fresh_generation_business_state_is_not_a_mutation_guard(monkeypatch):
     from types import SimpleNamespace
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import scope as case_scope_module
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda db, conversation: [])
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda db, conversation: [])
     conversation = SimpleNamespace(collection_id=uuid4(), context={"phase": "maintenance"})
     payload = ConversationMessageCreate(content="生成2条登录用例：密码错误时保持未登录")
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = case_scope_module._resolve_action_scope(
         None, conversation, payload, "CASE_GENERATE", "账号登录"
     )
     assert error is None

@@ -11,7 +11,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from test_workbench_bridge_integration import setup
 
-from casepilot_api import candidate_review, conversations, generation
+from casepilot_api import candidate_review, generation
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import GenerationJob, TaskOutbox, WorkspaceCandidate
@@ -30,8 +31,8 @@ async def workspace(monkeypatch):
                 row.available_at = datetime.now(UTC) + timedelta(days=1)
 
     monkeypatch.setattr(candidate_review, "enqueue_task", enqueue_later)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, _, thread = await setup(client)
         url = f"/api/v1/conversations/{thread['id']}"

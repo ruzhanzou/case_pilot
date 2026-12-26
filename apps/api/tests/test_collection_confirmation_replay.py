@@ -5,7 +5,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-from casepilot_api import conversations
+from casepilot_api.conversation import actions, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -24,7 +24,7 @@ async def test_collection_confirmation_replay_preserves_original_task(
     monkeypatch, create_new, concurrent, completed
 ):
     dispatched = []
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: dispatched.append(a[1]))
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: dispatched.append(a[1]))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account = (
             await client.post(
@@ -145,8 +145,8 @@ async def test_confirmation_reuses_strategy_but_rechecks_collection_and_rolls_ba
 
     dispatched = []
     calls = []
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: dispatched.append(a[1]))
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: dispatched.append(a[1]))
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
 
     def route(content, settings, **kwargs):
         if kwargs.get("collection_catalog"):
@@ -157,7 +157,7 @@ async def test_confirmation_reuses_strategy_but_rechecks_collection_and_rolls_ba
             calls.append("strategy")
         return GenerationChoice(strategy="generate", test_object="借阅系统")
 
-    monkeypatch.setattr(conversations, "interpret_generation_choice", route)
+    monkeypatch.setattr(runtime, "interpret_generation_choice", route)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account = await client.post("/api/v1/auth/register", json={
             "email": f"route-{uuid4().hex}@casepilot.test",
@@ -173,7 +173,7 @@ async def test_confirmation_reuses_strategy_but_rechecks_collection_and_rolls_ba
         op_id = response.json()["operation_plan"]["current_operation_id"]
         url = f"/api/v1/conversation-operations/{op_id}/confirm-collection"
         choice = {"create_collection_name": "借阅"}
-        origin = conversations.settings.allowed_web_origins[0]
+        origin = runtime.settings.allowed_web_origins[0]
         timeout = await client.post(url, json=choice, headers={"Origin": origin})
         assert timeout.status_code == 503, timeout.text
         assert timeout.headers["access-control-allow-origin"] == origin
@@ -209,12 +209,12 @@ def test_generation_choice_is_not_reused_for_changed_request(monkeypatch):
     operation = SimpleNamespace(payload={
         "collection_confirmation_request": {"create_collection_name": "X"},
         "pending_generation_choice": {
-            "instruction_hash": conversations._generation_input_hash(original, original),
+            "instruction_hash": actions._generation_input_hash(original, original),
             "choice": GenerationChoice(strategy="select").model_dump(),
         },
     })
     route = Mock(return_value=GenerationChoice(strategy="generate"))
-    monkeypatch.setattr(conversations, "interpret_generation_choice", route)
-    result = conversations._generation_choice_for_action(operation, original, "改为全新生成")
+    monkeypatch.setattr(runtime, "interpret_generation_choice", route)
+    result = actions._generation_choice_for_action(operation, original, "改为全新生成")
     assert result.strategy == "generate"
     route.assert_called_once()

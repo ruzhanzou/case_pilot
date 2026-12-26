@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 from test_rewrite_dialogue import draft  # noqa: F401
 
-from casepilot_api import conversations
+from casepilot_api.conversation import mutations, rewrite
 from casepilot_api.database import get_session_factory
 from casepilot_api.models import ConversationMessage, ConversationOperation
 
@@ -17,13 +17,13 @@ def test_prepared_request_is_authoritative_and_copied():
                 "targets": [{"kind": "case", "case_ids": ["bound"]}]}
     operation = SimpleNamespace(payload={"prepared_request": deepcopy(prepared)})
     user = SimpleNamespace(message_metadata={"request": deepcopy(original)})
-    restored = conversations._operation_prepared_request(operation, user)
+    restored = mutations._operation_prepared_request(operation, user)
     assert restored == prepared
     restored["targets"].clear()
     assert operation.payload["prepared_request"] == prepared
     assert user.message_metadata["request"] == original
-    assert conversations._operation_prepared_request(None, user) == original
-    assert conversations._operation_prepared_request(SimpleNamespace(payload={}), user) == original
+    assert mutations._operation_prepared_request(None, user) == original
+    assert mutations._operation_prepared_request(SimpleNamespace(payload={}), user) == original
 
 
 @pytest.mark.asyncio
@@ -38,13 +38,13 @@ async def test_rewrite_resume_reads_prepared_snapshot_not_original(draft, monkey
         user_id = user.id
         db.commit()
     captured = []
-    resolve = conversations._resolve_turn_attachments
+    resolve = rewrite._resolve_turn_attachments
 
     def inspect(db, conversation, payload, **kwargs):
         captured.append(payload.generation_strategy)
         return resolve(db, conversation, payload, **kwargs)
 
-    monkeypatch.setattr(conversations, "_resolve_turn_attachments", inspect)
+    monkeypatch.setattr(rewrite, "_resolve_turn_attachments", inspect)
     response = await client.post(f"/api/v1/conversation-operations/{oid}/resume", json={})
     assert response.status_code == 202, response.text
     assert captured and set(captured) == {"select_and_generate"}

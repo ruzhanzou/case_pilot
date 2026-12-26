@@ -23,7 +23,9 @@ def offline_generation_interpretation(monkeypatch):
     # Routing/scope tests already inject their respective model responses. The
     # newly separate generation interpreter must not make network calls in them.
     # Semantic accuracy is covered by the live acceptance corpus, not this stub.
-    from casepilot_api import conversations
+    from casepilot_api.case_scope import requested_new_module
+    from casepilot_api.conversation import collections as conversation_collections
+    from casepilot_api.conversation import inbox, intents, runtime
     from casepilot_api.generation_strategy import interpret_generation_choice
 
     def interpret(
@@ -45,11 +47,11 @@ def offline_generation_interpretation(monkeypatch):
             if item["name"].casefold() in content.casefold()
             and (
                 not explicit_collection_only
-                or conversations._explicit_collection_mention(content, item["name"])
+                or conversation_collections._explicit_collection_mention(content, item["name"])
             )
         ]
         choice.target_collection_id = collections[0] if len(collections) == 1 else None
-        choice.confirms_brief = conversations._looks_like_brief_confirmation(content)
+        choice.confirms_brief = intents._looks_like_brief_confirmation(content)
         texts = [
             m.get("content", "") for m in (conversation_memory or []) if m.get("role") == "user"
         ]
@@ -58,11 +60,11 @@ def offline_generation_interpretation(monkeypatch):
             (
                 value
                 for text in reversed(texts)
-                if (value := conversations._extract_explicit_test_object(text))
+                if (value := intents._extract_explicit_test_object(text))
             ),
             "",
         )
-        choice.new_module = conversations.requested_new_module(content) or ""
+        choice.new_module = requested_new_module(content) or ""
         choice.create_empty_module = bool(
             re.search(
                 r"空模块|(?:只|仅)(?:需|要)?(?:创建|新增|增加|添加).{0,20}模块|不生成.{0,8}用例",
@@ -75,7 +77,7 @@ def offline_generation_interpretation(monkeypatch):
         choice.rewrite_existing_assets = bool(
             re.search(r"改写|修改|重写", rewrite)
         ) and not re.search(r"测试点|重新规划", content)
-        choice.retry_requested = conversations._is_generation_retry(content)
+        choice.retry_requested = inbox._is_generation_retry(content)
         choice.retry_kind = next(
             (
                 intent
@@ -100,24 +102,24 @@ def offline_generation_interpretation(monkeypatch):
             and memory[1].get("role") == "assistant"
         ):
             choice.retry_requested = bool(
-                conversations._is_generation_retry(memory[0]["content"])
+                inbox._is_generation_retry(memory[0]["content"])
                 and re.search(
                     r"(?:是否|要不要|确认|要).*重试|retry.*\?", memory[1]["content"], re.I
                 )
             )
         return choice
 
-    monkeypatch.setattr(conversations, "interpret_generation_choice", interpret)
+    monkeypatch.setattr(runtime, "interpret_generation_choice", interpret)
 
 
 @pytest.fixture(autouse=True)
 def offline_rewrite_interpretation(monkeypatch):
     # Exercise stored drafts and confirmation transitions without a live network.
     # Tests of the interpreter itself import rewrite_dialogue directly.
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
     from casepilot_api.rewrite_dialogue import interpret_rewrite_reply
 
     def interpret(content, state, **kwargs):
         return interpret_rewrite_reply(content, state, **{**kwargs, "provider": "mock"})
 
-    monkeypatch.setattr(conversations, "interpret_rewrite_reply", interpret)
+    monkeypatch.setattr(runtime, "interpret_rewrite_reply", interpret)

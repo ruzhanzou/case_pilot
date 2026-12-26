@@ -5,8 +5,9 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from casepilot_api import conversations
 from casepilot_api.agent_router import CaseScopeDecision
+from casepilot_api.conversation import actions, runtime
+from casepilot_api.conversation import scope as case_scope_module
 from casepilot_api.schemas import ConversationMessageCreate
 
 
@@ -26,11 +27,13 @@ def scope(monkeypatch):
     db = Mock()
     db.scalars.return_value = []
     db.scalar.return_value = None
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: cases)
-    monkeypatch.setattr(conversations, "_expand_conversation_targets", lambda db, c, p: p)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: cases)
+    monkeypatch.setattr(case_scope_module, "_expand_conversation_targets", lambda db, c, p: p)
     monkeypatch.setattr(
-        conversations, "resolve_scope", Mock(side_effect=AssertionError("rule selection called"))
+        case_scope_module,
+        "resolve_scope",
+        Mock(side_effect=AssertionError("rule selection called")),
     )
     selector = Mock(
         return_value=CaseScopeDecision(
@@ -42,7 +45,7 @@ def scope(monkeypatch):
             requested_count=None,
         )
     )
-    monkeypatch.setattr(conversations, "select_case_scope", selector)
+    monkeypatch.setattr(case_scope_module, "select_case_scope", selector)
     return db, conversation, cases, selector
 
 
@@ -52,7 +55,9 @@ def test_model_receives_full_request_catalog_and_selection_context(scope, intent
     payload = ConversationMessageCreate(
         content="选择正文包含验证码的用例，排除P0", target_case_ids=[cases[0]["id"]]
     )
-    result, error = conversations._resolve_action_scope(db, conversation, payload, intent, "登录")
+    result, error = case_scope_module._resolve_action_scope(
+        db, conversation, payload, intent, "登录"
+    )
     assert error is None
     assert list(map(str, result.target_case_ids)) == [cases[1]["id"]]
     assert selector.call_args.args[0] == payload.content
@@ -63,8 +68,8 @@ def test_model_receives_full_request_catalog_and_selection_context(scope, intent
 def test_no_explicit_selection_does_not_expand_to_whole_collection(scope, monkeypatch):
     db, conversation, cases, selector = scope
     expand = Mock(side_effect=AssertionError("implicit collection selection"))
-    monkeypatch.setattr(conversations, "_expand_conversation_targets", expand)
-    result, error = conversations._resolve_model_scope(
+    monkeypatch.setattr(case_scope_module, "_expand_conversation_targets", expand)
+    result, error = case_scope_module._resolve_model_scope(
         db,
         conversation,
         ConversationMessageCreate(content="找登录用例参考，只改写QA-1，其他用例不变"),
@@ -78,13 +83,13 @@ def test_no_explicit_selection_does_not_expand_to_whole_collection(scope, monkey
 
 def test_scope_uses_routing_model_with_shared_retry_budget(scope, monkeypatch):
     db, conversation, cases, selector = scope
-    monkeypatch.setattr(conversations.settings, "agent_routing_model", "fast-parser")
-    monkeypatch.setattr(conversations.settings, "agent_timeout_seconds", 120)
-    monkeypatch.setattr(conversations.settings, "agent_routing_timeout_seconds", 45)
+    monkeypatch.setattr(runtime.settings, "agent_routing_model", "fast-parser")
+    monkeypatch.setattr(runtime.settings, "agent_timeout_seconds", 120)
+    monkeypatch.setattr(runtime.settings, "agent_routing_timeout_seconds", 45)
     times = iter([100, 100, 130])
-    monkeypatch.setattr(conversations, "monotonic", lambda: next(times))
+    monkeypatch.setattr(case_scope_module, "monotonic", lambda: next(times))
     selector.side_effect = [TimeoutError(), selector.return_value]
-    result, error = conversations._resolve_model_scope(
+    result, error = case_scope_module._resolve_model_scope(
         db,
         conversation,
         ConversationMessageCreate(content="修改登录步骤", model_id="ark-code-latest"),
@@ -98,14 +103,14 @@ def test_scope_uses_routing_model_with_shared_retry_budget(scope, monkeypatch):
 
 def test_scope_timeout_does_not_start_another_full_wait(scope, monkeypatch):
     db, conversation, _, selector = scope
-    monkeypatch.setattr(conversations.settings, "agent_timeout_seconds", 120)
-    monkeypatch.setattr(conversations.settings, "agent_routing_timeout_seconds", 45)
+    monkeypatch.setattr(runtime.settings, "agent_timeout_seconds", 120)
+    monkeypatch.setattr(runtime.settings, "agent_routing_timeout_seconds", 45)
     times = iter([100, 100, 146])
-    monkeypatch.setattr(conversations, "monotonic", lambda: next(times))
+    monkeypatch.setattr(case_scope_module, "monotonic", lambda: next(times))
     selector.side_effect = TimeoutError()
     payload = ConversationMessageCreate(content="修改登录步骤")
     with pytest.raises(HTTPException) as error:
-        conversations._resolve_model_scope(db, conversation, payload, "CASE_MODIFY")
+        case_scope_module._resolve_model_scope(db, conversation, payload, "CASE_MODIFY")
     assert error.value.status_code == 503
     assert "未执行" in error.value.detail
     assert selector.call_count == 1
@@ -126,7 +131,7 @@ def test_scope_timeout_does_not_start_another_full_wait(scope, monkeypatch):
 def test_invalid_model_scope_is_never_applied(scope, update):
     db, conversation, cases, selector = scope
     selector.return_value = selector.return_value.model_copy(update=update)
-    _, error = conversations._resolve_action_scope(
+    _, error = case_scope_module._resolve_action_scope(
         db, conversation, ConversationMessageCreate(content="修改用例"), "CASE_MODIFY"
     )
     assert error
@@ -162,7 +167,7 @@ def test_explicit_current_candidate_can_be_rewritten_after_discarded_proposal(sc
         if model is CaseChangeSet and key == change_id
         else None
     )
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: [])
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: [])
     selector.return_value = CaseScopeDecision(
         ids=[str(candidate_id)],
         ambiguous=False,
@@ -172,7 +177,7 @@ def test_explicit_current_candidate_can_be_rewritten_after_discarded_proposal(sc
         requested_count=None,
     )
 
-    result, error = conversations._resolve_model_scope(
+    result, error = case_scope_module._resolve_model_scope(
         db,
         conversation,
         ConversationMessageCreate(
@@ -189,7 +194,7 @@ def test_explicit_current_candidate_can_be_rewritten_after_discarded_proposal(sc
 def test_relative_scope_receives_selection_in_display_order(scope):
     db, conversation, cases, selector = scope
     ordered_ids = sorted([case["id"] for case in cases], reverse=True)
-    conversations._resolve_action_scope(
+    case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content="只改前一条", target_case_ids=ordered_ids),
@@ -202,7 +207,7 @@ def test_model_failure_never_falls_back_to_all_cases(scope):
     db, conversation, _, selector = scope
     selector.side_effect = TimeoutError()
     with pytest.raises(HTTPException) as error:
-        conversations._resolve_action_scope(
+        case_scope_module._resolve_action_scope(
             db, conversation, ConversationMessageCreate(content="删除全部"), "CASE_DELETE"
         )
     assert error.value.status_code == 503
@@ -220,7 +225,7 @@ def test_empty_latest_query_is_preserved(scope, intent, has_error):
     selector.return_value = selector.return_value.model_copy(
         update={"ids": [], "reference": "previous_query"}
     )
-    result, error = conversations._resolve_action_scope(
+    result, error = case_scope_module._resolve_action_scope(
         db, conversation, ConversationMessageCreate(content="刚才查询到的用例"), intent
     )
     assert bool(error) == has_error
@@ -237,7 +242,7 @@ def test_candidates_are_selected_by_model_and_mapped_to_snapshots(scope):
     selector.return_value = selector.return_value.model_copy(
         update={"ids": [str(candidate.id), cases[0]["id"]]}
     )
-    result, error = conversations._resolve_action_scope(
+    result, error = case_scope_module._resolve_action_scope(
         db, conversation, ConversationMessageCreate(content="查询正式和候选"), "CASE_QUERY"
     )
     assert error is None
@@ -254,9 +259,9 @@ async def test_resume_text_reselects_instead_of_freezing_stale_ui_targets(
 
     from casepilot_api.main import app
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     dispatched = []
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: dispatched.append(a))
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: dispatched.append(a))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         registered = await client.post(
             "/api/v1/auth/register",
@@ -303,12 +308,12 @@ async def test_resume_text_reselects_instead_of_freezing_stale_ui_targets(
                 requested_count=len(expected_ids),
             )
         )
-        monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-        monkeypatch.setattr(conversations, "select_case_scope", selector)
+        monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+        monkeypatch.setattr(case_scope_module, "select_case_scope", selector)
         from casepilot_api.rewrite_dialogue import RewriteReply
 
         monkeypatch.setattr(
-            conversations,
+            runtime,
             "interpret_rewrite_reply",
             lambda *a, **k: RewriteReply(
                 action="update",
@@ -345,7 +350,9 @@ def test_scope_transient_failure_retries_without_changing_catalog(scope):
     valid = selector.return_value
     selector.side_effect = [TimeoutError(), valid]
     payload = ConversationMessageCreate(content="改写登录模块用例，步骤更清晰")
-    result, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    result, error = case_scope_module._resolve_action_scope(
+        db, conversation, payload, "CASE_MODIFY"
+    )
     assert error is None
     assert list(map(str, result.target_case_ids)) == [cases[1]["id"]]
     assert selector.call_count == 2
@@ -363,11 +370,11 @@ def test_router_scope_question_cannot_bypass_catalog_selector(monkeypatch):
     # This unit double isolates legacy routing; real reference authorization has PG tests.
     monkeypatch.setattr(collection_references, "merge_references", lambda db, c, p: p)
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     monkeypatch.setattr(
-        conversations, "_collection_gate", lambda *args, resolved_collection=None: None
+        actions, "_collection_gate", lambda *args, resolved_collection=None: None
     )
-    monkeypatch.setattr(conversations, "_link_rewrite_round", lambda db, c, op, p: p)
+    monkeypatch.setattr(actions, "_link_rewrite_round", lambda db, c, op, p: p)
     payload = ConversationMessageCreate(content="查询前置条件包含只读审计账号的正式用例")
     operation = SimpleNamespace(
         payload={
@@ -382,8 +389,8 @@ def test_router_scope_question_cannot_bypass_catalog_selector(monkeypatch):
     db = Mock()
     db.get.return_value = operation
     selector = Mock(return_value=(payload, "来自模型选择器的澄清"))
-    monkeypatch.setattr(conversations, "_resolve_model_scope", selector)
-    result, action, _ = conversations._start_action(
+    monkeypatch.setattr(case_scope_module, "_resolve_model_scope", selector)
+    result, action, _ = actions._start_action(
         db,
         None,
         SimpleNamespace(id=uuid4(), collection_id=uuid4(), context={}),
@@ -403,7 +410,9 @@ def test_invalid_field_value_reference_is_reselected_with_grounded_feedback(scop
     valid = selector.return_value
     selector.side_effect = [valid.model_copy(update={"referenced_case_keys": ["改P2"]}), valid]
     payload = ConversationMessageCreate(content="刚才说错了，改P2，标题不要动。")
-    result, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    result, error = case_scope_module._resolve_action_scope(
+        db, conversation, payload, "CASE_MODIFY"
+    )
     assert error is None
     assert list(map(str, result.target_case_ids)) == [cases[1]["id"]]
     assert selector.call_count == 2
@@ -416,7 +425,7 @@ def test_reselection_cannot_hide_a_missing_explicit_target(scope):
     selector.return_value = selector.return_value.model_copy(
         update={"referenced_case_keys": ["QA-MISSING"]}
     )
-    _, error = conversations._resolve_action_scope(
+    _, error = case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content="修改QA-MISSING优先级为P2"),
@@ -507,7 +516,7 @@ def test_existing_proposal_asset_id_is_a_valid_reference(scope):
             "referenced_case_keys": [cases[1]["id"]],
         }
     )
-    result, error = conversations._resolve_action_scope(
+    result, error = case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content="这条优先级改P2，保留标题"),
@@ -575,7 +584,9 @@ def test_polish_explicit_selection_skips_model(scope):
         targets=[{"kind": "case", "case_ids": [cases[0]["id"]]}],
         target_case_ids=[cases[0]["id"]],
     )
-    result, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    result, error = case_scope_module._resolve_action_scope(
+        db, conversation, payload, "CASE_MODIFY"
+    )
     assert error is None
     assert result.target_case_ids == payload.target_case_ids
     selector.assert_not_called()
@@ -584,7 +595,7 @@ def test_polish_explicit_selection_skips_model(scope):
 @pytest.mark.parametrize("targets", [[], [{"kind": "module", "module": "登录"}]])
 def test_polish_never_expands_missing_selection(scope, targets):
     db, conversation, _, selector = scope
-    _, error = conversations._resolve_action_scope(
+    _, error = case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content="润色", target_scope="selected", targets=targets),
@@ -596,7 +607,7 @@ def test_polish_never_expands_missing_selection(scope, targets):
 
 def test_polish_does_not_silently_drop_missing_candidate(scope):
     db, conversation, cases, selector = scope
-    _, error = conversations._resolve_action_scope(
+    _, error = case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(
@@ -614,7 +625,7 @@ def test_polish_does_not_silently_drop_missing_candidate(scope):
 def test_exact_case_query_in_large_collection_uses_semantic_filter(scope, monkeypatch):
     db, conversation, cases, selector = scope
     catalog = [{**cases[0], "id": str(uuid4()), "case_key": f"BIG-{i}"} for i in range(2001)]
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: catalog)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: catalog)
     from casepilot_api import scope_filter
 
     filtered = Mock(
@@ -628,7 +639,7 @@ def test_exact_case_query_in_large_collection_uses_semantic_filter(scope, monkey
         )
     )
     monkeypatch.setattr(scope_filter, "select_large_scope", filtered)
-    result, error = conversations._resolve_model_scope(
+    result, error = case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content="查询 BIG-2000"), "CASE_QUERY"
     )
     assert error is None
@@ -642,7 +653,7 @@ def test_complex_large_scope_uses_filter_selector(scope, monkeypatch):
 
     db, conversation, cases, selector = scope
     catalog = [{**cases[0], "id": str(uuid4()), "case_key": f"BIG-{i}"} for i in range(2001)]
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: catalog)
+    monkeypatch.setattr(case_scope_module, "_load_scope_snapshots", lambda *args: catalog)
     filtered = Mock(
         return_value=CaseScopeDecision(
             ids=[catalog[-1]["id"]],
@@ -654,7 +665,7 @@ def test_complex_large_scope_uses_filter_selector(scope, monkeypatch):
         )
     )
     monkeypatch.setattr(scope_filter, "select_large_scope", filtered)
-    result, error = conversations._resolve_model_scope(
+    result, error = case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content="删除登录模块但保留P0"), "CASE_DELETE"
     )
     assert error is None
@@ -672,7 +683,7 @@ def test_previous_query_scope_preserves_display_order(scope):
         conversation_id=conversation.id,
         target={"case_ids": ordered, "candidate_refs": []},
     )
-    conversations._resolve_model_scope(
+    case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content="刚才列出的第二条改成P0"), "CASE_MODIFY"
     )
     assert selector.call_args.args[2]["latest_query"]["ids"] == ordered
@@ -694,7 +705,7 @@ def test_previous_query_order_places_candidates_before_formal_cases(scope):
         conversation_id=conversation.id,
         target={"case_ids": [cases[0]["id"]], "candidate_refs": ["CAND-ORDER"]},
     )
-    conversations._resolve_model_scope(
+    case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content="刚列出的第一条"), "CASE_QUERY"
     )
     assert selector.call_args.args[2]["latest_query"]["ids"] == [str(candidate_id), cases[0]["id"]]
@@ -711,7 +722,7 @@ def test_previous_query_order_places_candidates_before_formal_cases(scope):
 def test_fresh_generation_budget_never_enters_asset_scope(scope, instruction):
     db, conversation, _, selector = scope
     selector.side_effect = AssertionError("generation budget interpreted as asset selection")
-    result, error = conversations._resolve_action_scope(
+    result, error = case_scope_module._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content=instruction, generation_strategy="generate"),
@@ -727,7 +738,7 @@ def test_fresh_generation_budget_never_enters_asset_scope(scope, instruction):
 @pytest.mark.parametrize("intent", ["CASE_MODIFY", "CASE_DELETE", "CASE_QUERY"])
 def test_explicit_missing_key_cannot_be_silently_corrected(scope, intent):
     db, conversation, cases, selector = scope
-    result, error = conversations._resolve_model_scope(
+    result, error = case_scope_module._resolve_model_scope(
         db,
         conversation,
         ConversationMessageCreate(content="删除用例 QA-1-123456，其他不变"),
@@ -748,7 +759,7 @@ def test_explicit_missing_key_cannot_be_silently_corrected(scope, intent):
 )
 def test_target_validation_excludes_values_and_retracted_keys(scope, content):
     db, conversation, cases, selector = scope
-    _, error = conversations._resolve_model_scope(
+    _, error = case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content=content), "CASE_MODIFY"
     )
     assert error is None
@@ -757,7 +768,7 @@ def test_target_validation_excludes_values_and_retracted_keys(scope, content):
 
 def test_mixed_identifier_list_cannot_drop_missing_member(scope):
     db, conversation, _, selector = scope
-    _, error = conversations._resolve_model_scope(
+    _, error = case_scope_module._resolve_model_scope(
         db,
         conversation,
         ConversationMessageCreate(content="修改用例 QA-0、QA-NOTFOUND 和 QA-1，步骤清晰"),
@@ -777,7 +788,7 @@ def test_mixed_identifier_list_cannot_drop_missing_member(scope):
 )
 def test_scope_integrity_respects_content_predicates_and_correction_history(scope, content):
     db, conversation, _, selector = scope
-    _, error = conversations._resolve_model_scope(
+    _, error = case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content=content), "CASE_MODIFY"
     )
     assert error is None
@@ -787,7 +798,7 @@ def test_scope_integrity_respects_content_predicates_and_correction_history(scop
 @pytest.mark.parametrize("content", ["删除用例编号： QA-1-INVALID", "delete case id: QA-1-INVALID"])
 def test_explicit_reference_labels_allow_spaces_after_colon(scope, content):
     db, conversation, _, selector = scope
-    _, error = conversations._resolve_model_scope(
+    _, error = case_scope_module._resolve_model_scope(
         db, conversation, ConversationMessageCreate(content=content), "CASE_DELETE"
     )
     assert "QA-1-INVALID" in error

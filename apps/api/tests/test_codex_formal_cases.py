@@ -9,8 +9,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from casepilot_api import codex_workbench_entry as entry
-from casepilot_api import conversations
 from casepilot_api.config import get_settings
+from casepilot_api.conversation import runtime
 from casepilot_api.main import app
 
 
@@ -34,7 +34,7 @@ async def test_exact_formal_proposal_requires_human_review(monkeypatch, operatio
     settings = get_settings()
     monkeypatch.setattr(settings, "workbench_agent_enabled", True)
     monkeypatch.setattr(settings, "workbench_agent_runtime", "codex_app_server")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     monkeypatch.setattr(tasks.settings, "provider", "mock")
     observed = {}
     tool = "prepare_rewrite" if operation == "CASE_MODIFY" else "prepare_delete"

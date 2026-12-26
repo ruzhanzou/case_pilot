@@ -165,7 +165,7 @@ def assert_revision_authority(db, conversation, brief):
 
 
 def ensure(db, account, conversation_id):
-    from casepilot_api.conversations import _ensure_conversation
+    from casepilot_api.conversation.access import _ensure_conversation
 
     _ensure_conversation(db, account.id, conversation_id)
     return db.scalar(
@@ -353,7 +353,7 @@ def decide(
             Revision.model_validate(row.data["proposal"]),
             row.id.hex[:16],
         )
-        from casepilot_agent.store import render_test_brief_markdown
+        from casepilot_agent.brief_contract import render_test_brief_markdown
 
         if (
             len(plan["test_points"]) != len(row.data["snapshot"]["planning"]["test_points"])

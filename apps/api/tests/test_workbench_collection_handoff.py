@@ -10,7 +10,7 @@ from sqlalchemy import select
 from test_workbench_bridge_integration import activate, setup
 from test_workbench_reuse_journey import create_case
 
-from casepilot_api import conversations
+from casepilot_api.conversation import dispatch, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.generation_strategy import interpret_generation_choice
 from casepilot_api.main import app
@@ -27,8 +27,8 @@ def reuse_semantics(monkeypatch):
     choice = interpret_generation_choice("策略：select_and_generate。测试对象：Account system",
                                          SimpleNamespace(agent_provider="mock"))
     choice.test_object = "Account system"
-    monkeypatch.setattr(conversations, "interpret_generation_choice", lambda *a, **kw: choice)
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime, "interpret_generation_choice", lambda *a, **kw: choice)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
 
 
 @pytest.mark.asyncio
@@ -43,17 +43,15 @@ async def test_same_run_create_draft_hands_off_to_only_real_reuse_gate(
     provider = activate(monkeypatch, [("create_collection", {"name": name}),
                                       ("prepare_reuse", {"strategy": "select_and_generate"})],
                         fixture_plan={"steps": list(actions), "plan_actions": actions})
-    original_send = conversations._send_message
+    original_prepare = dispatch.prepare_workbench_action
     if domain_fails:
         def fail_after_domain(*args, **kwargs):
-            result = original_send(*args, **kwargs)
-            if kwargs.get("_workbench_dispatch"):
-                if domain_fails == "unexpected_gate":
-                    result.action = {"type": "not_a_destination_gate"}
-                    return result
-                raise HTTPException(409, "synthetic_domain_failure")
-            return result
-        monkeypatch.setattr(conversations, "_send_message", fail_after_domain)
+            result = original_prepare(*args, **kwargs)
+            if domain_fails == "unexpected_gate":
+                result.action = {"type": "not_a_destination_gate"}
+                return result
+            raise HTTPException(409, "synthetic_domain_failure")
+        monkeypatch.setattr(dispatch, "prepare_workbench_action", fail_after_domain)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account, origin, _ = await setup(client)
         source = await create_case(client, origin["id"], "Original unchanged source")
@@ -154,7 +152,9 @@ def test_handoff_never_cancels_unrelated_or_confirmed_proposals(
         conversation.context["workbench_collection_proposal"]["id"] = "another-draft"
     before = deepcopy(conversation.context)
     monkeypatch.setattr(bridge, "current_payload", lambda: None)
-    monkeypatch.setattr(conversations, "_send_message", lambda *a, **kw: pytest.fail("dispatched"))
+    monkeypatch.setattr(
+        dispatch, "prepare_workbench_action", lambda *a, **kw: pytest.fail("dispatched")
+    )
     result = bridge.prepare("CASE_GENERATE", strategy="select_and_generate")
     assert result["error_code"] in {"one_proposal_per_turn", "collection_proposal_requires_review"}
     assert conversation.context == before

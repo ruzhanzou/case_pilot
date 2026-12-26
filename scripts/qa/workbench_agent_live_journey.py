@@ -28,8 +28,8 @@ from uuid import uuid4
 import httpx
 from workbench_agent_live_acceptance import (
     BASE_URL,
-    STAGES,
     ROOT,
+    STAGES,
     RequestBudget,
     bounded_clients,
     disable_sensitive_logging,
@@ -1732,7 +1732,8 @@ async def execute(key, model, budget, scenarios, report, storage, *, checkpoint=
                 require(hasattr(settings, name), "rebuilt_backend_setting_missing")
                 stack.enter_context(patch.object(settings, name, value))
         from casepilot_agent import tasks
-        from casepilot_api import conversations, knowledge
+        from casepilot_api import knowledge
+        from casepilot_api.conversation import runtime
         from casepilot_api.main import app
 
         journey_type = Journey
@@ -1752,7 +1753,7 @@ async def execute(key, model, budget, scenarios, report, storage, *, checkpoint=
         else:
             dispatch = Dispatch()
             stack.enter_context(
-                patch.object(conversations, "enqueue_task", dispatch.enqueue)
+                patch.object(runtime, "enqueue_task", dispatch.enqueue)
             )
             stack.enter_context(patch.object(knowledge, "enqueue_task", dispatch.enqueue))
         stack.enter_context(

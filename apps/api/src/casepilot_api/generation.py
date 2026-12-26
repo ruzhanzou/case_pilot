@@ -415,7 +415,7 @@ def retry_generation(
         raise HTTPException(status_code=409, detail="only_generation_job_can_retry")
     conversation_id = job.input_payload.get("conversation_id")
     if conversation_id:
-        from casepilot_api.conversations import _require_idle_conversation
+        from casepilot_api.conversation.access import _require_idle_conversation
 
         conversation = db.scalar(
             select(Conversation)
@@ -626,7 +626,7 @@ def cancel_generation(
             if operation is not None and not restored_source:
                 # A first-round cancellation has no previous draft to resume.
                 # Close its task as well as its job so new writes are not blocked.
-                from casepilot_api.conversations import _finish_mutation_task
+                from casepilot_api.conversation.mutations import _finish_mutation_task
 
                 _finish_mutation_task(db, operation, discard=True)
                 if not conversation.context.get("active_mutation_task_id"):

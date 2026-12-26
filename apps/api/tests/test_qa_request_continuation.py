@@ -11,7 +11,7 @@ from test_workbench_goal_completion import activate, send
 from workbench_agent_live_journey import JourneyFailure
 from workbench_request_continuation import RequestContinuation
 
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -58,7 +58,7 @@ async def late_prepare(client, monkeypatch):
     )
     # activate() deliberately blocks delivery in unrelated tests. Here restore
     # the real transactional outbox, not a direct task fixture.
-    monkeypatch.setattr(conversations, "enqueue_task", enqueue_task)
+    monkeypatch.setattr(runtime, "enqueue_task", enqueue_task)
     turn = await send(client, cid, "先查看当前选择，再只把优先级改为P2，等待我确认应用")
     assert not turn.get("operation_plan")
     return cid, cases, provider, turn
@@ -230,7 +230,7 @@ async def test_nonworker_stops_do_not_poll_or_create_writes(monkeypatch, kind):
                 "prepare",
             ]
         provider = activate(monkeypatch, steps)
-        monkeypatch.setattr(conversations, "enqueue_task", enqueue_task)
+        monkeypatch.setattr(runtime, "enqueue_task", enqueue_task)
         turn = await send(client, cid, "仅查看或更新选择，不改写用例")
         helper = RequestContinuation(cid, turn, {})
         calls = len(provider.observations)

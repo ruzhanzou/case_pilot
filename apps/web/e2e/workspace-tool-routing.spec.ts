@@ -452,6 +452,7 @@ test("changing context depth preserves the request, answers and unsent clarifica
   const composer = page.locator(".principle-composer");
   const chat = composer.getByRole("textbox", { name: "对话消息" });
   await chat.fill(draft);
+  await area.locator("summary").filter({ hasText: "梳理设置" }).click();
   await area.getByRole("button", { name: "深入", exact: true }).click();
   await expect(composer.locator('button[type="submit"]')).toBeDisabled();
   await expect(composer).toContainText("按新深度重新梳理");
@@ -460,6 +461,7 @@ test("changing context depth preserves the request, answers and unsent clarifica
   await expect(chat).toHaveValue(draft);
   await area.getByRole("button", { name: "标准", exact: true }).click();
   await expect(composer).toContainText("回车提交补充");
+  await area.locator("summary").filter({ hasText: "梳理设置" }).click();
   await area.getByRole("button", { name: "深入", exact: true }).click();
   await area.getByRole("button", { name: "按新深度重新梳理" }).click();
   await expect.poll(() => requests).toMatchObject([{

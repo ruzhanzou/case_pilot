@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 
-from casepilot_api import conversations
+from casepilot_api.conversation import workspace
 from casepilot_api.knowledge import _store_uploads
 
 
@@ -26,14 +26,14 @@ def test_conversation_accepts_excel_and_binds_uploaded_documents(monkeypatch, na
     conversation = SimpleNamespace(id=uuid4(), space_id=uuid4(), title="需求", context={})
     result = SimpleNamespace(source=SimpleNamespace(id=uuid4()), document_ids=[uuid4()])
     store = Mock(return_value=result)
-    monkeypatch.setattr(conversations, "_ensure_conversation", Mock(return_value=conversation))
-    monkeypatch.setattr(conversations, "_store_uploads", store)
+    monkeypatch.setattr(workspace, "_ensure_conversation", Mock(return_value=conversation))
+    monkeypatch.setattr(workspace, "_store_uploads", store)
     account, db = SimpleNamespace(id=uuid4()), Mock()
     files = [
         UploadFile(BytesIO(b"content"), filename=name, headers=Headers({"content-type": mime}))
     ]
     assert (
-        conversations.upload_conversation_attachments(conversation.id, account, db, files) is result
+        workspace.upload_conversation_attachments(conversation.id, account, db, files) is result
     )
     assert conversation.context["document_ids"] == [str(result.document_ids[0])]
     assert conversation.context["knowledge_source_ids"] == [str(result.source.id)]
@@ -45,10 +45,10 @@ def test_conversation_accepts_excel_and_binds_uploaded_documents(monkeypatch, na
     [("macro.xlsm", "application/octet-stream"), ("bad.xlsx", "text/html")],
 )
 def test_conversation_rejects_unsupported_excel_uploads(monkeypatch, name, mime):
-    monkeypatch.setattr(conversations, "_ensure_conversation", Mock())
+    monkeypatch.setattr(workspace, "_ensure_conversation", Mock())
     upload = UploadFile(BytesIO(b"content"), filename=name, headers=Headers({"content-type": mime}))
     with pytest.raises(HTTPException) as error:
-        conversations.upload_conversation_attachments(
+        workspace.upload_conversation_attachments(
             uuid4(), SimpleNamespace(id=uuid4()), Mock(), [upload]
         )
     assert error.value.status_code == 415

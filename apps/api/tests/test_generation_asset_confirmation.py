@@ -7,7 +7,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import GenerationJob, TestCase, WorkspaceTestBrief
@@ -20,7 +20,7 @@ async def test_selected_assets_form_new_collection_and_only_combined_mode_enqueu
 ):
     dispatched = []
     monkeypatch.setattr(
-        conversations, "enqueue_task", lambda *args, **kwargs: dispatched.append(args[1])
+        runtime, "enqueue_task", lambda *args, **kwargs: dispatched.append(args[1])
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account = (
@@ -216,7 +216,7 @@ async def test_selected_assets_form_new_collection_and_only_combined_mode_enqueu
 
 @pytest.mark.asyncio
 async def test_select_launch_preserves_multiple_sources_and_requires_new_target(monkeypatch):
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account = (
             await client.post(

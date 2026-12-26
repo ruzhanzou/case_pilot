@@ -10,6 +10,7 @@ from hashlib import sha256
 from uuid import UUID, uuid4
 
 from casepilot_agent.contracts import SourceRef
+from casepilot_agent.reuse import numbered_excel_steps
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import load_only
@@ -43,11 +44,15 @@ def _excel_case(row):
     def clean(value):
         return re.sub(r"^(?:\d+[.)、]|[-*•])\s*", "", value.strip()).strip()
 
+    # Older spreadsheet indexes grouped the entire procedure in one pair.
+    steps = row["steps"]
+    if len(steps) == 1:
+        steps = numbered_excel_steps(steps[0]["action"], steps[0]["expected"])
     return {
         "title": row["title"], "module": row.get("module") or "未分类",
         "priority": row["priority"], "case_type": row["case_type"], "tags": [],
         "preconditions": [clean(text) for text in row["preconditions"]],
-        "steps": [{k: clean(step[k]) for k in ("action", "expected")} for step in row["steps"]],
+        "steps": [{k: clean(step[k]) for k in ("action", "expected")} for step in steps],
     }
 
 

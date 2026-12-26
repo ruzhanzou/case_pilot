@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-from casepilot_api import conversations
+from casepilot_api.conversation import access, assets, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -28,7 +28,7 @@ from casepilot_api.schemas import GenerationAssetConfirmRequest
 
 @pytest.mark.asyncio
 async def test_asset_approval_reloads_destination_after_concurrent_selection(monkeypatch):
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         user = (
             await client.post(
@@ -109,7 +109,7 @@ async def test_asset_approval_reloads_destination_after_concurrent_selection(mon
             db.commit()
         loaded, release = threading.Event(), threading.Event()
         approval_session = []
-        original_ensure = conversations._ensure_conversation
+        original_ensure = access._ensure_conversation
 
         def paused_ensure(db, account_id, conversation_id):
             value = original_ensure(db, account_id, conversation_id)
@@ -119,14 +119,14 @@ async def test_asset_approval_reloads_destination_after_concurrent_selection(mon
                 assert release.wait(10), "selection session did not release approval"
             return value
 
-        monkeypatch.setattr(conversations, "_ensure_conversation", paused_ensure)
+        monkeypatch.setattr(assets, "_ensure_conversation", paused_ensure)
 
         def approve():
             with get_session_factory()() as db:
                 approval_session.append(db)
                 account = db.get(Account, UUID(user["id"]))
                 try:
-                    conversations.confirm_generation_assets(
+                    assets.confirm_generation_assets(
                         cid,
                         GenerationAssetConfirmRequest(version=1, case_ids=[case["id"]]),
                         account,

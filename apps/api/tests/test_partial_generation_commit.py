@@ -8,7 +8,7 @@ from casepilot_agent import tasks
 from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import setup
 
-from casepilot_api import conversations
+from casepilot_api.conversation import collections, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import GenerationJob, WorkspaceCandidate
@@ -19,9 +19,9 @@ from casepilot_api.models import GenerationJob, WorkspaceCandidate
 )
 @pytest.mark.asyncio
 async def test_confirmed_branches_keep_their_original_job_and_share_one_review(monkeypatch, order):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     monkeypatch.setattr(tasks.settings, "provider", "mock")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, collection, thread = await setup(client)
@@ -198,7 +198,7 @@ async def test_confirmed_branches_keep_their_original_job_and_share_one_review(m
 
 
 def test_query_identifies_a_named_collection_but_not_an_ordinary_case_property():
-    matches = conversations._explicit_collection_mention
+    matches = collections._explicit_collection_mention
     assert matches("查询支付回归用例-123中的用例", "支付回归用例-123")
     assert not matches("查询支付回归用例-123中的用例", "支付")
     assert not matches("查询标题包含支付的用例", "支付")

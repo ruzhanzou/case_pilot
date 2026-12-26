@@ -79,7 +79,8 @@ def setup_provider():
 async def protocol(client, report, *, second_provider=None, through_generation=False):
     """Actual protocol shared by paid short probe and offline PG verification."""
     from casepilot_agent import tasks
-    from casepilot_api import conversations, workbench_tools
+    from casepilot_api import workbench_tools
+    from casepilot_api.conversation import runtime
     from casepilot_api.database import get_session_factory
     from casepilot_api.generation_strategy import interpret_generation_choice
     from casepilot_api.models import (
@@ -129,10 +130,10 @@ async def protocol(client, report, *, second_provider=None, through_generation=F
                                         SimpleNamespace(agent_provider="mock"))
     choice.test_object = "Account system"
     with ExitStack() as setup:
-        setup.enter_context(patch.object(conversations, "interpret_generation_choice",
+        setup.enter_context(patch.object(runtime, "interpret_generation_choice",
                                          lambda *a, **kw: choice))
-        setup.enter_context(patch.object(conversations.settings, "workbench_agent_enabled", True))
-        setup.enter_context(patch.object(conversations.settings, "agent_provider", "openai_compatible"))
+        setup.enter_context(patch.object(runtime.settings, "workbench_agent_enabled", True))
+        setup.enter_context(patch.object(runtime.settings, "agent_provider", "openai_compatible"))
         setup.enter_context(patch.object(workbench_tools, "make_provider",
                                          lambda *a: SetupControl(source["title"])))
         setup.enter_context(patch.object(tasks, "create_provider", lambda *a, **kw: setup_provider()))
@@ -342,8 +343,8 @@ def emit_structured_failure(diagnostic):
 async def execute(key, model, budget, report, storage, *, through_generation=False):
     from casepilot_agent import tasks
     from casepilot_agent.config import get_settings as worker_settings
-    from casepilot_api import conversations
     from casepilot_api.config import get_settings as api_settings
+    from casepilot_api.conversation import runtime
     from casepilot_api.database import get_session_factory
     from casepilot_api.main import app
     from casepilot_api.models import Account
@@ -362,7 +363,7 @@ async def execute(key, model, budget, report, storage, *, through_generation=Fal
                                    configuration_overrides(key, model, storage), strict=True):
             for name, value in values.items():
                 stack.enter_context(patch.object(settings, name, value))
-        stack.enter_context(patch.object(conversations, "enqueue_task", lambda *a, **kw: None))
+        stack.enter_context(patch.object(runtime, "enqueue_task", lambda *a, **kw: None))
         stack.enter_context(patch.object(tasks.celery_app, "send_task",
                                          side_effect=RuntimeError("external_dispatch_blocked")))
         async with bounded_clients(key, budget), httpx.AsyncClient(

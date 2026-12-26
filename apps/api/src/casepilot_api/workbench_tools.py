@@ -16,6 +16,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
+from casepilot_api.conversation import access, attachments, changes, dispatch, views
+from casepilot_api.conversation import messages as conversation_messages
 from casepilot_api.schemas import ReuseDestination
 from casepilot_api.space_catalog import CatalogQuery, catalog_available, read_catalog
 from casepilot_api.workbench_agent import (
@@ -366,9 +368,7 @@ class WorkbenchTools:
                 "goal_pending": bool(valid and remaining > int(observed))}
 
     def authorize(self):
-        from casepilot_api import conversations as service
-
-        service._ensure_conversation(self.db, self.account.id, self.conversation.id)
+        access._ensure_conversation(self.db, self.account.id, self.conversation.id)
         if self.durable_run is not None:
             from casepilot_api.workbench_continuation import TERMINAL, validate_binding
             if self.durable_run.cancelled_at or self.durable_run.status in TERMINAL:
@@ -688,11 +688,10 @@ class WorkbenchTools:
         return {"collections": matches[: args.limit], "total": len(matches)}
 
     def evidence(self, _args):
-        from casepilot_api import conversations as service
         from casepilot_api.models import KnowledgeChunk
 
         self.authorize()
-        payload = service._resolve_turn_attachments(self.db, self.conversation, self.payload)
+        payload = attachments._resolve_turn_attachments(self.db, self.conversation, self.payload)
         if not payload.document_ids:
             return {"excerpts": [], "truncated": False}
         chunks = list(
@@ -787,7 +786,6 @@ class WorkbenchTools:
 
     def delete_collection(self, args):
         return self.propose_collection("delete", "", args.collection_id, plan=args.plan)
-
 
     def collection_identity(self, collection_id):
         """Authorized live identity only; never trust a stored proposal payload."""
@@ -959,8 +957,6 @@ class WorkbenchTools:
         }
 
     def prepare(self, intent, *, strategy=None, plan=None, destination=None):
-        from casepilot_api import conversations as service
-
         payload = self.current_payload()
         destination_updates = {}
         if destination is not None:
@@ -1039,11 +1035,9 @@ class WorkbenchTools:
 
                 assert_reference_binding(
                     self.db, self.account, self.conversation, self.reference_binding, lock=False)
-                turn = service._send_message(
-                    self.conversation.id, payload.model_copy(update=updates), self.account, self.db,
-                    _workbench_dispatch=True,
-                    _workbench_root_message_id=(self.durable_run.root_message_id
-                                                 if self.durable_run is not None else None),
+                turn = dispatch.prepare_workbench_action(
+                    self.db, self.account, self.conversation, payload.model_copy(update=updates),
+                    self.durable_run.root_message_id if self.durable_run is not None else None,
                 )
                 assert_reference_binding(
                     self.db, self.account, self.conversation, self.reference_binding, lock=False)
@@ -1081,7 +1075,7 @@ class WorkbenchTools:
                     bind_prepared_turn(self.db, self.durable_run, turn)
                 if operations:
                     self.db.flush()
-                    turn.operation_plan = service._operation_plan_view(operations)
+                    turn.operation_plan = views._operation_plan_view(operations)
         except Exception as error:
             if self.durable_run is not None:
                 self.durable_run.plan, self.durable_run.checkpoint = old_plan, old_checkpoint
@@ -1350,7 +1344,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                        durable_run=None, continuation_observation=None,
                        reserve=None, cancel_check=None, attachment_request=None,
                        confirmed_context_message=None):
-    from casepilot_api import conversations as service
+
     from casepilot_api.config import MAX_WORKBENCH_SEGMENTS
     from casepilot_api.models import ConversationMessage, ConversationOperation
     from casepilot_api.schemas import ConversationTurnView
@@ -1393,7 +1387,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         )
         db.refresh(conversation, with_for_update=True)
         if attachment_request is not None:
-            payload = service._resolve_turn_attachments(
+            payload = attachments._resolve_turn_attachments(
                 db, conversation, attachment_request, codex=True,
             )
             # Remember validated chat attachments even when attached through the turn API.
@@ -1487,7 +1481,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         from casepilot_api.codex_workbench_entry import execute_codex_turn
 
         result, codex_action = execute_codex_turn(
-            bridge, settings, service, continuation_observation, cancelled, record,
+            bridge, settings, continuation_observation, cancelled, record,
         )
     else:
         from casepilot_api.codex_threads import isolated_history
@@ -1508,8 +1502,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                 [
                     *isolated_history(
                         bridge, resolved_payload,
-                        content_limit=service.AGENT_MEMORY_CONTENT_LIMIT,
-                        message_limit=service.AGENT_MEMORY_MESSAGE_LIMIT,
+                        content_limit=conversation_messages.AGENT_MEMORY_CONTENT_LIMIT,
+                        message_limit=conversation_messages.AGENT_MEMORY_MESSAGE_LIMIT,
                     ),
                     bridge.initial_observation(),
                     user_input_message(
@@ -1570,14 +1564,14 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
             )
         elif turn.operation_plan:
             for operation in turn.operation_plan.operations:
-                service.cancel_conversation_operation(operation.id, account, db)
+                changes.cancel_conversation_operation(operation.id, account, db)
         turn.action = {"type": "workbench_cancelled", "status": "cancelled"}
         if turn.operation_plan:
             operations = [
                 db.get(ConversationOperation, item.id, populate_existing=True)
                 for item in turn.operation_plan.operations
             ]
-            turn.operation_plan = service._operation_plan_view(operations)
+            turn.operation_plan = views._operation_plan_view(operations)
     if result.status == "cancelled" and bridge.collection_proposal:
         bridge.collection_proposal = {**bridge.collection_proposal, "status": "rejected"}
         conversation.context = {
@@ -1673,7 +1667,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                 **dict(assistant.message_metadata),
                 "workbench_agent": state,
             }
-            turn.assistant_message = service._message_view(assistant)
+            turn.assistant_message = views._message_view(assistant)
         root_db.commit()
         after_commit(root_db, publish_terminal)
         if owns_transaction:
@@ -1854,7 +1848,7 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
                 codex_action = {"type": "case_query", "count": query["result_count"]}
     intent = "CASE_QUERY" if query else "KNOWLEDGE_QA"
     user_message = root_message
-    assistant = service._new_assistant_message(
+    assistant = conversation_messages._new_assistant_message(
         conversation.id,
         content=content,
         intent=intent,
@@ -1882,8 +1876,8 @@ def run_workbench_turn(db, account, conversation, payload, settings, *,
         db.publish_committed_effects()
     return ConversationTurnView(
         conversation_id=conversation.id,
-        user_message=service._message_view(user_message),
-        assistant_message=service._message_view(assistant),
+        user_message=views._message_view(user_message),
+        assistant_message=views._message_view(assistant),
         intent=intent,
         intent_confidence=1.0,
         requires_intent_confirmation=False,

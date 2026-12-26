@@ -43,7 +43,7 @@ test("filters and reviews the selected cases, then creates a pinned playlist wit
   await page.getByRole("checkbox", { name: /加入对话 · VA-101|Add to chat · VA-101/ }).check();
   await page.getByRole("checkbox", { name: /加入对话 · VA-102|Add to chat · VA-102/ }).check();
   await page.getByLabel(/优先级|Priority/).selectOption("P0");
-  await expect(page.locator(".workbench-case-filter [role=status]")).toHaveText(/1 条命中 · 已选 2 条.*1 条不在当前结果/);
+  await expect(page.locator(".workbench-case-filter [role=status]")).toHaveText(/1 条命中 · 对话引用 2 条.*1 条不在当前结果/);
   await page.getByRole("button", { name: /审阅所选用例|Review selected cases/ }).click();
   await expect.poll(async () => {
     const state = await get(`/conversations/${thread.id}`);

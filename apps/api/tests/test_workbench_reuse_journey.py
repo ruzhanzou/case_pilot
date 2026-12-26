@@ -14,7 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from test_workbench_bridge_integration import activate, setup
 
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.generation_strategy import interpret_generation_choice
 from casepilot_api.main import app
@@ -135,8 +135,8 @@ async def test_controlled_mixed_reuse_new_destination_exact_review_and_adoption(
         SimpleNamespace(agent_provider="mock"),
     )
     model_choice.test_object = "Account system"
-    monkeypatch.setattr(conversations, "interpret_generation_choice", lambda *a, **kw: model_choice)
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime, "interpret_generation_choice", lambda *a, **kw: model_choice)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     monkeypatch.setattr(tasks.settings, "provider", "mock")
     monkeypatch.setattr(tasks.settings, "embedding_provider", "mock")
     async with (

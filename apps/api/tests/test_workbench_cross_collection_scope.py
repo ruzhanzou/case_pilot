@@ -10,8 +10,9 @@ from test_workbench_bridge_integration import activate, setup
 from test_workbench_carryover_scope import audit_count, finish_worker, select_cases
 from test_workbench_collection_selection import post, seed
 
-from casepilot_api import conversations
 from casepilot_api.agent_router import CaseScopeDecision
+from casepilot_api.conversation import runtime
+from casepilot_api.conversation import scope as case_scope_module
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import CollectionCaseMembership, Conversation
@@ -96,7 +97,7 @@ async def test_preserved_cross_collection_subset_rewrites_assets_not_destination
             protected["id"],
         }
         activate(monkeypatch, [("query_assets", {"scope": "selection"}), ("prepare_rewrite", {})])
-        monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+        monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
         observed = []
 
         def scope(content, catalog, context, **kwargs):
@@ -110,7 +111,7 @@ async def test_preserved_cross_collection_subset_rewrites_assets_not_destination
                 requested_count=None,
             )
 
-        monkeypatch.setattr(conversations, "select_case_scope", scope)
+        monkeypatch.setattr(case_scope_module, "select_case_scope", scope)
         turn = await post(
             client,
             f"/conversations/{cid}/messages",
@@ -162,15 +163,15 @@ async def test_cross_collection_exception_requires_persisted_exact_canonical_sco
         with get_session_factory()() as db:
             conversation = db.get(Conversation, UUID(cid))
             with pytest.raises(HTTPException) as error:
-                conversations._expand_conversation_targets(db, conversation, request)
+                case_scope_module._expand_conversation_targets(db, conversation, request)
             assert error.value.detail == "target_collection_mismatch"
         await select_cases(client, cid, 0, [allowed])
         with get_session_factory()() as db:
             conversation = db.get(Conversation, UUID(cid))
-            expanded = conversations._expand_conversation_targets(db, conversation, request)
+            expanded = case_scope_module._expand_conversation_targets(db, conversation, request)
             assert list(map(str, expanded.target_case_ids)) == [allowed["id"]]
             with pytest.raises(HTTPException) as error:
-                conversations._expand_conversation_targets(
+                case_scope_module._expand_conversation_targets(
                     db,
                     conversation,
                     request.model_copy(update={"target_case_ids": [UUID(forbidden["id"])]}),
@@ -189,5 +190,5 @@ async def test_cross_collection_exception_requires_persisted_exact_canonical_sco
         with get_session_factory()() as db:
             conversation = db.get(Conversation, UUID(cid))
             with pytest.raises(HTTPException) as error:
-                conversations._expand_conversation_targets(db, conversation, request)
+                case_scope_module._expand_conversation_targets(db, conversation, request)
             assert error.value.detail == "workbench_source_changed"

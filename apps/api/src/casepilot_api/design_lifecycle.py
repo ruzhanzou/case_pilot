@@ -481,7 +481,7 @@ def _inherit(db, previous, updated, same):
 
 
 def apply_design(db, conv, account, request):
-    from casepilot_api.conversations import _new_assistant_message
+    from casepilot_api.conversation.messages import _new_assistant_message
     from casepilot_api.design_evidence import validate_job
 
     brief = latest_brief(db, conv, lock=True)

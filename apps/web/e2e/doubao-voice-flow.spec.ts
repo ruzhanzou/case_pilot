@@ -37,6 +37,10 @@ test("doubao realtime voice requirement generates reviewed cases and hands off t
   await demoPause(page);
   browserErrors.length = 0;
 
+  const planSwitch = page.getByRole("switch", { name: "先确认测试点" });
+  await expect(planSwitch).toBeEnabled();
+  if (await planSwitch.getAttribute("aria-checked") !== "true") await planSwitch.click();
+  await expect(planSwitch).toHaveAttribute("aria-checked", "true");
   const composer = page.getByLabel("写给 CasePilot");
   await composer.fill(requirement);
   await demoPause(page);

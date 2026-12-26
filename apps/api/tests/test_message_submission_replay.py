@@ -4,14 +4,14 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from casepilot_api import conversations
+from casepilot_api.conversation import inbox, runtime
 from casepilot_api.main import app
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("concurrent", [False, True])
 async def test_message_retry_identity_is_independent_of_text(monkeypatch, concurrent):
-    monkeypatch.setattr(conversations, 'enqueue_task', lambda *a, **k: None)
+    monkeypatch.setattr(runtime, 'enqueue_task', lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         user = (await client.post('/api/v1/auth/register', json={
             'email': f'message-replay-{uuid4().hex}@casepilot.test',
@@ -57,7 +57,7 @@ async def test_late_submission_failure_rolls_back_job_messages_and_receipt(monke
     from casepilot_api.database import get_session_factory
     from casepilot_api.models import ConversationMessage, ConversationSubmission, GenerationJob
 
-    monkeypatch.setattr(conversations, 'enqueue_task', lambda *a, **k: None)
+    monkeypatch.setattr(runtime, 'enqueue_task', lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         user = (await client.post('/api/v1/auth/register', json={
             'email': f'message-rollback-{uuid4().hex}@casepilot.test',
@@ -71,11 +71,11 @@ async def test_late_submission_failure_rolls_back_job_messages_and_receipt(monke
         url = f'/api/v1/conversations/{cid}/messages'
         request = {'content': '生成1条账号登录测试用例', 'intent_override': 'CASE_GENERATE',
                    'client_request_id': str(uuid4())}
-        original = conversations._send_message
+        original = inbox._send_message
         def fail_after_inner_commit(*args):
             original(*args)
             raise HTTPException(503, 'injected failure before receipt')
-        monkeypatch.setattr(conversations, '_send_message', fail_after_inner_commit)
+        monkeypatch.setattr(inbox, '_send_message', fail_after_inner_commit)
         failed = await client.post(url, json=request)
         assert failed.status_code == 503
         with get_session_factory()() as db:
@@ -85,7 +85,7 @@ async def test_late_submission_failure_rolls_back_job_messages_and_receipt(monke
                 ConversationSubmission.conversation_id == cid)) == 0
             assert db.scalar(select(func.count()).select_from(GenerationJob).where(
                 GenerationJob.collection_id == UUID(collection['id']))) == 0
-        monkeypatch.setattr(conversations, '_send_message', original)
+        monkeypatch.setattr(inbox, '_send_message', original)
         retried = await client.post(url, json=request)
         assert retried.status_code == 202, retried.text
         replay = await client.post(url, json=request)

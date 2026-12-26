@@ -21,7 +21,10 @@ import { CaseTagBar, CaseTags } from "@/components/workspace-case-tags";
 import { AdoptionActions } from "@/components/adoption-actions";
 import { CandidateAIReview } from "@/components/candidate-ai-review";
 import { CandidateReviewNotice } from "@/components/candidate-review-notice";
-import { adoptionReceipt, maxCandidateAdoption, type CandidateAdoption } from "@/lib/candidate-adoption";
+import { useCandidateReview, candidateToCase } from "@/features/workbench/use-candidate-review";
+import { useWorkbenchSelection } from "@/features/workbench/use-workbench-selection";
+import { useWorkbenchDraft, useDraftAutosave, acknowledgeDraft } from "@/features/workbench/use-workbench-draft";
+import { useWorkbenchPanels } from "@/features/workbench/use-workbench-panels";
 
 import { DurableAgentProgress } from "@/components/durable-agent-progress";
 import { durableFromConversation } from "@/lib/workbench-durable-run";
@@ -36,7 +39,7 @@ import { CandidatePointLinks, DraftPoint } from "@/components/candidate-point-li
 // UI identifiers must also work on HTTP origins without crypto.randomUUID.
 import { nanoid } from "nanoid/non-secure";
 
-import { DesignReview, type Design } from "@/components/design-review";
+import { DesignReview, type Design, type DesignChange } from "@/components/design-review";
 import { Dictation } from "./dictation";
 import { ContextQuestion, DepthPicker } from "./context-summary";
 import { changeCodexThread, changeDesign, CodexThreadError, publishContext, reuseContext, type CodexThreadAction } from "@/lib/casepilot-api";
@@ -46,7 +49,7 @@ import type { AttachmentImport } from "@/components/excel-attachment-import";
 import { activeConversationAttachments, ConversationAttachments, type ConversationAttachment, type UploadAttachment } from "@/components/conversation-attachments";
 import { caseMapHints } from "@/lib/case-map-branches";
 import { planningModuleAliases } from "@/lib/case-module-tree";
-import { matchesRewriteScope, rewriteSelectionLabel, toggleRewriteSelection } from "@/lib/rewrite-selection";
+import { matchesRewriteScope, rewriteSelectionLabel } from "@/lib/rewrite-selection";
 
 import { summarizeWorkflowStages } from "@/lib/workflow-stages";
 import { CasePolishDialog } from "@/components/case-polish-dialog";
@@ -64,7 +67,7 @@ import { WorkbenchAgentActivity } from "@/components/workbench-agent-activity";
 import { CollectionProposalConfirmation } from "@/components/collection-proposal-confirmation";
 import { parseCollectionProposal } from "@/lib/workbench-collection-proposal";
 import { ConversationCandidates } from "@/components/conversation-candidates";
-import { canonicalSelection, createSelectionQueue, legacySelectionTargets } from "@/lib/workbench-selection";
+import { canonicalSelection } from "@/lib/workbench-selection";
 import { appliedToTargets, needsReviewDecision, rememberReviewSelection, restoreReviewSelection, selectedReviewDecision } from "@/lib/workbench-review";
 import { ConversationTaskFlow } from "@/components/conversation-task-flow";
 import { WorkspacePlaylists } from "@/components/workspace-playlists";
@@ -89,7 +92,6 @@ import {
 import {
   applyCaseChangeSet,
   cancelGeneration,
-  CandidateConflict, commitWorkspaceCandidates,
   confirmChatPreview,
   confirmConversationIntent,
   confirmTestBrief,
@@ -112,10 +114,7 @@ import {
   sendConversationFiles,
   saveTaskReview,
   type TaskReviewDecisions,
-  setWorkspaceDraftInclusion,
-  updateWorkspaceCandidate,
   updateWorkspaceState,
-  updateWorkbenchSelection,
   uploadConversationAttachments,
   detachConversationAttachment,
   waitForKnowledgeSource,
@@ -168,7 +167,6 @@ import {
   type ComponentProps,
   type CSSProperties,
   type FormEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -176,7 +174,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { Streamdown } from "streamdown";
 import { useStickToBottom } from "use-stick-to-bottom";
@@ -223,38 +220,6 @@ const CaseRowSummary = memo(function CaseRowSummary({
 
 const draftViewKey = (workspace: ConversationDto) => `casepilot.draftView.v1:${workspace.id}:${workspace.collection_id}`;
 const emptyCaseSearch = { collection: "", query: "", priority: "", filters: emptyCaseFilters, tag: "all" as CaseTagFilter };
-const defaultChatWidth = 360;
-
-type DraftEdit = { workspaceId: string; text: string; base: number };
-
-function removeLocalDraft(id: string, text: string, base: number) {
-  try {
-    const key = `casepilot.draft.v2:${id}`;
-    const stored = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    if (stored && (stored.workspaceId !== id || stored.text !== text || stored.base !== base)) return false;
-    if (stored) sessionStorage.removeItem(key);
-    if (stored || sessionStorage.getItem(`casepilot.draft.v1:${id}`) === text) {
-      sessionStorage.removeItem(`casepilot.draft.v1:${id}`);
-    }
-  } catch { /* Browser storage may be unavailable. */ }
-  return true;
-}
-
-function acknowledgeDraft(workspace: ConversationDto, text: string, base: number, revision: number, active: boolean) {
-  if (!removeLocalDraft(workspace.id, text, base) || active) return;
-  // The response outlived this view. Clear only the submitted revision in its original
-  // collection, without writing the old panel state or refreshing the new conversation.
-  if (workspace.context.draft_text || revision !== base) {
-    void updateWorkspaceState(workspace.id, {
-      expected_collection_id: workspace.collection_id, draft_text: "", draft_base_revision: revision,
-    }).catch(() => { /* Keep the saved draft if its scope or revision changed. */ });
-  }
-}
-
-type SelectionEdit = { id: string } & (
-  { targets: ConversationTarget[] } | { sources: { ref: string; version: string }[] }
-);
-
 type CaseWorkbenchProps = {
   toolPreferences: ToolPreferences;
   renderActions?: (scope: WorkbenchScope) => ReactNode;
@@ -394,39 +359,6 @@ const englishWorkflowStageLabels: Record<string, string> = {
   completed: "Completed", failed: "Failed", cancelled: "Stopped",
 };
 const terminalWorkflowStatuses = new Set(["completed", "failed", "cancelled"]);
-function clampPanelWidth(
-  panel: "chat" | "inspector",
-  value: number,
-): number {
-  const [minimum, maximum] = panel === "chat" ? [320, 720] : [280, 480];
-  return Math.min(maximum, Math.max(minimum, Math.round(value)));
-}
-
-function candidateToCase(candidate: WorkspaceCandidateDto, fallbackSource: string): TestCaseDto {
-  const snapshot = candidate.snapshot;
-  return {
-    id: candidate.id,
-    case_key: candidate.ref,
-    collection_ids: [],
-    current_revision_id: `candidate-${candidate.id}-v${candidate.version}`,
-    revision_number: candidate.version,
-    title: snapshot.title,
-    module: snapshot.module,
-    priority: snapshot.priority,
-    case_type: snapshot.case_type,
-    tags: snapshot.tags,
-    preconditions: snapshot.preconditions,
-    steps: snapshot.steps.map((step, index) => ({
-      id: `candidate-${candidate.id}-step-${index}`,
-      action: step.action,
-      expected: step.expected,
-    })),
-    source: snapshot.source_refs[0]?.label ?? fallbackSource,
-    source_refs: snapshot.source_refs,
-    created_at: candidate.updated_at,
-  };
-}
-
 function messageLabel(
   role: "user" | "assistant",
   intent: ConversationIntent | null,
@@ -495,21 +427,41 @@ export function CaseWorkbench({
   const [workspace, setWorkspace] = useState<ConversationDto | null>(null);
   const { transition: scopeTransition, current: scopeRecovery, clear: clearScopeRecovery, run: recoverScope } = useWorkspaceScopeRecovery();
   const [dictating, setDictating] = useState(false);
-  const [prompt, setPrompt] = useState("");
-  // A workspace refresh can advance the remote revision without changing the text in this tab.
-  const [promptRevision, setPromptRevision] = useState(0);
-  const pendingDraftEdit = useRef<DraftEdit | null>(null);
-  const draftWrites = useRef<Promise<void>>(Promise.resolve());
-  const lastDraftWrite = useRef<{ workspaceId: string; from: number; to: number } | null>(null);
-  const editPrompt = (text: string, base = promptRevision) => {
-    if (workspace && !scopeRecovery.current) {
-      const edit = { workspaceId: workspace.id, text, base };
-      pendingDraftEdit.current = edit;
-      try { sessionStorage.setItem(`casepilot.draft.v2:${workspace.id}`, JSON.stringify(edit)); } catch { /* Server autosave does not require browser storage. */ }
+  const selectedCollectionId = selectedCollection?.id ?? "";
+  const refreshNavigation = useRef({ conversationId, selectedCollectionId, epoch: 0, active: false });
+  const knownWorkspaceId = useRef("");
+  const snapshotClock = useRef(createWorkspaceSnapshotClock());
+  const acceptSnapshot = useCallback(async (result: ConversationDto, ticket: number, clock: ReturnType<typeof createWorkspaceSnapshotClock>, isCurrent: () => boolean) => {
+    if (!isCurrent() || clock !== snapshotClock.current ||
+      (knownWorkspaceId.current && knownWorkspaceId.current !== result.id) ||
+      !clock.accept(ticket, result)) return null;
+    if ((result.collection_id ?? "") !== selectedCollectionId) {
+      knownWorkspaceId.current = result.id;
+      const owns = () => isCurrent() && clock.owns(ticket);
+      await recoverScope(result.id, owns, () => onWorkspaceScopeChanged(result, owns));
+      return null;
     }
-    setPrompt(text);
-  };
-  const restoredDraftConversationRef = useRef("");
+    if (scopeRecovery.current?.conversationId === result.id) clearScopeRecovery(null);
+    return result;
+  }, [clearScopeRecovery, onWorkspaceScopeChanged, recoverScope, scopeRecovery, selectedCollectionId]);
+  const readWorkspaceSnapshot = useCallback(async (
+    load: () => Promise<ConversationDto>, stillCurrent: () => boolean = () => true,
+  ) => {
+    const navigation = refreshNavigation.current;
+    const clock = snapshotClock.current;
+    const ticket = clock.issue();
+    const isCurrent = () => navigation.active && navigation === refreshNavigation.current && stillCurrent();
+    if (!isCurrent()) return null;
+    const result = await acceptSnapshot(await load(), ticket, clock, isCurrent);
+    if (!result || !isCurrent() || !clock.owns(ticket)) return null;
+    knownWorkspaceId.current = result.id;
+    setWorkspace(result);
+    return result;
+  }, [acceptSnapshot]);
+  const draft = useWorkbenchDraft(workspace, scopeRecovery, readWorkspaceSnapshot);
+  const {
+    prompt, setPrompt, promptRevision, editPrompt, restoreDraft, clearSentDraft, beginSubmission, discardLocalEdit,
+  } = draft;
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const [modelId, setModelId] = useState<AgentModelId>("auto");
   const [models, setModels] = useState<{ id: string; label: string; provider?: string; supports_images?: boolean }[]>([]);
@@ -553,9 +505,6 @@ export function CaseWorkbench({
   const [formalDirty, setFormalDirty] = useState(false);
   const [draftViewScope, setDraftViewScope] = useState<string | null>(null);
   const [savingInWorkspace, setSavingInWorkspace] = useState(false);
-  const [selectedTargets, setSelectedTargets] = useState<
-    { key: string; label: string; target: ConversationTarget }[]
-  >([]);
   const [queueRunning, setQueueRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [capabilities, setCapabilities] = useState<ToolCapabilities>();
@@ -567,24 +516,19 @@ export function CaseWorkbench({
   const [liveStages, setLiveStages] = useState<GenerationStage[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [adoptionCheck, setAdoptionCheck] = useState<{
-    request: CandidateAdoption; status: "checking" | "unknown" | "verified";
-  } | null>(null);
-  const currentCheck = adoptionCheck && adoptionCheck.request.conversationId === workspace?.id &&
-    adoptionCheck.request.collectionId === workspace?.collection_id ? adoptionCheck : null;
-  const adoptionPending = Boolean(currentCheck && currentCheck.status !== "verified");
   const [appliedReviewId, setAppliedReviewId] = useState("");
   const [selectedBriefVersion, setSelectedBriefVersion] = useState(0);
   const [planningFocusPointId, setPlanningFocusPointId] = useState("");
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [briefView, setBriefView] = useState<"map" | "text">("map");
-  const [chatWidth, setChatWidth] = useState(defaultChatWidth);
+  const {
+    chatWidth, inspectorWidth, restorePanelWidths, startPanelResize, resizeWithKeyboard, resetPanelWidth,
+  } = useWorkbenchPanels(workspace);
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [workspaceClosed, setWorkspaceClosed] = useState(false);
   // A reply may arrive after the user has closed the panel or chosen another result.
   const panelNavigation = useRef(0);
   const [mobilePane, setMobilePane] = useState<"conversation" | "results">(initialEntry ? "results" : "conversation");
-  const [inspectorWidth, setInspectorWidth] = useState(300);
   const [inspectorHidden, setInspectorHidden] = useState(true);
   const [activeChangeSet, setActiveChangeSet] =
     useState<CaseChangeSetDto | null>(null);
@@ -595,13 +539,10 @@ export function CaseWorkbench({
   const [editedCandidate, setEditedCandidate] =
     useState<WorkspaceCandidateDto | null>(null);
   const [candidateFormReset, setCandidateFormReset] = useState(0);
-  const [candidateSaving, setCandidateSaving] = useState(false);
-  const [candidateSaveMessage, setCandidateSaveMessage] = useState("");
   const [uploading, setUploading] = useState(false);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const [sourceIds, setSourceIds] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
-  const promptSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const watchedJobRef = useRef("");
   const queueDispatchRef = useRef(false);
@@ -714,6 +655,13 @@ export function CaseWorkbench({
   const searchedCases = useMemo(() => filterWorkbenchCases(
     visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints, draftNumbers,
   ), [visibleCases, scopeFilter.query, scopeFilter.priority, scopeFilter.filters, draftPoints, draftNumbers]);
+  const {
+    selectedTargets, setSelectedTargets, acknowledgedSelection, selectionPending, selectionSync,
+    restoreSelection, submitTargetSelection, ensureTargetSelectionSaved, clearTargetSelection, toggleTarget, selectTarget,
+  } = useWorkbenchSelection({
+    workspace, setWorkspace, refreshNavigation, setError, spaceId, conversationId, selectedCollectionId, loading,
+    transitioning: Boolean(scopeTransition),
+  });
   const selectedIds = new Set(selectedTargets.flatMap(({ target }) => [
     ...(target.case_ids ?? []),
     ...candidates.filter(candidate => target.candidate_refs?.includes(candidate.ref)).map(candidate => candidate.id),
@@ -726,14 +674,13 @@ export function CaseWorkbench({
   const visibleIds = new Set(filteredCases.map(row => row.id));
   const visibleIncluded = includedCandidates.filter(row => visibleIds.has(row.id));
   const hiddenIncluded = viewMode === "list" ? includedCandidates.length - visibleIncluded.length : 0;
-  const acknowledgedSelection = canonicalSelection(workspace?.context.workbench_selection);
   const selectedDraftPins = acknowledgedSelection?.items.filter(item => item.kind === "candidate") ?? [];
   const mixedReferences = selectedDraftPins.length > 0 && acknowledgedSelection?.items.some(item => item.kind === "asset");
   const playlistCases = workbenchPlaylistCases(acknowledgedSelection, selectedCollection?.id ?? "", cases);
   const playlistScope = JSON.stringify([workspace?.id, workspace?.collection_id,
     acknowledgedSelection?.version, playlistCases.map(row => row.current_revision_id)]);
   const latestPlaylistScope = useRef(playlistScope);
-  latestPlaylistScope.current = playlistScope;
+  useLayoutEffect(() => { latestPlaylistScope.current = playlistScope; }, [playlistScope]);
   const rawExecutionProposal = workspace?.context.codex_execution_proposal;
   const proposal = parseExecutionProposal(rawExecutionProposal);
   const codexEnabled = models.some(model => model.provider === "Codex App Server");
@@ -759,12 +706,6 @@ export function CaseWorkbench({
     setEditedCandidate(draft && JSON.stringify(draft.snapshot) !== JSON.stringify(original?.snapshot) ? draft : null);
     setCandidateSaveMessage("");
   };
-  useEffect(() => {
-    if (!candidateHasUnsavedChanges) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [candidateHasUnsavedChanges]);
   const pendingWorkspaceOperation = workspace?.operation_plan?.operations.find((item) => item.status === "awaiting_target");
   // Natural-language continuation is interpreted by the server model.
   const effectivePendingOperationId = resumeTaskId || (workspace ? undefined : pendingOperationId);
@@ -936,7 +877,6 @@ export function CaseWorkbench({
   const pendingCandidateRefs = [...new Set([activeChangeSet, historicalChangeSet].flatMap(change =>
     change?.status === "ready" && workspace?.operation_history?.some(op => op.related_change_set_id === change.id && op.status === "awaiting_confirmation" && op.result.scope_stale !== true)
       ? change.items.filter(item => item.target_type === "candidate" && !["applied", "rejected"].includes(item.status ?? "")).map(item => item.ref) : []))];
-  const commitBlocked = conversationRunning || adoptionPending || candidateHasUnsavedChanges || candidateSaving;
   const selectedCandidatesNeedReview = candidates.some(candidate => candidate.included && pendingCandidateRefs.includes(candidate.ref));
   const selectedScopeChanged = taskScopeChanged(selectedTask, cases);
   const showMutationNotice = activeMutationTask && activeMutationTask.status !== "awaiting_target" &&
@@ -1111,100 +1051,9 @@ export function CaseWorkbench({
     artifactOpen ||
     !visibleCases.length;
 
-  const selectedCollectionId = selectedCollection?.id ?? "";
   const codexThread = sharedThread(workspace, selectedCollectionId,
     codexEnabled && (!conversationId || workspace?.id === conversationId));
   const [threadFeedback, setThreadFeedback] = useState<ThreadFeedback>();
-  const refreshNavigation = useRef({ conversationId, selectedCollectionId, epoch: 0, active: false });
-  const [selectionSync] = useState(() => createSelectionQueue(
-    (version: number, { id, ...selection }: SelectionEdit) => updateWorkbenchSelection(id, {
-      base_version: version, action: "replace", ...selection,
-    }), result => canonicalSelection(result.context.workbench_selection)?.version ?? 0,
-  ));
-  const acknowledgedVersion = useSyncExternalStore(
-    selectionSync.subscribe, selectionSync.acknowledgedVersion,
-    selectionSync.acknowledgedVersion,
-  );
-  const selectionPending = acknowledgedVersion === null ||
-    acknowledgedVersion !== (acknowledgedSelection?.version ?? 0) ||
-    loading || !workspace || workspace.collection_id !== selectedCollection?.id ||
-    workspace.space_id !== spaceId || Boolean(conversationId && workspace.id !== conversationId) ||
-    Boolean(scopeTransition);
-  const restoreCanonicalTargets = useCallback((result: ConversationDto) => {
-    const canonical = canonicalSelection(result.context.workbench_selection);
-    if (!canonical) return;
-    const targets = canonical.targets.map(target => ({ target, key: JSON.stringify(target),
-      label: canonical.items.filter(item => target.case_ids?.includes(item.case_id ?? "") || target.candidate_refs?.includes(item.candidate_ref ?? "")).map(item => item.label).join(" · ") || target.module || pick("Selected cases", "已选用例"),
-    }));
-    setSelectedTargets(targets);
-  }, [pick]);
-  // Selection is committed by the PATCH, even if the operation using it later fails.
-  const submitTargetSelection = useCallback(async (edit: SelectionEdit) => {
-    const { id } = edit;
-    const navigation = refreshNavigation.current;
-    const currentScope = () => navigation.active && navigation === refreshNavigation.current;
-    try {
-      const result = await selectionSync.submit(edit);
-      if (!currentScope() || selectionSync.pending) return null;
-      setWorkspace(current => current?.id === id ? { ...current, context: {
-        ...current.context, workbench_selection: result.context.workbench_selection,
-      } } : current);
-      restoreCanonicalTargets(result);
-      return result;
-    } catch (caught) {
-      if (!currentScope()) return null;
-      setError(caught instanceof Error ? caught.message : pick("Selection changed. Review the latest selection.", "选择范围已变化，请检查最新范围。"));
-      const current = await getConversation(id).catch(() => null);
-      const saved = canonicalSelection(current?.context.workbench_selection);
-      if (currentScope() && current && !selectionSync.pending && (saved?.version ?? 0) >= selectionSync.version) {
-        selectionSync.rebase(saved?.version ?? 0);
-        if (saved) {
-          restoreCanonicalTargets(current);
-        } else if (!legacySelectionTargets(current.context, "").length) {
-          // A failed first edit has no saved selection to restore. Never submit
-          // its optimistic pins or expand a narrowed legacy confirmation.
-          setSelectedTargets([]);
-        }
-        setWorkspace(previous => previous?.id === id ? { ...previous, context: {
-          ...previous.context, workbench_selection: current.context.workbench_selection,
-          selected_targets: current.context.selected_targets,
-        } } : previous);
-      }
-      throw caught;
-    }
-  }, [restoreCanonicalTargets, pick, selectionSync]);
-  const persistTargetSelection = useCallback((next: typeof selectedTargets) => {
-    if (!workspace) return;
-    void submitTargetSelection({ id: workspace.id, targets: next.map(item => item.target) })
-      .catch(() => { /* The failed edit has already been reported and reconciled. */ });
-  }, [workspace, submitTargetSelection]);
-
-  const ensureTargetSelectionSaved = async () => { await selectionSync.wait(); };
-
-  const clearTargetSelection = () => {
-    setSelectedTargets([]);
-    persistTargetSelection([]);
-  };
-
-  const toggleTarget = useCallback(
-    (target: ConversationTarget, label: string) => {
-      const next = toggleRewriteSelection(selectedTargets, target, label,
-        count => pick(`${count} cases`, `${count} 条用例`));
-      setSelectedTargets(next);
-      persistTargetSelection(next);
-    },
-    [selectedTargets, persistTargetSelection, pick],
-  );
-
-  const selectTarget = useCallback(
-    (target: ConversationTarget, label: string) => {
-      const next = [{ key: JSON.stringify(target), label, target }];
-      setSelectedTargets(next);
-      persistTargetSelection(next);
-    },
-    [persistTargetSelection],
-  );
-
   const caseTarget = useCallback((testCase: TestCaseDto): ConversationTarget => {
     const candidate = candidates.find((item) => item.id === testCase.id);
     return candidate
@@ -1212,35 +1061,10 @@ export function CaseWorkbench({
       : { kind: "case", case_ids: [testCase.id] };
   }, [candidates]);
 
-  const knownWorkspaceId = useRef("");
-  const snapshotClock = useRef(createWorkspaceSnapshotClock());
   const applyWorkspaceResult = useCallback((result: ConversationDto) => {
     knownWorkspaceId.current = result.id;
     setWorkspace(result);
-    if (restoredDraftConversationRef.current !== result.id) {
-      restoredDraftConversationRef.current = result.id;
-      const serverText = String(result.context.draft_text ?? "");
-      const revision = Number(result.context.draft_revision ?? 0);
-      let local: DraftEdit | null = null;
-      try {
-        const stored = JSON.parse(sessionStorage.getItem(`casepilot.draft.v2:${result.id}`) ?? "null");
-        if (stored?.workspaceId === result.id && typeof stored.text === "string" &&
-            Number.isSafeInteger(stored.base) && stored.base >= 0) {
-          local = stored;
-        } else {
-          const legacy = sessionStorage.getItem(`casepilot.draft.v1:${result.id}`);
-          if (legacy !== null) local = { workspaceId: result.id, text: legacy, base: 0 };
-        }
-      } catch { /* Fall back to the saved server draft. */ }
-      if (local?.text === serverText) {
-        removeLocalDraft(result.id, local.text, local.base);
-        local = null;
-      }
-      pendingDraftEdit.current = local;
-      lastDraftWrite.current = null;
-      setPromptRevision(local?.base ?? revision);
-      setPrompt(local?.text ?? serverText);
-    }
+    restoreDraft(result);
     const restoredModelId = String(result.context.model_id ?? "");
     if (restoredModelId) setModelId(restoredModelId);
     if (!viewTouchedRef.current && restoredViewCollectionIdRef.current !== selectedCollectionId) {
@@ -1268,11 +1092,7 @@ export function CaseWorkbench({
       lastWorkspacePhaseRef.current = workspacePhase;
       setArtifactOpen(result.context.phase === "brief_review" && !directPlan);
     }
-    const savedChatWidth = Number(result.context.chat_width ?? defaultChatWidth);
-    setChatWidth(savedChatWidth < 320 || savedChatWidth === 520 ? 400 : clampPanelWidth("chat", savedChatWidth));
-    setInspectorWidth(
-      clampPanelWidth("inspector", Number(result.context.inspector_width ?? 300)),
-    );
+    restorePanelWidths(result);
     const observedSelection = canonicalSelection(result.context.workbench_selection);
     const pinnedTarget = observedSelection?.items[0];
     const pinnedId = pinnedTarget?.case_id ??
@@ -1281,26 +1101,12 @@ export function CaseWorkbench({
     const restoredCaseId = observedSelection?.changed_by === "agent"
       ? pinnedId || savedCaseId : savedCaseId || pinnedId;
     setSelectedCaseId(restoredCaseId);
-    if (!selectionSync.pending) {
-      const canonical = canonicalSelection(result.context.workbench_selection);
-      if (!canonical || canonical.version >= selectionSync.version) {
-        selectionSync.rebase(canonical?.version ?? 0);
-        if (canonical) restoreCanonicalTargets(result);
-        else {
-          const normalizedTargets = legacySelectionTargets(result.context, pick("Selected cases", "已选用例")).map(item => ({
-            ...item,
-            label: item.target.kind === "case" && /^\d+ cases$/.test(item.label)
-              ? pick(item.label, `${item.label.split(" ")[0]} 条用例`) : item.label,
-          }));
-          setSelectedTargets(normalizedTargets);
-        }
-      }
-    }
+    restoreSelection(result);
     const activeJobId = String(result.context.active_job_id ?? "");
     const jobIsRunning = workspaceJobNeedsWatch(result, activeJobId);
     setCurrentJobId(jobIsRunning ? activeJobId : "");
     setBusy(jobIsRunning);
-  }, [initialEntry, selectedCollectionId, selectedCollection?.lifecycle_status, setSelectedBriefVersion, setArtifactOpen, pick, restoreCanonicalTargets, selectionSync]);
+  }, [initialEntry, selectedCollectionId, selectedCollection?.lifecycle_status, setSelectedBriefVersion, setArtifactOpen, setInspectorHidden, restoreDraft, restorePanelWidths, restoreSelection]);
   // A new epoch also invalidates an A → B → A navigation and unmount.
   useLayoutEffect(() => {
     const identity = { conversationId, selectedCollectionId, epoch: refreshNavigation.current.epoch + 1, active: true };
@@ -1309,33 +1115,6 @@ export function CaseWorkbench({
     knownWorkspaceId.current = "";
     return () => { identity.active = false; watchedJobRef.current = ""; };
   }, [conversationId, selectedCollectionId]);
-  const acceptSnapshot = useCallback(async (result: ConversationDto, ticket: number, clock: ReturnType<typeof createWorkspaceSnapshotClock>, isCurrent: () => boolean) => {
-    if (!isCurrent() || clock !== snapshotClock.current ||
-      (knownWorkspaceId.current && knownWorkspaceId.current !== result.id) ||
-      !clock.accept(ticket, result)) return null;
-    if ((result.collection_id ?? "") !== selectedCollectionId) {
-      knownWorkspaceId.current = result.id;
-      const owns = () => isCurrent() && clock.owns(ticket);
-      await recoverScope(result.id, owns, () => onWorkspaceScopeChanged(result, owns));
-      return null;
-    }
-    if (scopeRecovery.current?.conversationId === result.id) clearScopeRecovery(null);
-    return result;
-  }, [clearScopeRecovery, onWorkspaceScopeChanged, recoverScope, scopeRecovery, selectedCollectionId]);
-  const readWorkspaceSnapshot = useCallback(async (
-    load: () => Promise<ConversationDto>, stillCurrent: () => boolean = () => true,
-  ) => {
-    const navigation = refreshNavigation.current;
-    const clock = snapshotClock.current;
-    const ticket = clock.issue();
-    const isCurrent = () => navigation.active && navigation === refreshNavigation.current && stillCurrent();
-    if (!isCurrent()) return null;
-    const result = await acceptSnapshot(await load(), ticket, clock, isCurrent);
-    if (!result || !isCurrent() || !clock.owns(ticket)) return null;
-    knownWorkspaceId.current = result.id;
-    setWorkspace(result);
-    return result;
-  }, [acceptSnapshot]);
   const refreshWorkspace = useCallback(async () => {
     if (!selectedCollectionId) return null;
     const navigation = refreshNavigation.current;
@@ -1552,17 +1331,6 @@ export function CaseWorkbench({
   }, [pick, refreshWorkspace, selectedCollectionId]);
 
   useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      setSelectedTargets([]);
-    });
-    return () => {
-      active = false;
-    };
-  }, [selectedCollectionId]);
-
-  useEffect(() => {
     if (
       !workspace ||
       !activeWorkspaceJobId ||
@@ -1615,62 +1383,10 @@ export function CaseWorkbench({
     [],
   );
 
-  useEffect(() => {
-    const edit = pendingDraftEdit.current;
-    if (!workspace || !edit || scopeTransition || edit.workspaceId !== workspace.id || edit.text !== prompt ||
-        edit.base !== Number(workspace.context.draft_revision ?? 0) || prompt === String(workspace.context.draft_text ?? "")) {
-      return;
-    }
-    if (promptSaveTimer.current) clearTimeout(promptSaveTimer.current);
-    promptSaveTimer.current = setTimeout(() => {
-      draftWrites.current = draftWrites.current.then(async () => {
-        if (pendingDraftEdit.current !== edit || scopeRecovery.current || knownWorkspaceId.current !== edit.workspaceId) return;
-        const navigation = refreshNavigation.current;
-        const clock = snapshotClock.current;
-        const ticket = clock.issue();
-        const current = () => navigation.active && refreshNavigation.current === navigation;
-        try {
-          const saved = await updateWorkspaceState(edit.workspaceId, {
-            draft_text: edit.text, draft_base_revision: edit.base, expected_collection_id: workspace.collection_id,
-          });
-          if (!current()) return;
-          if (saved.collection_id !== workspace.collection_id) {
-            await acceptSnapshot(saved, ticket, clock, current);
-            return;
-          }
-          const revision = Number(saved.context.draft_revision ?? 0);
-          const ownRevision = edit.base + 1;
-          const pending = pendingDraftEdit.current;
-          if (revision !== ownRevision || saved.context.draft_text !== edit.text) {
-            if (pending?.workspaceId === edit.workspaceId) setError(publicErrorMessage("workspace_draft_changed"));
-          } else {
-            lastDraftWrite.current = { workspaceId: edit.workspaceId, from: edit.base, to: revision };
-            setPromptRevision(revision);
-            if (pending === edit) {
-              pendingDraftEdit.current = null;
-              removeLocalDraft(saved.id, edit.text, edit.base);
-            } else if (pending?.workspaceId === saved.id && pending.base === edit.base) {
-              pending.base = revision;
-              try { sessionStorage.setItem(`casepilot.draft.v2:${saved.id}`, JSON.stringify(pending)); } catch { /* Keep the unsaved draft in memory. */ }
-            }
-          }
-          setWorkspace(current => current?.id === saved.id && revision >= Number(current.context.draft_revision ?? 0)
-            ? { ...current, context: { ...current.context, draft_text: saved.context.draft_text, draft_revision: revision } }
-            : current);
-        } catch (caught) {
-          if (!current()) return;
-          if (caught instanceof Error && caught.message === publicErrorMessage("workbench_destination_changed")) {
-            await refreshWorkspace().catch(() => undefined);
-          } else if (pendingDraftEdit.current === edit) {
-            setError(caught instanceof Error ? caught.message : pick("Draft could not be saved", "草稿暂未保存"));
-          }
-        }
-      });
-    }, 500);
-    return () => {
-      if (promptSaveTimer.current) clearTimeout(promptSaveTimer.current);
-    };
-  }, [acceptSnapshot, pick, prompt, refreshWorkspace, scopeRecovery, scopeTransition, workspace]);
+  useDraftAutosave({
+    workspace, setWorkspace, scopeRecovery, scopeTransition: Boolean(scopeTransition), refreshNavigation, knownWorkspaceId,
+    snapshotClock, acceptSnapshot, refreshWorkspace, setError, draft: draft.autosave,
+  });
 
   const removeAttachment = async (documentId: string) => {
     if (!workspace || conversationRunning || uploading) return;
@@ -1750,6 +1466,26 @@ export function CaseWorkbench({
     } finally { queueDispatchRef.current = false; setQueueRunning(false); }
   }, [refreshWorkspace, scopeRecovery, waitAndRefresh, setArtifactOpen]);
 
+  const onAdopted = useCallback((latest: ConversationDto | null) => {
+    setArtifactOpen(false);
+    setViewMode(latest?.context.active_mutation_task_id ? "plan" : "list");
+    setDraftViewScope(null);
+    setCaseSearch(emptyCaseSearch);
+  }, [setArtifactOpen]);
+  const {
+    candidateSaving, candidateSaveMessage, setCandidateSaveMessage, setCandidateInclusion, persistCandidate,
+    adoptionPending, currentCheck, setAdoptionCheck, checkAdoption, commitCandidates,
+  } = useCandidateReview({
+    workspace, setWorkspace, refreshNavigation, setError, conversationRunning, candidateHasUnsavedChanges,
+    refreshWorkspace, ensureTargetSelectionSaved, resetTargets: () => setSelectedTargets([]),
+    onCasesChanged, onAdopted, setSelectedCaseId, setNotice, setBusy, continueTaskQueue,
+    onSaved: id => {
+      setEditedCandidate(null);
+      setEditingCandidateId("");
+      setSelectedCaseId(id);
+    },
+  });
+  const commitBlocked = conversationRunning || adoptionPending || candidateHasUnsavedChanges || candidateSaving;
   useEffect(() => {
     const next = nextWorkspaceOperation(workspace);
     if (conversationRunning || !next || queueDispatchRef.current || queueFailureRef.current === next.id) return;
@@ -2112,42 +1848,14 @@ export function CaseWorkbench({
     navigateToReview(receipt.id);
   });
 
-  const clearSentDraft = async (
-    id: string, revision: number, presentation: Parameters<typeof updateWorkspaceState>[1],
-    isCurrent: () => boolean,
-  ) => {
-    const saved = await readWorkspaceSnapshot(async () => {
-      try {
-        return await updateWorkspaceState(id, {
-          ...presentation, draft_text: "", draft_base_revision: revision,
-        });
-      } catch (error) {
-        if (!(error instanceof Error) || !["workspace_draft_changed", "workbench_destination_changed"]
-          .some(code => error.message === publicErrorMessage(code)) || !isCurrent()) throw error;
-        return getConversation(id);
-      }
-    }, isCurrent);
-    if (saved && isCurrent() && !pendingDraftEdit.current) {
-      // A conflict leaves the other tab's newer draft intact. Show it after sending ours.
-      setPromptRevision(Number(saved.context.draft_revision ?? 0));
-      setPrompt(String(saved.context.draft_text ?? ""));
-    }
-    return saved;
-  };
-
   const runShortcut = (workbenchAction: WorkbenchAction, content: string, contextOptions?: ContextOptions) => workflowAction(async () => {
     if (!workspace || imageBlocked) return;
     const navigationAtSend = panelNavigation.current;
     const observer = agentRun.createObserver();
-    // A shortcut consumes the composer just like Enter. Cancel its pending
-    // debounce and wait for any in-flight save before taking the base revision.
-    const submitted = pendingDraftEdit.current;
     const consumesDraft = !!prompt.trim();
-    if (consumesDraft) pendingDraftEdit.current = null;
-    await draftWrites.current;
+    const submission = beginSubmission(consumesDraft);
     const base = promptRevision;
-    const saved = lastDraftWrite.current;
-    const revision = saved?.workspaceId === workspace.id && saved.from === base ? saved.to : base;
+    const revision = await submission.savedRevision;
     if (observer.isCurrent?.() === false || scopeRecovery.current) return;
     setPendingMessage(content);
     setThreadFeedback(undefined);
@@ -2164,9 +1872,7 @@ export function CaseWorkbench({
       knowledgeSourceIds: sourceIds, documentIds: pendingDocumentIds, useSpaceKnowledge,
       selectionVersion: selectionSync.version,
     }, observer).catch(error => {
-      if (consumesDraft && knownWorkspaceId.current === workspace.id && !pendingDraftEdit.current) {
-        pendingDraftEdit.current = submitted && { ...submitted, base: revision };
-      }
+      if (knownWorkspaceId.current === workspace.id && observer.isCurrent?.() !== false) submission.restore(revision);
       throw error;
     }).finally(() => {
       if (knownWorkspaceId.current === workspace.id) setPendingMessage(null);
@@ -2178,7 +1884,7 @@ export function CaseWorkbench({
       setDraftCount(undefined);
     }
     snapshotClock.current.invalidatePending();
-    if (consumesDraft && !pendingDraftEdit.current) {
+    if (consumesDraft && !submission.hasNewEdit()) {
       setPrompt("");
       if (!await clearSentDraft(workspace.id, revision, { expected_collection_id: workspace.collection_id },
         () => observer.isCurrent?.() !== false)) return;
@@ -2394,16 +2100,14 @@ export function CaseWorkbench({
     setRunningSeconds(0);
     setCurrentJobId("");
     setProgress(null);
-    pendingDraftEdit.current = null;
+    const submission = beginSubmission();
     setPrompt("");
     setError("");
     setNotice("");
     try {
-      await Promise.all([ensureTargetSelectionSaved(), draftWrites.current, viewSaveRef.current]);
-      const completedSave = lastDraftWrite.current;
-      if (completedSave?.workspaceId === workspace.id && completedSave.from === consumedDraftRevision) {
-        consumedDraftRevision = completedSave.to;
-      }
+      [consumedDraftRevision] = await Promise.all([
+        submission.savedRevision, ensureTargetSelectionSaved(), viewSaveRef.current,
+      ]);
       if (requestObserver.isCurrent?.() === false || scopeRecovery.current) return;
       const turn = effectivePendingOperationId
         ? await resumeConversationOperation(effectivePendingOperationId, {
@@ -2749,191 +2453,16 @@ export function CaseWorkbench({
     }
   };
 
-  const setCandidateInclusion = async (
-    target: WorkspaceCandidateDto | WorkspaceCandidateDto[],
-    included: boolean,
-  ) => {
-    if (!workspace || conversationRunning || candidateSaving || adoptionPending) return;
-    const rows = Array.isArray(target) ? target : [target];
-    if (!rows.length || (Array.isArray(target) && !workspace.collection_id)) return;
-    const versions = new Map(rows.map(row => [row.id, row.version]));
-    const navigation = refreshNavigation.current;
-    const updateSelection = (value: boolean) => {
-      const apply = (row: WorkspaceCandidateDto) =>
-        row.status === "candidate" && versions.get(row.id) === row.version ? { ...row, included: value } : row;
-      setWorkspace(current => current?.id === workspace.id && current.collection_id === workspace.collection_id ? {
-        ...current,
-        candidates: current.candidates.map(apply),
-        candidate_history: current.candidate_history?.map(apply),
-      } : current);
-    };
-    setBusy(true);
-    setError("");
-    try {
-      if (Array.isArray(target)) {
-        await setWorkspaceDraftInclusion(workspace.id, workspace.collection_id!, target, included);
-        if (navigation.active) updateSelection(included);
-      } else {
-        updateSelection(included);
-        await updateWorkspaceCandidate(target.id, { baseVersion: target.version, included });
-      }
-    } catch (caught) {
-      if (!navigation.active) return;
-      if (!Array.isArray(target)) updateSelection(target.included);
-      setError(caught instanceof Error ? caught.message : pick("Failed to save candidate status", "候选状态保存失败"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const persistCandidate = async (draft: WorkspaceCandidateDto) => {
-    if (!canSaveCandidate(draft)) {
-      throw new Error(pick("Add a title, an action and a checkpoint.", "请填写标题、至少一项操作和一项校验点。"));
-    }
-    const navigation = refreshNavigation.current;
-    setCandidateSaving(true);
-    setCandidateSaveMessage("");
-    try {
-      const saved = await updateWorkspaceCandidate(draft.id, {
-        baseVersion: draft.version,
-        snapshot: draft.snapshot as unknown as Record<string, unknown>,
-      });
-      if (!navigation.active) return;
-      const replace = (row: WorkspaceCandidateDto) => row.id === saved.id && row.version <= saved.version ? saved : row;
-      setWorkspace(current => current && {
-        ...current, candidates: current.candidates.map(replace),
-        candidate_history: current.candidate_history?.map(replace),
-      });
-      setEditedCandidate(null);
-      setEditingCandidateId("");
-      setSelectedCaseId(saved.id);
-      setCandidateSaveMessage(pick("Changes saved", "修改已保存"));
-      // Refresh selection versions after a successful save. A failed read
-      // must not turn a successful PATCH into a second write on retry.
-      await refreshWorkspace().catch(() => {
-        if (navigation.active) setNotice(pick("Saved. Refresh to sync the latest selection.", "已保存，请刷新以同步最新选区。"));
-      });
-      if (navigation.active) setSelectedCaseId(saved.id);
-    } finally {
-      setCandidateSaving(false);
-    }
-  };
   const saveCandidate = async (next = false) => {
     if (!candidateDraft || candidateSaving || busy) return;
+    const navigation = refreshNavigation.current;
     try {
       if (candidateHasUnsavedChanges) await persistCandidate(candidateDraft);
-      if (next && nextEdit) selectCaseRow(nextEdit, true);
+      if (navigation.active && next && nextEdit) selectCaseRow(nextEdit, true);
     } catch (caught) {
-      setCandidateSaveMessage(caught instanceof Error ? caught.message : pick("Failed to save candidate", "候选保存失败"));
+      if (navigation.active) setCandidateSaveMessage(caught instanceof Error ? caught.message : pick("Failed to save candidate", "候选保存失败"));
     }
   };
-
-  const checkAdoption = useCallback(async (request: CandidateAdoption, cause?: unknown) => {
-    const navigation = refreshNavigation.current;
-    setAdoptionCheck({ request, status: "checking" });
-    setError("");
-    // This path only reads. The server may have committed just before the
-    // connection dropped. Never resubmit an approval to find out.
-    const latest = await refreshWorkspace().catch(() => null);
-    if (!navigation.active) return;
-    if (!latest) {
-      setAdoptionCheck({ request, status: "unknown" });
-      return;
-    }
-    const receipt = adoptionReceipt(request, latest);
-    if (!receipt) {
-      setAdoptionCheck(null);
-      setError(cause instanceof Error && !(cause instanceof TypeError || cause instanceof SyntaxError)
-        ? cause.message : pick("No matching receipt found. Check the refreshed drafts and collection before proceeding.",
-          "未查到本次入库回执，已刷新候选。请先核对候选和正式集合。"));
-      return;
-    }
-    setAdoptionCheck({ request, status: "verified" });
-    setSelectedCaseId(receipt.target_case_ids[0]);
-    setArtifactOpen(false);
-    setViewMode(latest.context.active_mutation_task_id ? "plan" : "list");
-    setDraftViewScope(null);
-    setCaseSearch(emptyCaseSearch);
-    await onCasesChanged().catch(() => {
-      if (navigation.active) setError(pick("Adoption verified. Refresh to see the latest collection.",
-        "已核实入库，请刷新以查看最新集合。"));
-    });
-  }, [refreshWorkspace, onCasesChanged, pick]);
-
-  useEffect(() => {
-    if (currentCheck?.status !== "unknown" || conversationRunning || candidateHasUnsavedChanges) return;
-    const reconcile = () => void checkAdoption(currentCheck.request);
-    window.addEventListener("online", reconcile, { once: true });
-    return () => window.removeEventListener("online", reconcile);
-  }, [checkAdoption, currentCheck, conversationRunning, candidateHasUnsavedChanges]);
-
-  const commitCandidates = async (candidateIds?: string[]) => {
-    if (!workspace?.collection_id || candidateIds?.length === 0 || conversationRunning || adoptionPending) return;
-    if (candidateHasUnsavedChanges) {
-      setError(pick("Save the draft before adoption.", "请先保存候选修改，再确认入库。"));
-      return;
-    }
-    const ids = candidateIds ?? candidates.filter(candidate => candidate.included).map(candidate => candidate.id);
-    if (ids.length > maxCandidateAdoption) {
-      setError(pick(`Select at most ${maxCandidateAdoption} candidates per adoption.`, `每次最多采纳 ${maxCandidateAdoption} 条候选，请缩小范围。`));
-      return;
-    }
-    const included = new Set(ids);
-    const versions = Object.fromEntries(candidates.filter(item => included.has(item.id) && item.included)
-      .map(item => [item.id, item.version]));
-    if (!ids.length || Object.keys(versions).length !== ids.length) return;
-    const request = { conversationId: workspace.id, collectionId: workspace.collection_id, versions };
-    const navigation = refreshNavigation.current;
-    setError("");
-    setAdoptionCheck(null);
-    setBusy(true);
-    let committedCount: number | undefined;
-    let submitted = false;
-    try {
-      await ensureTargetSelectionSaved();
-      if (!navigation.active) return;
-      submitted = true;
-      const committed = await commitWorkspaceCandidates(workspace.id, request.collectionId, ids, versions);
-      if (!navigation.active) return;
-      committedCount = committed.length;
-      await onCasesChanged();
-      if (!navigation.active) return;
-      setSelectedCaseId(committed[0]?.id ?? "");
-      setSelectedTargets([]);
-      await updateWorkspaceState(workspace.id, {
-        selected_case_id: committed[0]?.id ?? "",
-        selected_targets: [],
-        expected_collection_id: workspace.collection_id,
-      });
-      setNotice(pick(`${committed.length} candidates adopted as existing or new cases`, `已采纳 ${committed.length} 条候选（复用已有或新建正式用例）`));
-      setArtifactOpen(false);
-      const refreshed = await refreshWorkspace();
-      setDraftViewScope(null);
-      setCaseSearch(emptyCaseSearch);
-      setViewMode(refreshed?.context.active_mutation_task_id ? "plan" : "list");
-      await continueTaskQueue(refreshed);
-    } catch (caught) {
-      if (!navigation.active) return;
-      if (committedCount !== undefined) {
-        await refreshWorkspace().catch(() => undefined);
-        setNotice(pick(`${committedCount} candidates adopted. Refresh if the latest view is missing.`,
-          `已采纳 ${committedCount} 条候选；如未显示最新结果，请刷新。`));
-      } else if (submitted) {
-        if (caught instanceof CandidateConflict) {
-          const scope = new Set(caught.ids);
-          const affected = candidates.filter(c => included.has(c.id) && scope.has(c.id));
-          const titles = affected.slice(0, 5).map(c => c.snapshot.title).join("、");
-          const more = affected.length > 5 ? pick(' and ' + (affected.length - 5) + ' more', ' 等 ' + affected.length + ' 条') : '';
-          await checkAdoption(request, new Error([caught.message, titles + more].join(" ")));
-        } else await checkAdoption(request, caught);
-      } else {
-        setError(caught instanceof Error ? caught.message : pick("Failed to add candidates", "候选纳入失败"));
-      }
-    } finally {
-      if (navigation.active) setBusy(false);
-    }
-  };
-
   const showReviewResult = (result: CaseChangeSetDto) => {
     // Both partial and final decisions submit refs. Only the returned review
     // can say whether there are suggestions remaining.
@@ -3033,93 +2562,6 @@ export function CaseWorkbench({
     } finally {
       setBusy(false);
     }
-  };
-
-  const persistPanelWidth = (
-    panel: "chat" | "inspector",
-    value: number,
-  ) => {
-    if (!workspace) return;
-    void updateWorkspaceState(
-      workspace.id,
-      panel === "chat"
-        ? { chat_width: value, expected_collection_id: workspace.collection_id }
-        : { inspector_width: value, expected_collection_id: workspace.collection_id },
-    ).catch(() => undefined);
-  };
-
-  const startPanelResize = (
-    panel: "chat" | "inspector",
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    event.preventDefault();
-    const separator = event.currentTarget;
-    const pointerId = event.pointerId;
-    separator.setPointerCapture(pointerId);
-    const startX = event.clientX;
-    const startWidth = panel === "chat" ? chatWidth : inspectorWidth;
-    let latestWidth = startWidth;
-    let frameId: number | null = null;
-    const renderPreview = () => {
-      frameId = null;
-      if (panel === "chat") setChatWidth(latestWidth);
-      else setInspectorWidth(latestWidth);
-    };
-    const move = (pointerEvent: PointerEvent) => {
-      const delta =
-        panel === "chat"
-          ? pointerEvent.clientX - startX
-          : startX - pointerEvent.clientX;
-      const next = clampPanelWidth(panel, startWidth + delta);
-      latestWidth = next;
-      if (frameId === null) {
-        frameId = window.requestAnimationFrame(renderPreview);
-      }
-    };
-    const stop = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-      window.removeEventListener("blur", stop);
-      if (separator.hasPointerCapture(pointerId)) {
-        separator.releasePointerCapture(pointerId);
-      }
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
-        frameId = null;
-      }
-      separator.style.transform = "";
-      if (panel === "chat") setChatWidth(latestWidth);
-      else setInspectorWidth(latestWidth);
-      persistPanelWidth(panel, latestWidth);
-      document.documentElement.classList.remove("is-resizing-workbench");
-    };
-    document.documentElement.classList.add("is-resizing-workbench");
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop, { once: true });
-    window.addEventListener("pointercancel", stop, { once: true });
-    window.addEventListener("blur", stop, { once: true });
-  };
-
-  const resizeWithKeyboard = (
-    panel: "chat" | "inspector",
-    key: string,
-  ) => {
-    if (!["ArrowLeft", "ArrowRight"].includes(key)) return;
-    const direction = key === "ArrowRight" ? 1 : -1;
-    const delta = panel === "chat" ? direction * 16 : direction * -16;
-    const current = panel === "chat" ? chatWidth : inspectorWidth;
-    const next = clampPanelWidth(panel, current + delta);
-    if (panel === "chat") setChatWidth(next);
-    else setInspectorWidth(next);
-    persistPanelWidth(panel, next);
-  };
-
-  const resetPanelWidth = (panel: "chat" | "inspector") => {
-    const defaultWidth = panel === "chat" ? defaultChatWidth : 300;
-    if (panel === "chat") setChatWidth(defaultWidth);
-    else setInspectorWidth(defaultWidth);
-    persistPanelWidth(panel, defaultWidth);
   };
 
   const selectBriefVersion = (version: number, moveFocus = true) => {
@@ -3227,6 +2669,23 @@ export function CaseWorkbench({
     else if (workspaceTab === "plan") chooseTab("review");
     focusWorkspace();
   };
+  const onDesignChange = (change: DesignChange) => {
+    if (!workspace || !latestDesign) return;
+    void workflowAction(async () => {
+      const navigationAtSend = panelNavigation.current;
+      const result = await readWorkspaceSnapshot(() => changeDesign(workspace.id, selectedCollectionId, latestDesign.version, change));
+      if (!result || panelNavigation.current !== navigationAtSend) return;
+      if (change.action === "confirm") {
+        setInspectorHidden(true);
+        setCaseSearch(emptyCaseSearch);
+        navigateToReview(result.messages.at(-1)?.id);
+      } else openDesign();
+    });
+  };
+  const fillCoverageGaps = (instruction: string) =>
+    runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"));
+
+  const openQualityReport = () => { if (qualityTask) navigateToReview(qualityTask.id); };
   const workspacePanel = () => {
     if (!workspace) return null;
     if (workspaceTab === "query") {
@@ -3257,7 +2716,7 @@ export function CaseWorkbench({
       if (previewPlan && !taskFocus.design) return <PreviewPointPlan plan={previewPlan} warning={previewWarning}
         disabled={previewDisabled} onConfirm={numbers => void confirmPreviewPoints(numbers)} />;
       if (coveragePlan && !taskFocus.design) return <CoveragePlan report={coveragePlan} projectChanged={project.changed} selectionVersion={acknowledgedSelection?.version ?? 0}
-        disabled={workflowDisabled} onGenerate={instruction => void runWorkflowAction("fill_gaps", [instruction, prompt.trim()].filter(Boolean).join("\n"))} />;
+        disabled={workflowDisabled} onGenerate={fillCoverageGaps} />;
     }
     if (workspaceTab === "plan" && workspace && latestDesign && latestDesign.origin !== "native" && (!previewPlan || taskFocus.design)) {
       return <DesignReview key={[workspace.id, latestDesign.version, taskFocus.design?.version, taskFocus.design?.point].join(":")}
@@ -3265,16 +2724,7 @@ export function CaseWorkbench({
         designs={reviewableDesigns}
         busy={previewDisabled} onLocate={locateWorkspaceCase}
         onRedesign={point => void redesignPoint(point.id)}
-        onChange={change => void workflowAction(async () => {
-          const navigationAtSend = panelNavigation.current;
-          const result = await readWorkspaceSnapshot(() => changeDesign(workspace.id, selectedCollectionId, latestDesign.version, change));
-          if (!result || panelNavigation.current !== navigationAtSend) return;
-          if (change.action === "confirm") {
-            setInspectorHidden(true);
-            setCaseSearch(emptyCaseSearch);
-            navigateToReview(result.messages.at(-1)?.id);
-          } else openDesign();
-        })}/>;
+        onChange={onDesignChange}/>;
     }
     if (workspaceTab === taskTab) return null;
     switch (workspaceTab) {
@@ -3304,11 +2754,11 @@ export function CaseWorkbench({
             <summary>{pick("Review notes from other batches", "其他批次待核对说明")} · {otherNoteCount}</summary>
             <CandidateReviewNotice expanded conversation={workspace} candidates={otherDrafts} />
           </details>}
-          {qualityTask && <button type="button" onClick={() => navigateToReview(qualityTask.id)}>
+          {qualityTask && <button type="button" onClick={openQualityReport}>
             {pick("View latest quality report", "查看最近的质量报告")}
           </button>}
           {phase === "maintenance" && !!playlistCases.length && <button type="button"
-            disabled={conversationRunning || selectionSync.pending} onClick={() => void reviewSelectedCases()}>
+            disabled={conversationRunning || selectionSync.pending} onClick={reviewSelectedCases}>
             {pick("Review selected cases", "审阅所选用例")}
           </button>}
         </div>;
@@ -3967,12 +3417,7 @@ export function CaseWorkbench({
               <summary>{pick("Draft changed in another window. Autosave paused. Compare drafts.",
                 "其他窗口已更新草稿，已暂停自动保存。展开核对两份内容。")}</summary>
               <p>{String(workspace.context.draft_text || pick("Empty draft", "空草稿"))}</p>
-              <button type="button" onClick={() => {
-                removeLocalDraft(workspace.id, prompt, promptRevision);
-                pendingDraftEdit.current = null;
-                setPromptRevision(Number(workspace.context.draft_revision ?? 0));
-                setPrompt(String(workspace.context.draft_text ?? ""));
-              }}>{pick("Discard local edits and use this draft", "放弃本地修改并使用此草稿")}</button>
+              <button type="button" onClick={discardLocalEdit}>{pick("Discard local edits and use this draft", "放弃本地修改并使用此草稿")}</button>
             </details>}
           <textarea
             onPaste={event => { const files = clipboardImages(event.clipboardData); if (files.length) { event.preventDefault(); void handleFiles(files); } }}
@@ -4597,7 +4042,7 @@ export function CaseWorkbench({
               </button>}
               {phase === "maintenance" && selectedInView > 0 && <>
               <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.pending}
-                onClick={() => void reviewSelectedCases()}>{pick("Review selected cases", "审阅所选用例")}</button>
+                onClick={reviewSelectedCases}>{pick("Review selected cases", "审阅所选用例")}</button>
               <button type="button" disabled={conversationRunning || !playlistCases.length || selectionSync.pending}
                 onClick={() => { setPlaylistDraftScope(scope => scope === playlistScope ? "" : playlistScope); showConversation(); }}
                 aria-expanded={playlistDraftScope === playlistScope}>{pick("Create playlist", "创建 Playlist")}</button>

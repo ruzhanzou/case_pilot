@@ -7,7 +7,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete
 
-from casepilot_api import conversations
+from casepilot_api.conversation import inbox, runtime, scope
+from casepilot_api.conversation import workspace as conversation_workspace
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import Account, Space
@@ -17,8 +18,8 @@ from casepilot_api.models import Account, Space
 async def test_analysis_to_candidates_keeps_history_and_blocks_overlapping_messages(monkeypatch):
     from casepilot_agent.store import JobStore
 
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
-    store = JobStore(conversations.settings.database_url, conversations.settings.redis_url)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
+    store = JobStore(runtime.settings.database_url, runtime.settings.redis_url)
     space_id = account_id = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -247,8 +248,8 @@ async def test_analysis_to_candidates_keeps_history_and_blocks_overlapping_messa
 async def test_end_running_task_cancels_group_and_unlocks_conversation(monkeypatch, modification):
     from casepilot_api import generation
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
     monkeypatch.setattr(generation.task_client.control, "revoke", lambda *args, **kwargs: None)
     space_id = account_id = None
     try:
@@ -375,8 +376,10 @@ async def test_stale_ui_autosave_and_worker_context_merge_preserve_latest_task(m
                     )
                     writer.commit()
                 assert loaded.context == original
-                monkeypatch.setattr(conversations, "_conversation_view", lambda db, row: row)
-                conversations.update_workspace_state(
+                monkeypatch.setattr(
+                    conversation_workspace, "_conversation_view", lambda db, row: row
+                )
+                conversation_workspace.update_workspace_state(
                     conversation_id,
                     WorkspaceStateUpdate(draft_text="draft after new task"),
                     SimpleNamespace(id=account_id),
@@ -384,7 +387,7 @@ async def test_stale_ui_autosave_and_worker_context_merge_preserve_latest_task(m
                 )
                 assert loaded.context["active_mutation_operation_id"] == latest
                 assert loaded.context["draft_text"] == "draft after new task"
-            store = JobStore(conversations.settings.database_url, conversations.settings.redis_url)
+            store = JobStore(runtime.settings.database_url, runtime.settings.redis_url)
             with store.connection() as connection:
                 store.update_workspace_context(
                     connection, conversation_id, phase="candidate_review"
@@ -410,10 +413,10 @@ async def test_asset_selection_strategy_cannot_override_semantic_query(monkeypat
 
     choice = interpret_generation_choice("", SimpleNamespace(agent_provider="mock"))
     choice.strategy = "select"
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "interpret_generation_choice", lambda *a, **k: choice)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime, "interpret_generation_choice", lambda *a, **k: choice)
     monkeypatch.setattr(
-        conversations,
+        inbox,
         "plan_intents",
         lambda content, *a, **k: IntentPlanDraft(
             operations=[
@@ -429,7 +432,7 @@ async def test_asset_selection_strategy_cannot_override_semantic_query(monkeypat
         ),
     )
     monkeypatch.setattr(
-        conversations,
+        scope,
         "select_case_scope",
         lambda content, cases, *a, **k: CaseScopeDecision(
             ids=[str(case["id"]) for case in cases],

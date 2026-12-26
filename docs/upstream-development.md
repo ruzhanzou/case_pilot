@@ -2,7 +2,7 @@
 
 当前生成、版本隔离、分批采纳和覆盖口径见[测试设计与用例生命周期](./test-design-lifecycle.md)。
 
-2026-12-24 更新，适用于公开主线 `master` 和基于它开发的内部仓库。新需求、代码审查与回归以本页的优先级和验收条件为准。V1 设计、原型与历次报告记录各自版本的行为。变更交互时，在同一个 PR 更新对应实现、自动化断言和本页。若三者不一致，记录可复现的差异，修正后再标为通过。
+2026-12-26 更新，适用于公开主线 `master` 和基于它开发的内部仓库。新需求、代码审查与回归以本页的优先级和验收条件为准。V1 设计、原型与历次报告记录各自版本的行为。变更交互时，在同一个 PR 更新对应实现、自动化断言和本页。若三者不一致，记录可复现的差异，修正后再标为通过。
 
 内部团队可直接查看 [企业功能目录、注册方法与 Codex 任务示例](../enterprise/README.md)。
 
@@ -79,6 +79,14 @@
 
 执行进度按已保存的执行记录计算。通过、不通过、跳过和堵塞均计入已执行，已执行数除以用例总数得到进度。多任务汇总时先合并计数，同一用例在不同任务中分别计算。结束任务可以保留未执行用例，任务状态与执行进度分开筛选。列表的参与成员包括改派前后登记的执行人，详情的执行人按当前分配筛选。
 
+## 工作台代码入口
+
+| 改动范围 | 入口与约束 |
+| --- | --- |
+| 测试说明与分批生成 | API 与 Agent 共用 [说明渲染函数](../apps/agent/src/casepilot_agent/brief_contract.py)。仅当正文与完整渲染结果完全一致时，批次才省略重复的规划树。用户编辑和旧版正文原样保留。 |
+| 会话与工具动作 | [路由入口](../apps/api/src/casepilot_api/conversations.py) 组合各模块路由。普通消息进入 [inbox.py](../apps/api/src/casepilot_api/conversation/inbox.py)。工具经 [dispatch.py](../apps/api/src/casepilot_api/conversation/dispatch.py) 核对原始用户消息后准备动作。用例范围、候选、变更审批分别由同目录的 `scope.py`、`candidates.py` 和 `changes.py` 处理。 |
+| 勾选、草稿、候选审阅与面板 | [工作台组件](../apps/web/components/case-workbench.tsx) 组合 [各项交互](../apps/web/features/workbench/)。切换会话或集合时隔离旧请求，提交前等候选中范围保存成功。 |
+
 ## 开发与验收顺序
 
 1. 在干净的主线上验证无扩展启动、类型检查、单元测试和本次涉及的 P0 浏览器场景。使用隔离数据库和 Redis，按 [本地验证](../README.md#本地验证) 启动对应服务。涉及异步生成或索引时同时启动 worker 和 beat。
@@ -111,3 +119,25 @@ pnpm --dir apps/web exec playwright test --workers=1 \
 ```
 
 以上浏览器清单覆盖日常主线回归。安装示例后另跑 [示例验收脚本](../examples/enterprise/ci/check.sh)。真实模型场景需单独启用，例如 [待确认改写期间查询](../apps/web/e2e/qa-dialogue-depth.spec.ts) 的 S1，验收时检查原提案和追问目标是否保持不变。
+
+### 工作台真实模型验收
+
+[工作台专项回归](../apps/web/e2e/workbench-modular-live.spec.ts) 会注册临时账号、上传两行合成用例、写入正式集合并消耗模型额度。请先为隔离环境设置 `CASEPILOT_E2E_BASE_URL` 和 `CASEPILOT_E2E_API_URL`，确认 Web 指向同一 API。服务端和 worker 使用真实模型及文件索引服务，启动异步 worker 和 beat。以下开关只选择浏览器测试，切换运行时需同步重启相关服务。
+
+1. 启用 Codex App Server 工作台并指定模型。运行四种需求梳理与测试点确认组合，以及上传 Excel 后直接改写指定行的场景。
+
+   ```sh
+   CASEPILOT_MODULAR_LIVE=codex pnpm --dir apps/web exec playwright test \
+     e2e/workbench-modular-live.spec.ts --workers=1 --output=test-results/codex \
+     -g 'generation|Excel attachment'
+   ```
+
+2. 关闭工作台 Agent，使用普通会话，为 API 和改写 worker 配置相同的真实生成模型。验证普通修改的取消与采纳，再预览导入 Excel，修改其中一条正式用例。
+
+   ```sh
+   CASEPILOT_MODULAR_LIVE=ordinary pnpm --dir apps/web exec playwright test \
+     e2e/workbench-modular-live.spec.ts --workers=1 --output=test-results/ordinary \
+     -g 'formal case'
+   ```
+
+两组分别应通过 5 项和 2 项。对照各场景的 `receipts.json` 和截图，核对 Codex 报告的用量、改写任务的模型和阶段记录、采纳前后的集合及修订号。通过任务 ID 复核服务端的实际调用和用量。保留本地验收证据，避免提交运行产物。

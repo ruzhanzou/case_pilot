@@ -10,7 +10,7 @@ from test_workbench_bridge_integration import activate, setup
 from test_workbench_collection_handoff import reuse_semantics
 from test_workbench_reuse_journey import create_case
 
-from casepilot_api import conversations
+from casepilot_api.conversation import scope
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import CaseCollection, Conversation, ConversationOperation, GenerationJob
@@ -21,7 +21,7 @@ from casepilot_api.models import CaseCollection, Conversation, ConversationOpera
 async def test_bound_reuse_destination_needs_exact_human_confirmation(monkeypatch, kind):
     reuse_semantics(monkeypatch)
     monkeypatch.setattr(
-        conversations,
+        scope,
         "select_case_scope",
         lambda *a, **kw: SimpleNamespace(
             ids=[],

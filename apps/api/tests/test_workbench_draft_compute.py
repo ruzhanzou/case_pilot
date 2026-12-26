@@ -7,7 +7,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import activate, setup
 
-from casepilot_api import conversations
+from casepilot_api.conversation import intents, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import CaseChangeSet, ConversationOperation, GenerationJob
@@ -156,7 +156,7 @@ async def test_failed_compute_retry_and_supplement_keep_computation_not_approval
 
 @pytest.mark.asyncio
 async def test_legacy_canonical_edit_still_has_scope_confirmation(monkeypatch):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         cid, _ = await selected_case(client)
         response = await client.post(
@@ -176,9 +176,9 @@ def test_current_generation_test_object_wins_over_old_memory(monkeypatch):
     from unittest.mock import Mock
 
     fallback = Mock(side_effect=AssertionError("current object must avoid another model call"))
-    monkeypatch.setattr(conversations, "_test_object_from_memory", fallback)
+    monkeypatch.setattr(intents, "_test_object_from_memory", fallback)
     assert (
-        conversations._generation_test_object(
+        intents._generation_test_object(
             SimpleNamespace(test_object="  New payment flow  "),
             [{"role": "user", "content": "Old login flow"}],
         )
@@ -193,9 +193,9 @@ def test_missing_generation_test_object_uses_history(monkeypatch, current):
     from unittest.mock import Mock
 
     fallback = Mock(return_value="Historical target")
-    monkeypatch.setattr(conversations, "_test_object_from_memory", fallback)
+    monkeypatch.setattr(intents, "_test_object_from_memory", fallback)
     memory = [{"role": "user", "content": "Historical target"}]
-    assert conversations._generation_test_object(SimpleNamespace(test_object=current), memory) == (
+    assert intents._generation_test_object(SimpleNamespace(test_object=current), memory) == (
         "Historical target"
     )
     fallback.assert_called_once_with(memory)

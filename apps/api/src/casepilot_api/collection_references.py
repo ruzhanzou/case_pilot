@@ -401,7 +401,8 @@ def reference_context(db, account, conversation, payload):
 
 @router.get("/workspaces/{conversation_id}/reference-context")
 def get_reference_context(conversation_id: UUID, account: CurrentAccount, db: DbSession):
-    from casepilot_api.conversations import _ensure_conversation, _resolve_turn_attachments
+    from casepilot_api.conversation.access import _ensure_conversation
+    from casepilot_api.conversation.attachments import _resolve_turn_attachments
     from casepilot_api.schemas import ConversationMessageCreate
 
     conversation = _ensure_conversation(db, account.id, conversation_id)

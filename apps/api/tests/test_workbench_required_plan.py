@@ -13,7 +13,8 @@ from sqlalchemy import func, select
 from test_workbench_bridge_integration import setup
 from test_workbench_continuation_runtime import event_id, execute, run_state
 
-from casepilot_api import conversations, workbench_tools
+from casepilot_api import workbench_tools
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -57,8 +58,8 @@ class ExplicitProvider:
 
 
 def activate_explicit(monkeypatch, steps):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", True)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", True)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
     provider = ExplicitProvider(steps)
     monkeypatch.setattr(workbench_tools, "make_provider", lambda *args: provider)
     return provider
@@ -113,7 +114,7 @@ async def test_every_domain_preparation_requires_explicit_typed_plan_before_effe
         rejected = [item for item in outputs if item.get("error_code") == "plan_required"]
         assert rejected, outputs
         assert all(item.get("_receipt") is None for item in rejected)
-        assert len(provider.observations) <= conversations.settings.workbench_agent_max_turns
+        assert len(provider.observations) <= runtime.settings.workbench_agent_max_turns
         assert_no_preparation(workspace["id"], account["spaces"][0]["id"], before)
 
 

@@ -478,7 +478,7 @@ def prepare_workspace_playlist(
     db: DbSession,
 ):
     """Stage an ordered snapshot from the current formal selection, without a model call."""
-    from casepilot_api.conversations import _require_idle_conversation
+    from casepilot_api.conversation.access import _require_idle_conversation
 
     conversation = _locked_conversation(db, account, conversation_id)
     scope = {
@@ -548,7 +548,7 @@ def prepare_playlist_task(conversation_id: UUID, request: FollowupTask,
 def _prepare_playlist_task(conversation_id, request, account, db, *, followup: bool):
     from types import SimpleNamespace
 
-    from casepilot_api.conversations import _require_idle_conversation
+    from casepilot_api.conversation.access import _require_idle_conversation
 
     conversation = _locked_conversation(db, account, conversation_id)
     _require_idle_conversation(db, conversation)

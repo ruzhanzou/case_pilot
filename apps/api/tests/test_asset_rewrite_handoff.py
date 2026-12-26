@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from casepilot_api import conversations
+from casepilot_api.conversation import actions, runtime, scope
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -24,16 +24,16 @@ from casepilot_api.models import (
 async def test_asset_confirmation_hands_off_to_reviewed_modification(
     monkeypatch, explicit_targets, source_kind
 ):
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     scope_intents = []
-    resolve_scope = conversations._resolve_action_scope
+    resolve_scope = scope._resolve_action_scope
 
     def capture_scope(db, conversation, payload, intent, *args, **kwargs):
         scope_intents.append(intent)
         return resolve_scope(db, conversation, payload, intent, *args, **kwargs)
 
-    monkeypatch.setattr(conversations, "_resolve_action_scope", capture_scope)
+    monkeypatch.setattr(actions, "_resolve_action_scope", capture_scope)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def post(route, payload):
@@ -219,8 +219,8 @@ async def test_asset_confirmation_hands_off_to_reviewed_modification(
 async def test_explicit_asset_request_cancels_running_job_before_starting_followup(monkeypatch):
     from casepilot_api import generation
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     monkeypatch.setattr(generation.task_client.control, "revoke", lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
@@ -269,16 +269,16 @@ async def test_explicit_asset_request_cancels_running_job_before_starting_follow
 
 @pytest.mark.asyncio
 async def test_new_module_guard_does_not_inherit_asset_rewrite_mode(monkeypatch):
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     scope_intents = []
-    resolve_scope = conversations._resolve_action_scope
+    resolve_scope = scope._resolve_action_scope
 
     def capture_scope(db, conversation, payload, intent, *args, **kwargs):
         scope_intents.append(intent)
         return resolve_scope(db, conversation, payload, intent, *args, **kwargs)
 
-    monkeypatch.setattr(conversations, "_resolve_action_scope", capture_scope)
+    monkeypatch.setattr(actions, "_resolve_action_scope", capture_scope)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def post(route, data):

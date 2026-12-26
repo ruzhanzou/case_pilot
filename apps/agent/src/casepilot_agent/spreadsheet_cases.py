@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from casepilot_agent.reuse import HEADERS, excel_case, excel_header
+from casepilot_agent.reuse import HEADERS, excel_case, excel_header, numbered_excel_steps
 
 
 class CellCase(BaseModel):
@@ -235,9 +235,7 @@ def organize_spreadsheet_cases(blocks, provider, *, model_id="auto", concurrency
                     "原文件缺少用例名称、步骤或预期，或字段超出限制；未自动补写。"
                 )
             else:
-                # A workbook may use one checkpoint for several actions. Keep
-                # those together instead of pairing it with the wrong action.
-                parsed["steps"] = [{"action": values["steps"], "expected": values["expected"]}]
+                parsed["steps"] = numbered_excel_steps(values["steps"], values["expected"])
                 if not values["preconditions"].strip():
                     parsed["preconditions"] = ["原文件未提供前置条件"]
                     parsed["default_fields"].append("preconditions")

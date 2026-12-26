@@ -10,7 +10,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from casepilot_agent import tasks
-from casepilot_api import conversations, generation
+from casepilot_api import generation
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import Account, Space
@@ -443,8 +444,8 @@ async def scenario(kind, model, output, natural_confirmation=False):
         finally:
             if account:
                 with get_session_factory()() as db:
-                    from sqlalchemy import select
                     from casepilot_api.models import GenerationJob, GenerationJobStage
+                    from sqlalchemy import select
                     jobs = select(GenerationJob.id).where(GenerationJob.account_id == UUID(account["id"]))
                     stages = db.scalars(select(GenerationJobStage).where(
                         GenerationJobStage.generation_job_id.in_(jobs),
@@ -886,15 +887,15 @@ async def colloquial_journey(j, candidates):
 
 async def main(args):
     assert (
-        conversations.settings.agent_provider != "mock"
+        runtime.settings.agent_provider != "mock"
         and tasks.settings.provider != "mock"
     )
-    original = conversations.enqueue_task
+    original = runtime.enqueue_task
     original_generation_enqueue = generation.enqueue_task
-    conversations.enqueue_task = lambda *a, **kw: None
+    runtime.enqueue_task = lambda *a, **kw: None
     generation.enqueue_task = lambda *a, **kw: None
     try:
-        models = args.models or conversations.settings.available_agent_models
+        models = args.models or runtime.settings.available_agent_models
         specs = (
             [("model", m) for m in models]
             if args.kind == "models"
@@ -909,7 +910,7 @@ async def main(args):
         records = await asyncio.gather(*(bounded(k, m) for k, m in specs))
         return int(not all(r["passed"] for r in records))
     finally:
-        conversations.enqueue_task = original
+        runtime.enqueue_task = original
         generation.enqueue_task = original_generation_enqueue
 
 

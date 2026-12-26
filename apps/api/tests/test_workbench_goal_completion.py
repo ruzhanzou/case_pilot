@@ -8,7 +8,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from test_workbench_bridge_integration import setup
 
-from casepilot_api import conversations, workbench_tools
+from casepilot_api import workbench_tools
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import CaseCollection, WorkbenchRun
@@ -49,8 +50,8 @@ class GoalProvider:
 
 def activate(monkeypatch, steps):
     provider = GoalProvider(steps)
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", True)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", True)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     monkeypatch.setattr(workbench_tools, "make_provider", lambda *a: provider)
     return provider
 
@@ -191,7 +192,7 @@ async def test_no_goal_context_and_select_only_do_not_invent_mutations(monkeypat
 @pytest.mark.asyncio
 async def test_exhausted_existing_budget_does_not_add_goal_correction(monkeypatch):
     provider = activate(monkeypatch, [("query_collections", {"search": ""}), "read"])
-    monkeypatch.setattr(conversations.settings, "workbench_agent_max_turns", 2)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_max_turns", 2)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, _, workspace = await setup(client)
         await send(client, workspace["id"])

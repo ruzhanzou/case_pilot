@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from casepilot_api import conversations
+from casepilot_api.conversation import access, changes, mutations, scope
+from casepilot_api.conversation import candidates as conversation_candidates
 from casepilot_api.models import Account, Conversation, ConversationMessage
 from casepilot_api.models import TestCaseRevision as Revision
 from casepilot_api.schemas import ChangeSetApplyRequest
@@ -42,7 +43,7 @@ def _authorized_workspace(db, monkeypatch, change, existing=None):
         assert space_id == conversation.space_id
 
     db.get.side_effect = get
-    monkeypatch.setattr(conversations, "require_space_membership", membership)
+    monkeypatch.setattr(access, "require_space_membership", membership)
     return account, conversation
 
 
@@ -50,9 +51,9 @@ def _authorized_workspace(db, monkeypatch, change, existing=None):
 def legacy_mock_scope(monkeypatch):
     # Deterministic demo-provider contracts. Production semantics are exercised
     # by test_model_scope and real-model acceptance.
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     # These units isolate selection/revision writes. Durable transactional hooks
     # have real PostgreSQL coverage in test_workbench_approval_hooks.
     from casepilot_api import workbench_continuation
@@ -68,7 +69,7 @@ def test_conflicting_proposal_stops_waiting_for_confirmation():
     proposal = SimpleNamespace(
         id=uuid4(), status="ready", items=[{"candidate_revision_id": str(uuid4())}]
     )
-    conversations._mark_change_set_conflict(db, proposal)
+    changes._mark_change_set_conflict(db, proposal)
     assert proposal.status == "conflict"
     db.execute.assert_called_once()
     assert operation.status == "failed"
@@ -110,9 +111,9 @@ def test_unselected_case_does_not_write_revision_or_delete(monkeypatch, operatio
     )
     db = Mock()
     db.scalar.return_value = None
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change)
-    result = conversations.apply_change_set(
+    result = changes.apply_change_set(
         change.id, ChangeSetApplyRequest(accepted_fields={str(case_id): fields}), account, db
     )
     # Skill binding and completion operation lookups; no case lock.
@@ -140,7 +141,7 @@ def test_previous_generation_uses_committed_formal_cases():
         result={"candidate_ids": [str(candidate_id)], "test_case_ids": [str(formal_id)]},
     )
     db.scalars.return_value = [formal_id]
-    result = conversations._expand_conversation_targets(
+    result = scope._expand_conversation_targets(
         db,
         SimpleNamespace(
             id=conversation_id, collection_id=uuid4(), context={"phase": "maintenance"}
@@ -183,18 +184,18 @@ def test_single_discard_keeps_other_items_pending_and_retry_is_idempotent(monkey
     )
     db = Mock()
     db.scalar.return_value = operation
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change)
     request = ChangeSetApplyRequest(accepted_fields={refs[0]: []}, review_refs=[refs[0]])
-    conversations.apply_change_set(change.id, request, account, db)
+    changes.apply_change_set(change.id, request, account, db)
     assert change.status == "ready"
     assert [item["status"] for item in change.items] == ["rejected", "ready"]
     assert operation.status == "awaiting_confirmation"
     assert operation.completed_at is None
     calls = db.add.call_count
-    conversations.apply_change_set(change.id, request, account, db)
+    changes.apply_change_set(change.id, request, account, db)
     assert db.add.call_count == calls
-    conversations.apply_change_set(
+    changes.apply_change_set(
         change.id,
         ChangeSetApplyRequest(accepted_fields={refs[1]: []}, review_refs=[refs[1]]),
         account,
@@ -223,11 +224,11 @@ def test_mixed_review_ignores_unchanged_rows_but_keeps_retryable_items(
     )
     db = Mock()
     db.scalar.return_value = None
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, _ = _authorized_workspace(db, monkeypatch, change)
     refs = ["discard", "same"] if legacy_scope else ["discard"]
     request = ChangeSetApplyRequest(accepted_fields={ref: [] for ref in refs}, review_refs=refs)
-    conversations.apply_change_set(change.id, request, account, db)
+    changes.apply_change_set(change.id, request, account, db)
     assert change.status == ("ready" if retry else "applied")
     assert change.items[1]["status"] == "rejected"
     assert change.items[2] == unchanged
@@ -245,12 +246,12 @@ def test_single_review_rejects_unknown_refs(monkeypatch):
         status="ready",
         items=[{"ref": "known"}],
     )
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     db = Mock()
     db.scalar.return_value = None
     account, conversation = _authorized_workspace(db, monkeypatch, change)
     with pytest.raises(HTTPException) as error:
-        conversations.apply_change_set(
+        changes.apply_change_set(
             uuid4(),
             ChangeSetApplyRequest(review_refs=["other"]),
             account,
@@ -285,9 +286,9 @@ def test_discard_remaining_preserves_already_accepted_items(monkeypatch):
     )
     db = Mock()
     db.scalar.return_value = operation
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change)
-    result = conversations.reject_change_set(change.id, account, db)
+    result = changes.reject_change_set(change.id, account, db)
     assert result.status == "applied"
     assert [item["status"] for item in result.items] == ["applied", "rejected"]
     assert operation.status == "completed"
@@ -322,9 +323,9 @@ def test_reject_middle_change_stops_only_queued_followers(monkeypatch, followers
     db = Mock()
     db.scalar.return_value = operation
     db.execute.return_value.rowcount = followers
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, _ = _authorized_workspace(db, monkeypatch, change)
-    conversations.reject_change_set(change.id, account, db)
+    changes.reject_change_set(change.id, account, db)
     assert operation.status == "cancelled"
     statement = db.execute.call_args.args[0]
     parameters = statement.compile().params
@@ -372,7 +373,7 @@ def test_open_mutation_task_always_keeps_followups(instruction, refs):
     db = Mock()
     db.scalars.return_value = [source]
     conversation = SimpleNamespace(id=uuid4(), context={})
-    result = conversations._link_rewrite_round(db, conversation, operation, payload)
+    result = mutations._link_rewrite_round(db, conversation, operation, payload)
     assert result.source_operation_id == source.id
     assert operation.payload["task_id"] == "root"
     assert operation.payload["task_revision"] == 3
@@ -383,7 +384,7 @@ def test_closed_task_is_not_reopened_by_explicit_old_source():
     operation = SimpleNamespace(id=uuid4(), intent="CASE_MODIFY", payload={})
     payload = SimpleNamespace(source_operation_id=uuid4())
     conversation = SimpleNamespace(id=uuid4(), context={"active_mutation_task_id": None})
-    conversations._link_rewrite_round(Mock(), conversation, operation, payload)
+    mutations._link_rewrite_round(Mock(), conversation, operation, payload)
     assert operation.payload["task_id"] == str(operation.id)
     assert operation.payload["source_operation_id"] is None
     assert operation.payload["task_revision"] == 1
@@ -396,14 +397,14 @@ def test_query_does_not_replace_open_mutation_and_review_closes_it():
         context={"active_mutation_task_id": "root", "active_mutation_operation_id": "round"},
     )
     payload = SimpleNamespace()
-    conversations._link_rewrite_round(Mock(), conversation, operation, payload)
+    mutations._link_rewrite_round(Mock(), conversation, operation, payload)
     assert conversation.context["active_mutation_task_id"] == "root"
     operation = SimpleNamespace(
         id=uuid4(), conversation_id=conversation.id, payload={"task_id": "root"}, result={}
     )
     db = Mock()
     db.get.return_value = conversation
-    conversations._finish_mutation_task(db, operation)
+    mutations._finish_mutation_task(db, operation)
     assert conversation.context["active_mutation_task_id"] is None
     assert operation.result["task_closed"] is True
 
@@ -427,7 +428,7 @@ def test_candidate_rewrite_belongs_to_open_generation():
     )
     db = Mock()
     db.get.return_value = source
-    result = conversations._link_rewrite_round(db, conversation, operation, payload)
+    result = mutations._link_rewrite_round(db, conversation, operation, payload)
     assert operation.payload["task_intent"] == "CASE_GENERATE"
     assert operation.payload["task_id"] == "root"
     assert result.targets[0].kind == "previous_result"
@@ -441,7 +442,7 @@ def test_formal_query_during_candidate_review_excludes_unaccepted_candidates(mon
         id=uuid4(), collection_id=uuid4(), context={"phase": "candidate_review"}
     )
     monkeypatch.setattr(
-        conversations,
+        scope,
         "_load_scope_snapshots",
         lambda *args: [
             {"id": str(formal_id), "case_key": "FORMAL-1", "title": "正式用例", "module": "登录"}
@@ -449,7 +450,7 @@ def test_formal_query_during_candidate_review_excludes_unaccepted_candidates(mon
     )
     db = Mock()
     payload = ConversationMessageCreate(content="查询当前集合全部正式用例，只查询不修改。")
-    resolved, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_QUERY")
+    resolved, error = scope._resolve_action_scope(db, conversation, payload, "CASE_QUERY")
     assert error is None
     assert resolved.target_case_ids == [formal_id]
     assert resolved.target_candidate_snapshots == []
@@ -478,8 +479,8 @@ def test_candidate_selection_does_not_invalidate_content_revision(monkeypatch, e
     db = Mock()
     conversation = SimpleNamespace(id=candidate.conversation_id, collection_id=uuid4(), context={})
     db.scalar.side_effect = [conversation.id, candidate]
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
-    monkeypatch.setattr(conversations, "_candidate_view", lambda item: item)
+    monkeypatch.setattr(conversation_candidates, "_ensure_conversation", lambda *args: conversation)
+    monkeypatch.setattr(conversation_candidates, "_candidate_view", lambda item: item)
     payload = WorkspaceCandidateUpdate(
         base_version=3,
         included=False,
@@ -487,7 +488,7 @@ def test_candidate_selection_does_not_invalidate_content_revision(monkeypatch, e
         if edit_content
         else None,
     )
-    result = conversations.update_workspace_candidate(
+    result = conversation_candidates.update_workspace_candidate(
         candidate.id, payload, SimpleNamespace(id=uuid4()), db
     )
     assert result.version == (4 if edit_content else 3)
@@ -510,10 +511,10 @@ def test_candidate_commit_cannot_bypass_pending_ai_review(monkeypatch):
     db = Mock()
     db.scalars.return_value = [candidate]
     db.execute.return_value = [(change, None)]
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *args: conversation)
-    monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
+    monkeypatch.setattr(conversation_candidates, "_ensure_conversation", lambda *args: conversation)
+    monkeypatch.setattr(conversation_candidates, "_require_idle_conversation", lambda *args: None)
     with pytest.raises(HTTPException) as error:
-        conversations.commit_workspace_candidates(
+        conversation_candidates.commit_workspace_candidates(
             conversation.id, WorkspaceCandidateCommitRequest(
                 candidate_ids=[candidate.id], candidate_versions={candidate.id: candidate.version}
             ), SimpleNamespace(id=uuid4()), db
@@ -541,7 +542,7 @@ def test_remaining_candidate_scope_uses_current_membership(monkeypatch, count, v
     payload = ConversationMessageCreate(
         content=f"重写剩余未纳入的{quantity}候选用例，已纳入用例不得改动。"
     )
-    resolved, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    resolved, error = scope._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
     if valid:
         assert error is None
         assert [item.ref for item in resolved.target_candidate_snapshots] == ["TC-1", "TC-2"]
@@ -573,7 +574,7 @@ def test_query_then_modify_carries_candidate_references(monkeypatch):
         content="修改查询到的候选",
         targets=[ConversationTarget(kind="previous_result", source_operation_id=source.id)],
     )
-    resolved = conversations._expand_conversation_targets(db, conversation, payload)
+    resolved = scope._expand_conversation_targets(db, conversation, payload)
     assert [item.ref for item in resolved.target_candidate_snapshots] == ["TC-2"]
     assert resolved.target_case_ids == []
 
@@ -588,7 +589,7 @@ def test_abandoning_revised_task_cancels_queued_followups_from_original_request(
     )
     db = Mock()
     db.get.return_value = conversation
-    conversations._finish_mutation_task(db, operation, discard=True)
+    mutations._finish_mutation_task(db, operation, discard=True)
     statements = [call.args[0].compile() for call in db.execute.call_args_list]
     queued = next(statement for statement in statements if "queued" in statement.params.values())
     assert "root" in queued.params.values()
@@ -611,13 +612,13 @@ def test_numeric_candidate_count_does_not_narrow_the_remaining_set():
     db = Mock()
     db.scalars.return_value = candidates
     payload = ConversationMessageCreate(content="重写剩余未纳入的2条候选用例，最多3步")
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = scope._resolve_action_scope(
         db, conversation, payload, "CASE_MODIFY", "剩余未纳入的2条候选用例"
     )
     assert error is None
     assert [item.ref for item in resolved.target_candidate_snapshots] == ["2", "3"]
     payload = ConversationMessageCreate(content="修改候选 2 的步骤")
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = scope._resolve_action_scope(
         db, conversation, payload, "CASE_MODIFY", "2"
     )
     assert error is None
@@ -632,7 +633,7 @@ def test_inventory_query_includes_both_formal_and_pending_candidates(monkeypatch
         id=uuid4(), collection_id=uuid4(), context={"phase": "candidate_review"}
     )
     monkeypatch.setattr(
-        conversations,
+        scope,
         "_load_scope_snapshots",
         lambda *args: [{"id": formal_id, "case_key": "F-1", "title": "正式", "module": "创建"}],
     )
@@ -644,13 +645,13 @@ def test_inventory_query_includes_both_formal_and_pending_candidates(monkeypatch
     payload = ConversationMessageCreate(
         content="现在正式用例和待审阅候选各有多少？分别按模块列出来，只查询，不修改。"
     )
-    result, error = conversations._resolve_action_scope(
+    result, error = scope._resolve_action_scope(
         db, conversation, payload, "CASE_QUERY", "非原文范围"
     )
     assert error is None
     assert result.target_case_ids == [formal_id]
     assert [c.ref for c in result.target_candidate_snapshots] == ["C-1"]
-    summary = conversations._inventory_summary(
+    summary = scope._inventory_summary(
         [
             {"target_type": "formal", "snapshot": {"module": "创建"}},
             {"target_type": "candidate", "snapshot": {"module": "变更"}},
@@ -658,7 +659,7 @@ def test_inventory_query_includes_both_formal_and_pending_candidates(monkeypatch
         ]
     )
     assert summary == "正式用例 1 条：创建 1 条\n待审阅候选 2 条：变更 2 条"
-    assert not conversations._is_inventory_query("CASE_MODIFY", payload.content)
+    assert not scope._is_inventory_query("CASE_MODIFY", payload.content)
 
 
 def test_only_unaccepted_suggestions_are_in_rewrite_scope(monkeypatch):
@@ -692,7 +693,7 @@ def test_only_unaccepted_suggestions_are_in_rewrite_scope(monkeypatch):
         content="“预约变更”模块剩余7条未采纳建议的候选，请细化预期，刚刚采纳的3条不要再改。",
         source_operation_id=source_id,
     )
-    result, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    result, error = scope._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
     assert error is None
     assert [c.ref for c in result.target_candidate_snapshots] == [c.ref for c in candidates[3:]]
 
@@ -709,7 +710,7 @@ def test_explicit_discarded_case_is_not_replaced_by_preserved_pending_suggestion
         id=uuid4(), collection_id=uuid4(), context={"phase": "candidate_review"}
     )
     payload = ConversationMessageCreate(content="重新修改候选 TC-9，保留其他6条待审阅建议。")
-    result, error = conversations._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
+    result, error = scope._resolve_action_scope(db, conversation, payload, "CASE_MODIFY")
     assert error is None
     assert [c.ref for c in result.target_candidate_snapshots] == ["TC-9"]
     db.get.assert_not_called()
@@ -726,16 +727,16 @@ def test_topic_query_filters_within_authorized_module(monkeypatch, matches, expe
         {"id": key, "case_key": f"CASE-{i}", "title": f"场景{i}", "module": "预约查询"}
         for i, key in enumerate(ids)
     ]
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *args: snapshots)
+    monkeypatch.setattr(scope, "_load_scope_snapshots", lambda *args: snapshots)
     monkeypatch.setattr(
-        conversations,
+        scope,
         "select_query_case_ids",
         lambda *args, **kw: [str(ids[i]) if isinstance(i, int) else i for i in matches],
     )
     conversation = SimpleNamespace(
         id=uuid4(), collection_id=uuid4(), context={"phase": "maintenance"}
     )
-    result, error = conversations._resolve_action_scope(
+    result, error = scope._resolve_action_scope(
         Mock(),
         conversation,
         ConversationMessageCreate(
@@ -762,8 +763,8 @@ def test_followup_delete_uses_exact_previous_query(monkeypatch, count, expected_
         assert payload.targets[0].source_operation_id == source.id
         return payload.model_copy(update={"target_case_ids": ids})
 
-    monkeypatch.setattr(conversations, "_expand_conversation_targets", expand)
-    result, error = conversations._resolve_action_scope(
+    monkeypatch.setattr(scope, "_expand_conversation_targets", expand)
+    result, error = scope._resolve_action_scope(
         db,
         conversation,
         ConversationMessageCreate(content="删除刚才查询到的两条用例，其他用例不动。"),
@@ -781,7 +782,7 @@ def test_followup_delete_rejects_foreign_query():
 
     db = Mock()
     db.scalar.return_value = SimpleNamespace(conversation_id=uuid4())
-    _, error = conversations._resolve_action_scope(
+    _, error = scope._resolve_action_scope(
         db,
         SimpleNamespace(id=uuid4(), collection_id=uuid4()),
         ConversationMessageCreate(content="删除刚才查询到的两条用例"),
@@ -799,8 +800,8 @@ def test_followup_delete_rejects_foreign_query():
     ],
 )
 def test_inventory_query_detects_module_totals(content, expected):
-    assert conversations._is_inventory_query("CASE_QUERY", content) is expected
-    assert not conversations._is_inventory_query("CASE_DELETE", content)
+    assert scope._is_inventory_query("CASE_QUERY", content) is expected
+    assert not scope._is_inventory_query("CASE_DELETE", content)
 
 
 @pytest.mark.parametrize("status", ["awaiting_clarification", "failed"])
@@ -825,7 +826,7 @@ def test_followup_uses_last_valid_proposal_after_unsuccessful_round(status):
     if failed.related_change_set_id:
         rows[failed.related_change_set_id] = SimpleNamespace(status="failed")
     db.get.side_effect = lambda _model, key: rows[key]
-    assert conversations._rewrite_proposal_source(db, failed) is first
+    assert mutations._rewrite_proposal_source(db, failed) is first
 
 
 @pytest.mark.parametrize("status", ["applied", "rejected", "conflict", "no_changes"])
@@ -835,7 +836,7 @@ def test_followup_does_not_resurrect_older_reviewed_or_conflicting_proposals(sta
     )
     db = Mock()
     db.get.return_value = SimpleNamespace(status=status)
-    assert conversations._rewrite_proposal_source(db, source) is source
+    assert mutations._rewrite_proposal_source(db, source) is source
     assert db.get.call_count == 1
 
 
@@ -862,9 +863,9 @@ def test_unchecked_stale_case_requires_no_version_lookup(monkeypatch, target_typ
     )
     db = Mock()
     db.scalar.return_value = None
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change)
-    result = conversations.apply_change_set(
+    result = changes.apply_change_set(
         change.id, ChangeSetApplyRequest(accepted_fields={ref: []}), account, db
     )
     assert result.change_set.status == "rejected"
@@ -881,7 +882,7 @@ def test_successful_result_is_not_replaced_by_its_earlier_source(key):
         result={key: ["existing-result"]},
     )
     db = Mock()
-    assert conversations._rewrite_proposal_source(db, source) is source
+    assert mutations._rewrite_proposal_source(db, source) is source
     db.get.assert_not_called()
 
 
@@ -907,7 +908,7 @@ def test_stale_superseded_source_follows_the_current_proposal():
         status="ready" if key == current_change_id else "superseded"
     )
     db.scalar.return_value = current
-    assert conversations._rewrite_proposal_source(db, old) is current
+    assert mutations._rewrite_proposal_source(db, old) is current
 
 
 @pytest.mark.parametrize("accept", [True, False])
@@ -946,10 +947,10 @@ def test_candidate_delete_is_reviewed_and_idempotent(monkeypatch, accept):
         },
     )
     db.get.return_value = conversation
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change, existing=conversation)
     request = ChangeSetApplyRequest(accepted_fields={ref: ["delete"] if accept else []})
-    conversations.apply_change_set(change.id, request, account, db)
+    changes.apply_change_set(change.id, request, account, db)
     assert candidate.status == ("discarded" if accept else "candidate")
     assert candidate.version == (4 if accept else 3)
     assert candidate.snapshot == {"title": "Keep snapshot"}
@@ -957,7 +958,7 @@ def test_candidate_delete_is_reviewed_and_idempotent(monkeypatch, accept):
         assert conversation.context["selected_targets"] == []
         assert conversation.context["selected_case_id"] == ""
     calls = db.add.call_count
-    conversations.apply_change_set(change.id, request, account, db)
+    changes.apply_change_set(change.id, request, account, db)
     assert db.add.call_count == calls
 
 
@@ -984,12 +985,12 @@ def test_candidate_delete_conflict_prevents_any_write(monkeypatch):
     db.scalar.side_effect = lambda query: (
         None if "conversation_operations" in str(query) else candidate
     )
-    monkeypatch.setattr(conversations, "_ensure_change_set", lambda *args: change)
+    monkeypatch.setattr(changes, "_ensure_change_set", lambda *args: change)
     account, conversation = _authorized_workspace(db, monkeypatch, change)
     conflict = Mock()
-    monkeypatch.setattr(conversations, "_mark_change_set_conflict", conflict)
+    monkeypatch.setattr(changes, "_mark_change_set_conflict", conflict)
     with pytest.raises(HTTPException) as error:
-        conversations.apply_change_set(change.id, ChangeSetApplyRequest(), account, db)
+        changes.apply_change_set(change.id, ChangeSetApplyRequest(), account, db)
     assert error.value.detail == "candidate_changed"
     assert candidate.status == "candidate"
     db.add.assert_not_called()

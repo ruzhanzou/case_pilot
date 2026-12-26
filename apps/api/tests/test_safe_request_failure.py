@@ -5,7 +5,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-from casepilot_api import conversations
+from casepilot_api.conversation import inbox, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.failure_diagnostics import failure_diagnostic
 from casepilot_api.main import app, settings
@@ -30,7 +30,7 @@ def test_failure_projection_drops_unknown_context_and_exception_content():
 async def test_unhandled_submission_failure_is_correlated_and_atomic_then_replayable(
     monkeypatch, caplog,
 ):
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *args, **kwargs: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         user = (await client.post("/api/v1/auth/register", json={
             "email": f"safe-failure-{uuid4().hex}@casepilot.test",
@@ -47,13 +47,13 @@ async def test_unhandled_submission_failure_is_correlated_and_atomic_then_replay
         url = f"/api/v1/conversations/{cid}/messages"
         payload = {"content": "生成1条登录测试用例", "intent_override": "CASE_GENERATE",
                    "client_request_id": str(uuid4())}
-        original = conversations._send_message
+        original = inbox._send_message
 
         def fail_after_preparation(*args):
             original(*args)
             raise RuntimeError("PRIVATE_HEADER SQL_PARAMETERS SECRET")
 
-        monkeypatch.setattr(conversations, "_send_message", fail_after_preparation)
+        monkeypatch.setattr(inbox, "_send_message", fail_after_preparation)
         origin = settings.allowed_web_origins[0]
         response = await client.post(
             url, json=payload, headers={"X-Request-ID": "PRIVATE", "Origin": origin},
@@ -78,7 +78,7 @@ async def test_unhandled_submission_failure_is_correlated_and_atomic_then_replay
                     model.conversation_id == cid)) == 0
             assert db.scalar(select(func.count()).select_from(GenerationJob).where(
                 GenerationJob.collection_id == UUID(collection["id"]))) == 0
-        monkeypatch.setattr(conversations, "_send_message", original)
+        monkeypatch.setattr(inbox, "_send_message", original)
         retry = await client.post(url, json=payload)
         assert retry.status_code == 202
         replay = await client.post(url, json=payload)

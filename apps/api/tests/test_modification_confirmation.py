@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from casepilot_api import conversations
+from casepilot_api.conversation import rewrite, runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import ConversationOperation, GenerationJob
@@ -27,7 +27,7 @@ async def test_confirmation_rejects_bypass_and_refreshes_changed_assets(
 ):
     dispatched = []
     monkeypatch.setattr(
-        conversations, "enqueue_task", lambda *args, **kwargs: dispatched.append(args)
+        runtime, "enqueue_task", lambda *args, **kwargs: dispatched.append(args)
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         registration = await client.post(
@@ -139,15 +139,15 @@ def test_confirmation_compares_assets_instead_of_selector_representation():
             {"kind": "case", "case_ids": list(reversed(ids)), "candidate_refs": ["candidate-one"]},
         ],
     )
-    assert conversations._same_confirmation_targets(operation, same)
+    assert rewrite._same_confirmation_targets(operation, same)
     changed = same.model_copy(update={"targets": []})
-    assert conversations._same_confirmation_targets(operation, changed)
+    assert rewrite._same_confirmation_targets(operation, changed)
     for targets in [
         [{"kind": "case", "case_ids": ids[:1], "candidate_refs": ["candidate-one"]}],
         [{"kind": "case", "case_ids": [*ids, uuid4()], "candidate_refs": ["candidate-one"]}],
         [{"kind": "case", "case_ids": ids}],
     ]:
-        assert not conversations._same_confirmation_targets(
+        assert not rewrite._same_confirmation_targets(
             operation,
             ConversationOperationResumeRequest(content="确认", targets=targets),
         )
@@ -155,7 +155,7 @@ def test_confirmation_compares_assets_instead_of_selector_representation():
 
 def test_recover_polluted_instruction_preserves_actual_supplements():
     assert (
-        conversations._without_confirmation_supplements(
+        rewrite._without_confirmation_supplements(
             "改写多端模块用例\n补充说明：确认\n补充说明：步骤更清晰\n补充说明：确认！"
         )
         == "改写多端模块用例\n补充说明：步骤更清晰"
@@ -168,7 +168,7 @@ async def test_changed_selection_is_previewed_and_old_confirmation_pollution_is_
 ):
     dispatched = []
     monkeypatch.setattr(
-        conversations, "enqueue_task", lambda *args, **kwargs: dispatched.append(args)
+        runtime, "enqueue_task", lambda *args, **kwargs: dispatched.append(args)
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         registration = await client.post(

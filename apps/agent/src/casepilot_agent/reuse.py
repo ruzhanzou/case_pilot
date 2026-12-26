@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 from pydantic_core import PydanticCustomError
 
 from casepilot_agent.contracts import (
+    MAX_CASE_STEPS,
     RequirementAnalysis,
     RewriteCaseDraft,
     SourceRef,
@@ -106,6 +107,22 @@ def excel_header(values):
         for key, names in HEADERS.items()
     }
     return mapping if all(mapping[k] is not None for k in ("title", "steps", "expected")) else None
+
+
+def numbered_excel_steps(action: str, expected: str) -> list[dict[str, str]]:
+    """Keep shared checkpoints intact unless both cells explicitly pair every line."""
+    actions = [line.strip() for line in action.splitlines() if line.strip()]
+    checks = [line.strip() for line in expected.splitlines() if line.strip()]
+    if 1 < len(actions) == len(checks) <= MAX_CASE_STEPS and all(
+        re.match(rf"^{index}[.)、]\s*\S", text)
+        for column in (actions, checks)
+        for index, text in enumerate(column, 1)
+    ):
+        return [
+            {"action": step, "expected": check}
+            for step, check in zip(actions, checks, strict=True)
+        ]
+    return [{"action": action, "expected": expected}]
 
 
 def excel_case(values, mapping, row):

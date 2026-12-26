@@ -96,7 +96,7 @@ def test_empty_module_creates_a_persisted_module_without_starting_generation(mon
     # This unit double isolates legacy routing; real reference authorization has PG tests.
     monkeypatch.setattr(collection_references, "merge_references", lambda db, c, p: p)
 
-    from casepilot_api import conversations
+    from casepilot_api.conversation import actions
     from casepilot_api.schemas import ConversationMessageCreate, MindMapNote
 
     conversation = SimpleNamespace(id=uuid4(), collection_id=uuid4())
@@ -105,10 +105,10 @@ def test_empty_module_creates_a_persisted_module_without_starting_generation(mon
     db = Mock()
     db.get.return_value = operation
     monkeypatch.setattr(
-        conversations, "_collection_gate", lambda *args, resolved_collection=None: None
+        actions, "_collection_gate", lambda *args, resolved_collection=None: None
     )
-    monkeypatch.setattr(conversations, "ensure_collection", lambda *args: collection)
-    message, action, job = conversations._start_action(
+    monkeypatch.setattr(actions, "ensure_collection", lambda *args: collection)
+    message, action, job = actions._start_action(
         db,
         SimpleNamespace(id=uuid4()),
         conversation,

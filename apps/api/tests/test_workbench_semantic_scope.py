@@ -7,8 +7,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import activate, setup
 
-from casepilot_api import conversations
 from casepilot_api.agent_router import CaseScopeDecision
+from casepilot_api.conversation import runtime, scope
 from casepilot_api.main import app
 from casepilot_api.workbench_agent import FinalAnswer, ModelTurn
 
@@ -41,7 +41,7 @@ async def test_chat_rewrite_narrows_scope_and_preserves_others(monkeypatch, inst
             return first_call(messages, tools, instructions)
 
         provider.complete = clarify_after_tool
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     observations = []
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, collection, conversation = await setup(client)
@@ -82,7 +82,7 @@ async def test_chat_rewrite_narrows_scope_and_preserves_others(monkeypatch, inst
                 requested_count=None,
             )
 
-        monkeypatch.setattr(conversations, "select_case_scope", select_scope)
+        monkeypatch.setattr(scope, "select_case_scope", select_scope)
         response = await client.post(
             f"/api/v1/conversations/{cid}/messages",
             json={

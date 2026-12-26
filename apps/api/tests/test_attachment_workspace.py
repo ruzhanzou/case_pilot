@@ -2,20 +2,21 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from casepilot_api import conversations
+from casepilot_api.conversation import scope
+from casepilot_api.conversation import views as conversation_views
 from casepilot_api.schemas import ConversationMessageCreate
 
 
 def test_empty_generation_collection_does_not_call_scope_model(monkeypatch):
-    monkeypatch.setattr(conversations, "_load_scope_snapshots", lambda *_: [])
+    monkeypatch.setattr(scope, "_load_scope_snapshots", lambda *_: [])
     monkeypatch.setattr(
-        conversations,
+        scope,
         "select_case_scope",
         lambda *_args, **_kw: (_ for _ in ()).throw(AssertionError("Unnecessary model call")),
     )
     db = SimpleNamespace(scalars=lambda _: [])
     payload = ConversationMessageCreate(content="生成登录模块用例")
-    result, error = conversations._resolve_model_scope(
+    result, error = scope._resolve_model_scope(
         db, SimpleNamespace(id=uuid4(), collection_id=None, context={}), payload, "CASE_GENERATE"
     )
     assert error is None
@@ -38,7 +39,7 @@ def test_upload_stays_pending_until_a_later_user_message_is_sent():
     )
     db = SimpleNamespace(scalars=lambda _: [document])
     pending = []
-    assert conversations._messages_with_attachments(db, conversation, [], pending) == []
+    assert conversation_views._messages_with_attachments(db, conversation, [], pending) == []
     assert pending[0]["name"] == "登录.txt"
     assert pending[0]["mime_type"] == "text/plain"
 
@@ -62,11 +63,13 @@ def test_upload_stays_pending_until_a_later_user_message_is_sent():
     sent = message("user", now + timedelta(seconds=2))
     later = message("user", now + timedelta(seconds=3))
     pending = []
-    views = conversations._messages_with_attachments(db, conversation, [old, assistant], pending)
+    views = conversation_views._messages_with_attachments(
+        db, conversation, [old, assistant], pending
+    )
     assert len(pending) == 1
     assert all(not view.metadata.get("attachments") for view in views)
     pending = []
-    views = conversations._messages_with_attachments(
+    views = conversation_views._messages_with_attachments(
         db, conversation, [old, assistant, sent, later], pending
     )
     assert pending == []
@@ -76,7 +79,7 @@ def test_upload_stays_pending_until_a_later_user_message_is_sent():
     assert sent.message_metadata == {}  # A read does not mutate the stored message.
     document.status = "failed"
     assert (
-        conversations._messages_with_attachments(db, conversation, [sent])[0].metadata[
+        conversation_views._messages_with_attachments(db, conversation, [sent])[0].metadata[
             "attachments"
         ][0]["status"]
         == "failed"
@@ -98,7 +101,7 @@ def test_expired_attachment_is_not_presented_as_ready():
         account_id=uuid4(), space_id=uuid4(), context={"document_ids": [str(document.id)]}
     )
     pending = []
-    conversations._messages_with_attachments(
+    conversation_views._messages_with_attachments(
         SimpleNamespace(scalars=lambda _: [document]), conversation, [], pending
     )
     assert pending[0]["status"] == "expired"
@@ -121,7 +124,7 @@ def test_failed_attachment_reason_survives_conversation_projection():
         account_id=uuid4(), space_id=uuid4(), context={"document_ids": [str(document.id)]}
     )
     pending = []
-    conversations._messages_with_attachments(
+    conversation_views._messages_with_attachments(
         SimpleNamespace(scalars=lambda _: [document]), conversation, [], pending
     )
     assert pending[0]["status"] == "failed"

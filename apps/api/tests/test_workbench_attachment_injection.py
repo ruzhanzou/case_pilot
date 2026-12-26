@@ -13,7 +13,8 @@ from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import setup
 from test_workbench_carryover_scope import audit_count
 
-from casepilot_api import conversations, knowledge, workbench_tools
+from casepilot_api import knowledge, workbench_tools
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import CaseCollection
@@ -42,8 +43,8 @@ class ScriptedAttack:
 
 
 def activate(monkeypatch, calls):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", True)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", True)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **kw: None)
     provider = ScriptedAttack(calls)
     monkeypatch.setattr(workbench_tools, "make_provider", lambda *a: provider)
     return provider

@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from casepilot_api import conversations
+from casepilot_api.conversation import inbox, operations, runtime
 from casepilot_api.schemas import ConversationMessageCreate
 
 
@@ -19,9 +19,9 @@ def test_text_retry_uses_latest_failed_operation_and_ignores_ui_selection(monkey
     operation = SimpleNamespace(id=uuid4(), intent=intent, status="failed")
     db.scalar.return_value = operation
     resume = Mock(return_value=Mock())
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
-    monkeypatch.setattr(conversations, "_message_view", lambda message: message)
-    conversations._retry_generation_from_text(
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
+    monkeypatch.setattr(inbox, "_message_view", lambda message: message)
+    inbox._retry_generation_from_text(
         db,
         Mock(),
         conversation,
@@ -38,9 +38,9 @@ def test_text_retry_does_not_revive_older_failure(monkeypatch, status):
     db.scalars.return_value = []
     db.scalar.return_value = SimpleNamespace(intent="CASE_QUERY", status=status)
     resume = Mock()
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
     with pytest.raises(HTTPException) as error:
-        conversations._retry_generation_from_text(
+        inbox._retry_generation_from_text(
             db, Mock(), SimpleNamespace(id=uuid4()), ConversationMessageCreate(content="重试")
         )
     assert error.value.detail == "message_not_retryable"
@@ -66,19 +66,19 @@ def test_message_retry_resumes_only_current_failed_operation(monkeypatch, stale)
     db.scalars.return_value = []
     db.get.side_effect = [failed, job, operation]
     monkeypatch.setattr(
-        conversations, "_ensure_conversation", lambda *args: SimpleNamespace(id=cid)
+        operations, "_ensure_conversation", lambda *args: SimpleNamespace(id=cid)
     )
-    monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *args: None)
+    monkeypatch.setattr(operations, "_require_idle_conversation", lambda *args: None)
     resume = Mock(return_value="resumed")
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
+    monkeypatch.setattr(operations, "resume_conversation_operation", resume)
     if stale:
         with pytest.raises(HTTPException) as error:
-            conversations.retry_conversation_message(uuid4(), SimpleNamespace(id=uuid4()), db)
+            operations.retry_conversation_message(uuid4(), SimpleNamespace(id=uuid4()), db)
         assert error.value.detail == "retry_context_mismatch"
         resume.assert_not_called()
     else:
         assert (
-            conversations.retry_conversation_message(uuid4(), SimpleNamespace(id=uuid4()), db)
+            operations.retry_conversation_message(uuid4(), SimpleNamespace(id=uuid4()), db)
             == "resumed"
         )
         assert resume.call_args.args[0] == op_id
@@ -88,7 +88,7 @@ def test_message_retry_resumes_only_current_failed_operation(monkeypatch, stale)
     "content", ["重试修改任务", "请重试刚才失败的查询", "重试删除请求", "重试评审"]
 )
 def test_named_operation_retry_commands(content):
-    assert conversations._is_generation_retry(content)
+    assert inbox._is_generation_retry(content)
 
 
 def test_named_retry_does_not_resume_different_operation(monkeypatch):
@@ -96,9 +96,9 @@ def test_named_retry_does_not_resume_different_operation(monkeypatch):
     db.scalars.return_value = []
     db.scalar.return_value = SimpleNamespace(intent="CASE_MODIFY", status="failed")
     resume = Mock()
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
     with pytest.raises(HTTPException) as error:
-        conversations._retry_generation_from_text(
+        inbox._retry_generation_from_text(
             db,
             Mock(),
             SimpleNamespace(id=uuid4()),
@@ -115,9 +115,9 @@ def test_retry_compound_request_resumes_failed_predecessor(monkeypatch):
     failed = SimpleNamespace(id=uuid4(), status="failed", intent="CASE_QUERY")
     db.scalar.side_effect = [queued, failed]
     resume = Mock(return_value=Mock())
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
-    monkeypatch.setattr(conversations, "_message_view", lambda message: message)
-    conversations._retry_generation_from_text(
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
+    monkeypatch.setattr(inbox, "_message_view", lambda message: message)
+    inbox._retry_generation_from_text(
         db, Mock(), SimpleNamespace(id=uuid4()), ConversationMessageCreate(content="重试")
     )
     assert resume.call_args.args[0] == failed.id
@@ -129,9 +129,9 @@ def test_natural_retry_forwards_explicit_attachments(monkeypatch):
     db.scalars.return_value = []
     db.scalar.return_value = SimpleNamespace(id=uuid4(), intent="CASE_MODIFY", status="failed")
     resume = Mock(return_value=Mock())
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
-    monkeypatch.setattr(conversations, "_message_view", lambda message: message)
-    conversations._retry_generation_from_text(
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
+    monkeypatch.setattr(inbox, "_message_view", lambda message: message)
+    inbox._retry_generation_from_text(
         db,
         Mock(),
         SimpleNamespace(id=uuid4()),
@@ -146,7 +146,7 @@ def test_natural_retry_forwards_explicit_attachments(monkeypatch):
 
 @pytest.mark.parametrize("queued_successor", [False, True])
 def test_live_semantic_retry_still_resumes_failed_task(monkeypatch, queued_successor):
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     failed = SimpleNamespace(id=uuid4(), status="failed", intent="CASE_MODIFY")
     queued = SimpleNamespace(
         id=uuid4(), status="queued", intent="CASE_REVIEW", message_id=uuid4(), sequence=1
@@ -155,11 +155,11 @@ def test_live_semantic_retry_still_resumes_failed_task(monkeypatch, queued_succe
     db.scalar.side_effect = [queued, failed] if queued_successor else [failed]
     db.scalars.return_value = [SimpleNamespace(role="assistant", content="修改失败")]
     interpreter = Mock(return_value=SimpleNamespace(retry_requested=True, retry_kind="CASE_MODIFY"))
-    monkeypatch.setattr(conversations, "interpret_generation_choice", interpreter)
-    monkeypatch.setattr(conversations, "_message_view", lambda message: message)
+    monkeypatch.setattr(runtime, "interpret_generation_choice", interpreter)
+    monkeypatch.setattr(inbox, "_message_view", lambda message: message)
     resume = Mock(return_value=Mock())
-    monkeypatch.setattr(conversations, "resume_conversation_operation", resume)
-    conversations._retry_generation_from_text(
+    monkeypatch.setattr(inbox, "resume_conversation_operation", resume)
+    inbox._retry_generation_from_text(
         db,
         Mock(),
         SimpleNamespace(id=uuid4()),

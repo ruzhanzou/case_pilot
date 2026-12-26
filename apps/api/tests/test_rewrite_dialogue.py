@@ -7,7 +7,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete
 
-from casepilot_api import conversations
+from casepilot_api.conversation import actions, collections, inbox, intents, runtime, scope
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import Account, ConversationOperation, GenerationJob, Space
@@ -17,8 +17,8 @@ from casepilot_api.rewrite_dialogue import RewriteReply
 @pytest.fixture
 async def draft(monkeypatch):
     dispatched = []
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: dispatched.append(a))
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: dispatched.append(a))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         registration = await client.post(
             "/api/v1/auth/register",
@@ -77,9 +77,9 @@ async def test_requirement_variants_keep_scope_and_do_not_execute(
 ):
     client, workspace, oid, cases, dispatched = draft
     interpreter = Mock(return_value=RewriteReply(action="update", requirements=requirements))
-    monkeypatch.setattr(conversations, "interpret_rewrite_reply", interpreter)
+    monkeypatch.setattr(runtime, "interpret_rewrite_reply", interpreter)
     selector = Mock(side_effect=AssertionError("unchanged scope must not be reselected"))
-    monkeypatch.setattr(conversations, "_resolve_action_scope", selector)
+    monkeypatch.setattr(actions, "_resolve_action_scope", selector)
     resume = f"/api/v1/conversation-operations/{oid}/resume"
     result = await client.post(resume, json={"content": text})
     assert result.status_code == 202, result.text
@@ -107,7 +107,7 @@ async def test_requirement_variants_keep_scope_and_do_not_execute(
 async def test_scope_update_replaces_previous_membership(draft, monkeypatch):
     client, _, oid, cases, dispatched = draft
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(
             action="update",
@@ -140,7 +140,7 @@ async def test_scope_update_replaces_previous_membership(draft, monkeypatch):
 async def test_ambiguous_input_invalidates_confirmation(draft, monkeypatch, reply):
     client, _, oid, _, dispatched = draft
     interpreter = Mock(return_value=reply)
-    monkeypatch.setattr(conversations, "interpret_rewrite_reply", interpreter)
+    monkeypatch.setattr(runtime, "interpret_rewrite_reply", interpreter)
     resume = f"/api/v1/conversation-operations/{oid}/resume"
     result = await client.post(resume, json={"content": "不对，还有其他的"})
     assert result.status_code == 202
@@ -160,10 +160,10 @@ async def test_explicit_stop_cancels_existing_draft_without_dispatch(draft, monk
 
     client, workspace, oid, cases, dispatched = draft
     content = "这次修改全部取消，不用继续了。"
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *a: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(inbox, "_retry_generation_from_text", lambda *a: None)
     monkeypatch.setattr(
-        conversations,
+        inbox,
         "plan_intents",
         lambda *a, **k: IntentPlanDraft(
             operations=[
@@ -179,7 +179,7 @@ async def test_explicit_stop_cancels_existing_draft_without_dispatch(draft, monk
         ),
     )
     monkeypatch.setattr(
-        conversations, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="cancel")
+        runtime, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="cancel")
     )
     payload = {"content": content}
     if entry == "idempotent_message":
@@ -209,9 +209,9 @@ async def test_scope_question_is_resolved_from_catalog_before_asking_user(draft,
     from casepilot_api.models import Conversation, ConversationMessage
     from casepilot_api.schemas import ConversationMessageCreate
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     selector = Mock(side_effect=lambda db, c, payload, *a: (payload, None))
-    monkeypatch.setattr(conversations, "_resolve_action_scope", selector)
+    monkeypatch.setattr(actions, "_resolve_action_scope", selector)
     with get_session_factory()() as db:
         operation = db.get(ConversationOperation, UUID(oid))
         operation.payload = {
@@ -226,7 +226,7 @@ async def test_scope_question_is_resolved_from_catalog_before_asking_user(draft,
         conversation = db.get(Conversation, UUID(workspace))
         user = db.get(ConversationMessage, operation.message_id)
         account = db.get(Account, conversation.account_id)
-        assistant, action, task = conversations._start_action(
+        assistant, action, task = actions._start_action(
             db,
             account,
             conversation,
@@ -327,7 +327,7 @@ async def test_missing_direction_is_resolved_by_followup_without_asking_again(dr
     assert not started.json()["assistant_message"]["metadata"].get("modification_confirmation")
     new_oid = started.json()["operation_plan"]["operations"][0]["id"]
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(
             action="update",
@@ -381,7 +381,7 @@ async def test_direction_question_persists_inferred_scope_before_short_reply(dra
             None,
         )
     )
-    monkeypatch.setattr(conversations, "_resolve_action_scope", selector)
+    monkeypatch.setattr(actions, "_resolve_action_scope", selector)
     with get_session_factory()() as db:
         operation = db.get(ConversationOperation, UUID(oid))
         operation.target = {"resolved": False, "case_ids": [], "candidate_refs": []}
@@ -395,7 +395,7 @@ async def test_direction_question_persists_inferred_scope_before_short_reply(dra
         }
         conversation = db.get(Conversation, UUID(workspace))
         user = db.get(ConversationMessage, operation.message_id)
-        assistant, _, task = conversations._start_action(
+        assistant, _, task = actions._start_action(
             db,
             db.get(Account, conversation.account_id),
             conversation,
@@ -415,7 +415,7 @@ async def test_direction_question_persists_inferred_scope_before_short_reply(dra
     assert restored["context"]["selected_targets"][0]["target"]["case_ids"] == [cases[0]["id"]]
     selector.side_effect = AssertionError("A direction-only reply must retain resolved scope")
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(action="update", requirements="丰富操作细节，保留原预期结果"),
     )
@@ -459,7 +459,7 @@ async def test_selection_is_saved_while_waiting_for_direction(draft, monkeypatch
     assert selected.json()["assistant_message"]["target_case_ids"] == [cases[1]["id"]]
     assert not selected.json()["assistant_message"]["metadata"].get("modification_confirmation")
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(action="update", requirements="丰富操作细节"),
     )
@@ -488,12 +488,12 @@ async def test_unresolved_scope_never_dispatches_and_retains_answered_direction(
         }
         db.commit()
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(action="update", requirements="丰富操作细节"),
     )
     monkeypatch.setattr(
-        conversations, "_resolve_action_scope", lambda db, c, p, *a: (p, "请选择要修改的用例。")
+        actions, "_resolve_action_scope", lambda db, c, p, *a: (p, "请选择要修改的用例。")
     )
     resume = f"/api/v1/conversation-operations/{oid}/resume"
     result = await client.post(resume, json={"content": "操作细节"})
@@ -533,7 +533,7 @@ async def test_legacy_pending_task_recovers_original_explicit_targets(draft, mon
         }
         db.commit()
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(action="update", requirements="丰富操作细节"),
     )
@@ -550,14 +550,14 @@ async def test_legacy_pending_task_recovers_original_explicit_targets(draft, mon
 async def test_failed_scope_persists_clarification_and_blocks_confirmation(draft, monkeypatch):
     client, workspace, oid, cases, dispatched = draft
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(
             action="update", scope_action="replace", scope_instruction="只改三条"
         ),
     )
     monkeypatch.setattr(
-        conversations,
+        actions,
         "_resolve_action_scope",
         lambda db, conv, payload, *a, **k: (payload, "数量不一致"),
     )
@@ -571,7 +571,7 @@ async def test_failed_scope_persists_clarification_and_blocks_confirmation(draft
     assert state["clarification"] == "数量不一致"
     assert not operation["payload"]["modification_confirmation"]
     monkeypatch.setattr(
-        conversations, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="confirm")
+        runtime, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="confirm")
     )
     response = await client.post(endpoint, json={"content": "确认"})
     assert response.status_code == 202
@@ -606,8 +606,8 @@ async def test_routing_outage_preserves_draft_and_retries_without_new_task(
     from casepilot_api.agent_router import IntentOperationDraft, IntentPlanDraft
 
     client, workspace, oid, cases, dispatched = draft
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *a: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(inbox, "_retry_generation_from_text", lambda *a: None)
     content = "优先级改成P2，其他字段不变"
     planner = Mock(
         return_value=IntentPlanDraft(
@@ -622,13 +622,13 @@ async def test_routing_outage_preserves_draft_and_retries_without_new_task(
             ]
         )
     )
-    monkeypatch.setattr(conversations, "plan_intents", planner)
+    monkeypatch.setattr(inbox, "plan_intents", planner)
     if failure == "connection":
         import httpx
         from openai import APIConnectionError
 
         monkeypatch.setattr(
-            conversations,
+            inbox,
             "_retry_generation_from_text",
             Mock(
                 side_effect=APIConnectionError(
@@ -648,7 +648,7 @@ async def test_routing_outage_preserves_draft_and_retries_without_new_task(
     assert after["messages"] == before["messages"]
     assert not dispatched
 
-    monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *a: None)
+    monkeypatch.setattr(inbox, "_retry_generation_from_text", lambda *a: None)
     planner.return_value = IntentPlanDraft(
         operations=[
             IntentOperationDraft(
@@ -661,7 +661,7 @@ async def test_routing_outage_preserves_draft_and_retries_without_new_task(
         ]
     )
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: RewriteReply(
             action="update",
@@ -684,11 +684,11 @@ async def test_confirmed_rewrite_does_not_repeat_collection_or_generation_models
 ):
     client, workspace, oid, cases, dispatched = draft
     infer = Mock(side_effect=AssertionError("rewrite must not infer a generation test object"))
-    monkeypatch.setattr(conversations, "_test_object_from_memory", infer)
+    monkeypatch.setattr(intents, "_test_object_from_memory", infer)
     collection = Mock(side_effect=AssertionError("confirmed scope must not be reinterpreted"))
-    monkeypatch.setattr(conversations, "_collection_candidates", collection)
+    monkeypatch.setattr(collections, "_collection_candidates", collection)
     monkeypatch.setattr(
-        conversations, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="confirm")
+        runtime, "interpret_rewrite_reply", lambda *a, **k: RewriteReply(action="confirm")
     )
     response = await client.post(f"/api/v1/conversation-operations/{oid}/resume", json=confirmation)
     assert response.status_code == 202, response.text
@@ -718,11 +718,11 @@ async def test_interpretation_outage_keeps_preview_and_retry_updates_same_draft(
     from casepilot_api.agent_router import CaseScopeDecision, IntentOperationDraft, IntentPlanDraft
 
     client, workspace, oid, cases, dispatched = draft
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *a: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(inbox, "_retry_generation_from_text", lambda *a: None)
     content = "只改第一条，优先级改为P2，其他字段不变"
     monkeypatch.setattr(
-        conversations,
+        inbox,
         "plan_intents",
         lambda *a, **k: IntentPlanDraft(
             operations=[
@@ -750,8 +750,8 @@ async def test_interpretation_outage_keeps_preview_and_retry_updates_same_draft(
             requested_count=1,
         )
     )
-    monkeypatch.setattr(conversations, "interpret_rewrite_reply", reply)
-    monkeypatch.setattr(conversations, "select_case_scope", selector)
+    monkeypatch.setattr(runtime, "interpret_rewrite_reply", reply)
+    monkeypatch.setattr(scope, "select_case_scope", selector)
     broken = reply if stage == "reply" else selector
     request = httpx.Request("POST", "https://model.invalid")
     broken.side_effect = {
@@ -806,11 +806,11 @@ async def test_new_query_scope_outage_does_not_persist_a_spurious_task(
     from casepilot_api.agent_router import CaseScopeDecision, IntentOperationDraft, IntentPlanDraft
 
     client, workspace, oid, cases, dispatched = draft
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
-    monkeypatch.setattr(conversations, "_retry_generation_from_text", lambda *a: None)
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(inbox, "_retry_generation_from_text", lambda *a: None)
     content = "先查询登录模块，原修改不要执行"
     monkeypatch.setattr(
-        conversations,
+        inbox,
         "plan_intents",
         lambda *a, **k: IntentPlanDraft(
             operations=[
@@ -819,7 +819,7 @@ async def test_new_query_scope_outage_does_not_persist_a_spurious_task(
         ),
     )
     selector = Mock(side_effect=TimeoutError("scope unavailable"))
-    monkeypatch.setattr(conversations, "select_case_scope", selector)
+    monkeypatch.setattr(scope, "select_case_scope", selector)
     endpoint = f"/api/v1/conversations/{workspace}/messages"
     payload = {"content": content}
     if idempotent:
@@ -1037,14 +1037,14 @@ async def test_combined_collection_decision_skips_second_model_and_still_blocks_
     other = (
         await client.post(f"/api/v1/spaces/{space}/collections", json={"name": "其他集合"})
     ).json()
-    monkeypatch.setattr(conversations.settings, "agent_provider", "openai_compatible")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
     monkeypatch.setattr(
-        conversations,
+        collections,
         "_collection_candidates",
         Mock(side_effect=AssertionError("duplicate collection inference")),
     )
     monkeypatch.setattr(
-        conversations,
+        runtime,
         "interpret_rewrite_reply",
         lambda *a, **k: CollectionAwareRewriteReply(
             action="update",

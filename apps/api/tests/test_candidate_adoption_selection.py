@@ -8,7 +8,7 @@ from casepilot_agent import tasks
 from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import setup
 
-from casepilot_api import conversations
+from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import ConversationOperation
@@ -17,8 +17,8 @@ from casepilot_api.models import ConversationOperation
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["selected", "cleared", "partial"])
 async def test_generated_drafts_survive_changes_to_rewrite_selection(monkeypatch, mode):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         _, collection, thread = await setup(client)
         url = f"/api/v1/conversations/{thread['id']}"
@@ -96,8 +96,8 @@ async def test_generated_drafts_survive_changes_to_rewrite_selection(monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [True, False])
 async def test_simple_request_goes_directly_to_candidate_review(monkeypatch, bound):
-    monkeypatch.setattr(conversations.settings, "workbench_agent_enabled", False)
-    monkeypatch.setattr(conversations, "enqueue_task", lambda *a, **k: None)
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         account, collection, thread = await setup(client)
         models = await client.get("/api/v1/generation-models")

@@ -229,7 +229,7 @@ class WorkbenchSources:
 
         from sqlalchemy import or_
 
-        from casepilot_api.conversations import _resolve_turn_attachments
+        from casepilot_api.conversation.attachments import _resolve_turn_attachments
         from casepilot_api.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
         from casepilot_api.schemas import ConversationMessageCreate
 

@@ -316,7 +316,7 @@ def confirm_preview(db, account, conversation, message_id, confirmation, *, dire
     from casepilot_api.case_management import ensure_collection
     from casepilot_api.codex_workbench_drafts import CodexCaseDrafts
     from casepilot_api.config import get_settings
-    from casepilot_api.conversations import _new_assistant_message
+    from casepilot_api.conversation.messages import _new_assistant_message
     from casepilot_api.workbench_tools import WorkbenchTools
 
     message = _preview_message(db, conversation, message_id)

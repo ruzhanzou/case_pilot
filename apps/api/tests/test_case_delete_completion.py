@@ -12,8 +12,8 @@ from test_workbench_collection_durable_harness import isolated_outbox_db  # noqa
 from test_workbench_continuation_scope import selected_pair
 from test_workbench_goal_completion import send
 
-from casepilot_api import conversations
 from casepilot_api.config import get_settings
+from casepilot_api.conversation import scope as case_scope_module
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import AuditEvent, CaseChangeSet, WorkbenchContinuation, WorkbenchRun
@@ -59,7 +59,7 @@ async def approved(client, monkeypatch, *, keep=False, followup=False):
             clarification=None,
         )
 
-    monkeypatch.setattr(conversations, "select_case_scope", scope)
+    monkeypatch.setattr(case_scope_module, "select_case_scope", scope)
     turn = await send(
         client,
         cid,

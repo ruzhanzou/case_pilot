@@ -265,8 +265,9 @@ def _allow_chat_preview(bridge, payload, continuation):
     )
 
 
-def execute_codex_turn(bridge, settings, service, continuation, cancelled, record):
+def execute_codex_turn(bridge, settings, continuation, cancelled, record):
     from casepilot_api.codex_models import selected_settings
+    from casepilot_api.conversation.messages import AGENT_MEMORY_CONTENT_LIMIT
 
     payload = bridge.current_payload()
     context_enabled = bridge.conversation.context.get("context_build_enabled")
@@ -318,7 +319,7 @@ def execute_codex_turn(bridge, settings, service, continuation, cancelled, recor
     ]
     shared = design is not None and not action and payload.codex_thread_version is not None
     history = [] if shared else isolated_history(
-        bridge, payload, content_limit=service.AGENT_MEMORY_CONTENT_LIMIT,
+        bridge, payload, content_limit=AGENT_MEMORY_CONTENT_LIMIT,
         message_limit=MAX_HISTORY_MESSAGES,
     )
     workspace = bridge.initial_observation(compact=True)

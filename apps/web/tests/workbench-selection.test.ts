@@ -106,3 +106,26 @@ test("extension observers stay unavailable until the complete queue is acknowled
   queue.rebase(4);
   assert.equal(observed.at(-1), 3);
 });
+
+test("switching collection drops queued edits and ignores a late acknowledgement", async () => {
+  const writes: string[] = [];
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<number>();
+  const queue = createSelectionQueue(async (version, input: string) => {
+    writes.push(input);
+    if (input !== "old") return version + 1;
+    started.resolve();
+    return result.promise;
+  }, version => version);
+  queue.rebase(9);
+  const old = Promise.allSettled([queue.submit("old"), queue.submit("queued")]);
+  await started.promise;
+  queue.resetScope();
+  queue.rebase(1);
+  await queue.submit("new");
+  assert.equal(queue.acknowledgedVersion(), 2);
+  result.resolve(10);
+  assert.deepEqual((await old).map(item => item.status), ["rejected", "rejected"]);
+  assert.deepEqual(writes, ["old", "new"]);
+  assert.equal(queue.acknowledgedVersion(), 2);
+});

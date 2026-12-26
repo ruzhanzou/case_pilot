@@ -7,7 +7,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 
-from casepilot_api import conversations, generation
+from casepilot_api import generation
+from casepilot_api.conversation import inbox
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import (
@@ -31,7 +32,7 @@ async def test_retry_restores_failed_context_and_rejects_duplicate_or_changed_br
     def unexpected_routing(*args, **kwargs):
         raise AssertionError("Retry must not reclassify or create a new task")
 
-    monkeypatch.setattr(conversations, "plan_intents", unexpected_routing)
+    monkeypatch.setattr(inbox, "plan_intents", unexpected_routing)
     account_id = space_id = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -169,14 +170,14 @@ async def test_retry_restores_failed_context_and_rejects_duplicate_or_changed_br
     "content", ["重试", "请重试一下", "确认重试", "再试一次", "retry", "try again"],
 )
 def test_explicit_retry_commands(content):
-    assert conversations._is_generation_retry(content)
+    assert inbox._is_generation_retry(content)
 
 
 @pytest.mark.parametrize("content", [
     "不要重试", "重试失败怎么办", "生成失败重试的测试用例", "重试并删除旧用例", "确认", "好的",
 ])
 def test_retry_does_not_capture_requirements_or_unbound_confirmations(content):
-    assert not conversations._is_generation_retry(content)
+    assert not inbox._is_generation_retry(content)
 
 
 @pytest.mark.parametrize("history", [[], [
@@ -194,7 +195,7 @@ def test_bare_confirmation_does_not_retry_unrelated_failure(history):
     db.scalars.return_value = [
         SimpleNamespace(role=role, content=content) for role, content in history
     ]
-    assert conversations._retry_generation_from_text(
+    assert inbox._retry_generation_from_text(
         db, Mock(), SimpleNamespace(id=uuid4()), ConversationMessageCreate(content="确认"),
     ) is None
     db.scalar.assert_not_called()

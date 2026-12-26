@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from casepilot_api import conversations
+from casepilot_api.conversation import operations
 from casepilot_api.schemas import ConversationOperationResumeRequest
 
 
@@ -37,28 +37,28 @@ def test_resume_validates_new_evidence_before_planning_and_invalidates_old_confi
     db.scalar.return_value = operation
     db.scalars.return_value = []
     db.get.return_value = message
-    monkeypatch.setattr(conversations, "_ensure_conversation", lambda *_: conversation)
-    monkeypatch.setattr(conversations, "_require_idle_conversation", lambda *_: None)
+    monkeypatch.setattr(operations, "_ensure_conversation", lambda *_: conversation)
+    monkeypatch.setattr(operations, "_require_idle_conversation", lambda *_: None)
     resolve = Mock(
         side_effect=(lambda db, conv, request, **kw: request)
         if available
         else HTTPException(422, "attachment_not_ready_or_expired")
     )
-    monkeypatch.setattr(conversations, "_resolve_turn_attachments", resolve)
+    monkeypatch.setattr(operations, "_resolve_turn_attachments", resolve)
     rewrite = Mock(return_value="continued")
-    monkeypatch.setattr(conversations, "_resume_rewrite_draft", rewrite)
+    monkeypatch.setattr(operations, "_resume_rewrite_draft", rewrite)
     supplement = ConversationOperationResumeRequest(
         content="按新附件补充", document_ids=[new_doc], knowledge_source_ids=[new_source]
     )
     if not available:
         with pytest.raises(HTTPException) as error:
-            conversations.resume_conversation_operation(operation.id, supplement, Mock(), db)
+            operations.resume_conversation_operation(operation.id, supplement, Mock(), db)
         assert error.value.status_code == 422
         rewrite.assert_not_called()
         assert operation.payload["modification_confirmation"] == {"old": "approval"}
     else:
         assert (
-            conversations.resume_conversation_operation(operation.id, supplement, Mock(), db)
+            operations.resume_conversation_operation(operation.id, supplement, Mock(), db)
             == "continued"
         )
         assert operation.payload["attachment_context"] == {

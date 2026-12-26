@@ -390,9 +390,9 @@ def test_test_brief_schema_discards_non_object_clarifications() -> None:
 
 
 def test_mock_latest_explicit_test_object_survives_a_follow_up_question(monkeypatch) -> None:
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     messages = [
         SimpleNamespace(
             role="user",
@@ -435,12 +435,12 @@ def test_preservation_constraints_do_not_override_requested_action(content, expe
 
 
 def test_semantic_target_scope_does_not_filter_by_desired_priority(monkeypatch) -> None:
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime, scope
 
     case_id = uuid4()
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     monkeypatch.setattr(
-        conversations,
+        scope,
         "_load_scope_snapshots",
         lambda *args: [
             {"id": str(case_id), "case_key": "TC-1", "module": "账号登录", "priority": "P1"},
@@ -449,7 +449,7 @@ def test_semantic_target_scope_does_not_filter_by_desired_priority(monkeypatch) 
     )
     conversation = SimpleNamespace(collection_id=uuid4(), context={})
     payload = ConversationMessageCreate(content="把账号登录模块的优先级设为P0，保留其他内容")
-    resolved, error = conversations._resolve_action_scope(
+    resolved, error = scope._resolve_action_scope(
         None, conversation, payload, "CASE_MODIFY", "账号登录模块"
     )
     assert error is None
@@ -457,11 +457,11 @@ def test_semantic_target_scope_does_not_filter_by_desired_priority(monkeypatch) 
 
 
 def test_semantic_target_cannot_drop_protected_module(monkeypatch) -> None:
-    from casepilot_api import conversations
+    from casepilot_api.conversation import runtime, scope
 
-    monkeypatch.setattr(conversations.settings, "agent_provider", "mock")
+    monkeypatch.setattr(runtime.settings, "agent_provider", "mock")
     monkeypatch.setattr(
-        conversations,
+        scope,
         "_load_scope_snapshots",
         lambda *args: [
             {"id": str(uuid4()), "case_key": "TC-1", "module": "账号登录", "priority": "P1"},
@@ -470,7 +470,7 @@ def test_semantic_target_cannot_drop_protected_module(monkeypatch) -> None:
     )
     conversation = SimpleNamespace(collection_id=uuid4(), context={})
     payload = ConversationMessageCreate(content="修改全部用例为P0，不要修改订单库存模块")
-    _, error = conversations._resolve_action_scope(
+    _, error = scope._resolve_action_scope(
         None, conversation, payload, "CASE_MODIFY", "全部用例"
     )
     assert error is not None
