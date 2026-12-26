@@ -7010,6 +7010,29 @@ button.case-tag:hover {
   cursor: pointer;
 }
 
+.case-import__pending {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  font-size: 12px;
+  color: #78460b;
+  background: #fffaed;
+}
+
+.case-import__pending span {
+  flex: 1 1 240px;
+}
+
+.case-import__pending button {
+  padding: 5px 8px;
+  border: 1px solid #d8c6a3;
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+}
+
 .case-import__errors {
   max-height: 180px;
   padding: 10px 14px;

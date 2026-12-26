@@ -118,7 +118,24 @@ def _unique_fields(pairs):
     return obj
 
 
-def _parse(text, assignment, requirement=""):
+def _matches_label(case, label) -> bool:
+    return isinstance(case, dict) and re.match(
+        re.escape(label) + r"(?![A-Za-z0-9])", str(case.get("title", ""))
+    ) is not None
+
+
+def _align_incomplete(cases, labels):
+    """Keep unambiguous numbered rows at their original positions for one repair."""
+    aligned = [None] * len(labels)
+    for case in cases:
+        matches = [i for i, label in enumerate(labels) if _matches_label(case, label)]
+        if len(matches) != 1 or aligned[matches[0]] is not None:
+            raise _CountMismatch(len(cases))
+        aligned[matches[0]] = case
+    return aligned
+
+
+def _parse(text, assignment, requirement="", *, repair_missing=False):
     if len(text) > 512_000:
         raise ValueError("输出过长")
     fenced = re.fullmatch(r"\s*```(?:json)?\s*(.+?)\s*```\s*", text, re.S | re.I)
@@ -136,12 +153,18 @@ def _parse(text, assignment, requirement=""):
     if not cases and any(note.strip() for note in notes):
         return obj
     if len(cases) != assignment.count:
-        raise _CountMismatch(len(cases))
+        if not (repair_missing and 0 < len(cases) < assignment.count
+                and len(assignment.labels) == assignment.count):
+            raise _CountMismatch(len(cases))
+        cases = obj["cases"] = _align_incomplete(cases, assignment.labels)
     # Validate with the same draft contract as staging, before closing the writer.
     # One bad row should not discard or regenerate unrelated scenarios.
     request = build_generation_request(requirement or "REQ-1", max_cases=1)
     issues = {}
     for i, case in enumerate(cases):
+        if case is None and assignment.labels:
+            issues[i] = f"缺少编号 {assignment.labels[i]} 的用例"
+            continue
         try:
             _check_case(case, assignment, i, requirement, request)
         except VoiceGenerationError as exc:
@@ -180,7 +203,7 @@ def _check_case(case, assignment, i, requirement, request):
         raise ValueError("缺少测试点")
     if assignment.labels:
         label = assignment.labels[i]
-        if not re.match(re.escape(label) + r"(?![A-Za-z0-9])", str(case.get("title", ""))):
+        if not _matches_label(case, label):
             raise ValueError(f"标题必须以 {label} 开头")
     steps = case.get("steps")
     for j, step in enumerate(steps if isinstance(steps, list) else []):
@@ -264,7 +287,7 @@ def generate_batch(*, parts, text, schema, instructions, make_server, command, m
                 server.timeout = remaining()
                 turn = server.run_turn(thread, prompt, output_schema=output, on_event=observe)
                 try:
-                    parsed = _parse(turn.text, target, text)
+                    parsed = _parse(turn.text, target, text, repair_missing=not attempt)
                     if repair is not None and parsed["cases"]:
                         for pos, row in zip(repair.positions, parsed["cases"], strict=True):
                             repair.output["cases"][pos] = row
@@ -273,8 +296,8 @@ def generate_batch(*, parts, text, schema, instructions, make_server, command, m
                     return parsed
                 except ValueError as error:
                     metric["issues"].append(str(error))
-                    if attempt and not repair and isinstance(error, _CountMismatch):
-                        metric["received"] = error.count
+                    if attempt and isinstance(error, _CountMismatch):
+                        metric["received"] = part.count - target.count + error.count
                         return None
                     if attempt and repair:
                         positions = "、".join(str(i + 1) for i in repair.positions)

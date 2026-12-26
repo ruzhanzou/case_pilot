@@ -7,11 +7,47 @@ import pytest
 from casepilot_agent import tasks
 from httpx import ASGITransport, AsyncClient
 from test_workbench_bridge_integration import setup
+from test_workbench_collection_selection import seed
 
 from casepilot_api.conversation import runtime
 from casepilot_api.database import get_session_factory
 from casepilot_api.main import app
 from casepilot_api.models import ConversationOperation
+
+
+@pytest.mark.asyncio
+async def test_adoption_ignores_unrelated_chat_pin_but_still_checks_candidate_version(monkeypatch):
+    monkeypatch.setattr(runtime.settings, "workbench_agent_enabled", False)
+    monkeypatch.setattr(runtime, "enqueue_task", lambda *a, **k: None)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, collection, thread = await setup(client)
+        url = f"/api/v1/conversations/{thread['id']}"
+        workspace = f"/api/v1/workspaces/{thread['id']}"
+        turn = await client.post(url + "/messages", json={
+            "content": "为账号密码登录功能生成测试用例", "intent_override": "CASE_GENERATE",
+            "direct_generation": True,
+        })
+        await asyncio.to_thread(tasks.generate_test_cases.run, turn.json()["action"]["job_id"])
+        row = (await client.get(url)).json()["candidates"][0]
+        other = await seed(client, collection["id"], "Other")
+        selected = await client.patch(workspace + "/selection", json={
+            "base_version": 0, "targets": [{"kind": "case", "case_ids": [other["id"]]}],
+        })
+        assert selected.is_success
+        edit = await client.patch(f"/api/v1/test-cases/{other['id']}", json={
+            "base_revision_id": other["current_revision_id"], "title": "Edited",
+            "steps": other["steps"],
+        })
+        assert edit.is_success
+        body = {"candidate_ids": [row["id"]], "expected_collection_id": collection["id"]}
+        for delta, status in [(1, 409), (0, 200)]:
+            result = await client.post(workspace + "/candidates/commit", json={
+                **body, "candidate_versions": {row["id"]: row["version"] + delta},
+            })
+            assert result.status_code == status, result.text
+        assert [case["title"] for case in result.json()] == [row["snapshot"]["title"]]
+        state = (await client.get(url)).json()["context"]["workbench_selection"]
+        assert state == selected.json()["context"]["workbench_selection"]
 
 
 @pytest.mark.asyncio

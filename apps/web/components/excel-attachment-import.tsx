@@ -9,6 +9,7 @@ import { MAX_EXCEL_IMPORT_BYTES, parseTestCaseExcel, type ExcelCaseImportPreview
 export type AttachmentImport = {
   preview: ExcelCaseImportPreview;
   onImported: (collectionName: string) => void;
+  onPrepareRepair?: (instruction: string) => void;
 };
 
 export function ImportQuestions({ preview, values, onChange, disabled }: {
@@ -19,7 +20,7 @@ export function ImportQuestions({ preview, values, onChange, disabled }: {
 }) {
   const { locale, pick } = useI18n();
   return extensions.caseImportFields.map(({ key, headers, question, hint }) => {
-    if (preview && (preview.errors.length || !preview.cases.some(row => !row.import_fields?.[key]?.trim()))) return null;
+    if (preview && (preview.blocked || !preview.cases.some(row => !row.import_fields?.[key]?.trim()))) return null;
     return <label className="case-import__question" key={key}>
       <span>{question[locale]}</span>
       <input type="text" maxLength={120} disabled={disabled}
@@ -63,14 +64,23 @@ export function ExcelAttachmentImport({ id, name, disabled, onReview, showRefere
   </button>;
   if (!preview) return null;
   const count = preview.cases.length;
+  const pending = preview.issues.length;
   return <div className="excel-suggestion">
     <strong>{name}</strong>
     {imported ? <span role="status">{pick(`Imported ${count} cases into ${imported}`, `已导入 ${count} 条用例到「${imported}」`)}</span> : <>
-      <span>{pick(`${count} cases on the first sheet`, `首张表识别到 ${count} 条用例`)}</span>
+      <span>{pending
+        ? pick(`${count} ready · ${pending} need review`, `可导入 ${count} 条，待补齐 ${pending} 条`)
+        : pick(`${count} cases on the first sheet`, `首张表识别到 ${count} 条用例`)}</span>
       {showReferenceHint && <span>{pick("To use as examples, send with your requirement. Import is optional.", "仅作参考时，随需求发送即可，无需导入。")}</span>}
       <button type="button" disabled={disabled} onClick={() => onReview({ preview, onImported: setImported })}>
-        {preview.errors.length ? pick("Check errors", "查看导入错误") : pick("Review import", "预览导入")}
+        {preview.blocked ? pick("Check errors", "查看导入错误") : pick("Review import", "预览导入")}
       </button>
     </>}
+    {imported && pending > 0 && <button type="button" disabled={disabled} onClick={() => onReview({
+      preview: { ...preview, cases: [], blocked: true, totalRows: pending },
+      onImported: setImported,
+    })}>
+      {pick(`Review ${pending} pending rows`, `查看 ${pending} 条待补齐用例`)}
+    </button>}
   </div>;
 }

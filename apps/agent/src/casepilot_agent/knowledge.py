@@ -198,7 +198,7 @@ def _excel_blocks(sheet: str, rows: Iterable[tuple[int, list[Any]]]) -> list[Par
                     "default_fields": parsed_case.get("default_fields", []) if parsed_case else [],
                     "reason": ""
                     if parsed_case
-                    else "名称、步骤、预期缺失或超长，或优先级无效（仅支持P0/P1/P2）",
+                    else "名称、步骤、预期缺失或超长，预期不具体，或优先级无效（仅支持P0/P1/P2）",
                 }
             )
         batch.append((number, values))

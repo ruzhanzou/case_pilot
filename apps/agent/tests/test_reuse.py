@@ -284,11 +284,15 @@ def test_excel_validation_aliases_are_recognized_in_chat(tmp_path, header):
     assert metadata["spreadsheet_rows"][1]["cells"]["E2"] == "  run(1) "
 
 
-def test_incomplete_excel_case_is_not_fabricated(tmp_path):
+@pytest.mark.parametrize(("action", "expected"), [
+    ("登录", ""), ("登录", "符合预期"), ("登录", "1. 正常。"), ("登录", "Works as expected!"),
+    ("1.\n2.", "显示欢迎页"), ("登录", "1、"),
+])
+def test_incomplete_excel_case_is_not_fabricated(tmp_path, action, expected):
     path = tmp_path / "不完整.xlsx"
     book = Workbook()
     book.active.append(["用例名称", "测试步骤", "预期结果"])
-    book.active.append(["登录", "登录", ""])
+    book.active.append(["登录", action, expected])
     book.save(path)
     assert (
         normalize_sources(

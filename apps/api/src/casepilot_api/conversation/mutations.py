@@ -303,7 +303,7 @@ def _finish_mutation_task(db, operation, *, discard=False):
 
 
 def _assert_workbench_selection(
-    db, conversation, operation=None, *, account=None, explicit_adoption=False
+    db, conversation, operation=None, *, account=None, explicit_adoption=False, deferred_refs=()
 ):
     db.refresh(conversation, with_for_update=True)
     if operation is not None and account is not None:
@@ -319,24 +319,20 @@ def _assert_workbench_selection(
         return
     from casepilot_api.workbench_selection import _resolve_sources, assert_selection_binding
 
-    if account is not None:
-        _resolve_sources(
-            db,
-            account,
-            conversation,
-            dict(conversation.context)["workbench_selection"].get("items", []),
-        )
     if operation is None:
         operation_id = dict(conversation.context).get("active_mutation_operation_id")
         operation = db.get(ConversationOperation, UUID(str(operation_id))) if operation_id else None
-        if (
-            explicit_adoption
-            and operation
-            and _independent_candidate_review(db, conversation, operation)
+        if explicit_adoption and (
+            operation is None or _independent_candidate_review(db, conversation, operation)
         ):
             # The commit endpoint validates every supplied ID/version, originating
             # job and review before writing. Rewrite pins are not the adoption list.
             return
+    if account is not None:
+        items = conversation.context["workbench_selection"].get("items", [])
+        _resolve_sources(
+            db, account, conversation, [item for item in items if item["ref"] not in deferred_refs]
+        )
     if operation is not None:
         assert_selection_binding(conversation, operation)
 
@@ -351,7 +347,9 @@ def _operation_prepared_request(operation, user_message) -> dict:
     return copy.deepcopy(dict(user_message.message_metadata or {}).get("request", {}))
 
 
-def _capture_workbench_approval(db, conversation, kind, artifact_id, version):
+def _capture_workbench_approval(db, conversation, kind, artifact_id, version, *, deferred_refs=()):
     from casepilot_api.workbench_continuation import capture_approval_binding
 
-    return capture_approval_binding(db, conversation, kind, artifact_id, version)
+    return capture_approval_binding(
+        db, conversation, kind, artifact_id, version, deferred_refs=deferred_refs
+    )

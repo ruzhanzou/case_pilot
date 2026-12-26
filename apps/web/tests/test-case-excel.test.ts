@@ -27,12 +27,47 @@ test("reports invalid rows after row 100", async () => {
   assert.deepEqual(result.errors, ["第 102 行缺少：Test Validation"]);
 });
 
+test("partial import retains worksheet row numbers and isolates incomplete or vague checks", async () => {
+  const result = await parseTestCaseExcel(excelFile([
+    [], ["用例标题", "测试步骤", "预期结果", "编号"],
+    ["打开", "打开详情", "显示详情", "001"],
+    [],
+    ["退出", "点击退出", "", "002"],
+    ["请求", "提交", "1. 符合预期。", "003"],
+    ["状态", "查看状态", "状态显示为正常", "004"],
+    ["保存", "点击保存", "Works as expected!", "005"],
+  ]));
+  assert.deepEqual(result.cases.map(row => row.title), ["打开", "状态"]);
+  assert.equal(result.totalRows, 5);
+  assert.equal(result.blocked, false);
+  assert.deepEqual(result.issues.map(issue => issue.row), [5, 6, 8]);
+  assert.match(result.errors[0], /第 5 行缺少/);
+  assert.deepEqual(result.issues[0].values, ["退出", "点击退出", "", "002"]);
+  assert.deepEqual(result.headers, ["用例标题", "测试步骤", "预期结果", "编号"]);
+});
+
+test("all invalid rows and missing headers never enable import", async () => {
+  for (const rows of [
+    [["用例标题", "测试步骤", "预期结果"], ["退出", "", "返回登录页"]],
+    [["用例标题", "测试步骤", "预期结果"], ["退出", "1.\n2.", "返回登录页"]],
+    [["用例标题", "测试步骤", "预期结果"], ["退出", "点击退出", "1、"]],
+    [["用例标题", "测试步骤"], ["退出", "点击退出"]],
+    [["用例标题", "测试步骤", "预期结果"]],
+  ]) {
+    const preview = await parseTestCaseExcel(excelFile(rows));
+    assert.equal(preview.blocked, true);
+    assert.equal(preview.cases.length, 0);
+  }
+});
+
 test("reports the limit when a workbook exceeds 1000 rows", async () => {
   const result = await parseTestCaseExcel(excelFile([
     ["Test_Case_Name", "Test Procedure", "Test Validation"],
     ...Array.from({ length: 1001 }, (_, i) => [`Case ${i}`, "Act", "Expected"]),
   ]));
   assert.equal(result.totalRows, 1001);
+  assert.equal(result.blocked, true);
+  assert.equal(result.cases.length, 0);
   assert.deepEqual(result.errors, ["单次最多导入 1000 条用例，当前有 1001 条"]);
 });
 

@@ -343,16 +343,19 @@ def apply_change_set(
 
         assert_selection_binding(bound_conversation, bound_operation)
         assert_bindings(dict(bound_operation.payload).get("skill_bindings"))
-    approval_binding = _capture_workbench_approval(
-        db, bound_conversation, "change_set", change_set.id, reviewed_version
-    )
-    if dict(bound_conversation.context).get("workbench_selection"):
-        bound_operation = db.scalar(
-            select(ConversationOperation).where(
-                ConversationOperation.related_change_set_id == change_set.id
-            )
+
+    def capture_review(deferred_refs=()):
+        binding = _capture_workbench_approval(
+            db, bound_conversation, "change_set", change_set.id, reviewed_version,
+            deferred_refs=deferred_refs,
         )
-        _assert_workbench_selection(db, bound_conversation, bound_operation, account=account)
+        if bound_conversation.context.get("workbench_selection"):
+            _assert_workbench_selection(
+                db, bound_conversation, bound_operation,
+                account=account, deferred_refs=deferred_refs,
+            )
+        return binding
+
     pending_incomplete = [
         item
         for item in change_set.items
@@ -360,6 +363,7 @@ def apply_change_set(
         and item.get("quality", {}).get("passed") is False
     ]
     if change_set.status == "no_changes":
+        approval_binding = capture_review()
         if pending_incomplete:
             raise HTTPException(status_code=409, detail="change_item_needs_completion")
         operation = db.scalar(
@@ -455,19 +459,39 @@ def apply_change_set(
     # Validate only actual writes: rejecting an out-of-scope item is safe, and
     # partial approval of an authorized subset must not apply carried siblings.
     _assert_canonical_write_items(bound_conversation, write_items)
+
+    # Derive scope from the locked proposal, never from unchecked client refs.
+    # Preserve all other dependencies (e.g. reference assets outside the diff).
+    def source_ref(item):
+        return f"{'asset' if item['target_type'] == 'formal' else 'candidate'}:{item['ref']}"
+
+    affected = {source_ref(item) for item in write_items}
+    deferred = (
+        {source_ref(item) for item in change_set.items} - affected
+        if payload.review_refs is not None else set()
+    )
+    approval_binding = capture_review(deferred)
+
+    def write_conflict(detail):
+        # An explicit multi-item review can still retry a subset or discard a
+        # stale suggestion. Do not reject every pending revision on a late race.
+        if payload.review_refs is None or len(change_set.items) == 1:
+            _mark_change_set_conflict(db, change_set)
+        raise HTTPException(status_code=409, detail=detail)
+
     formal_items = [item for item in write_items if item["target_type"] == "formal"]
     formal_cases: dict[str, TestCase] = {}
     for item in formal_items:
         test_case = db.scalar(
-            select(TestCase).where(TestCase.id == UUID(item["test_case_id"])).with_for_update()
+            select(TestCase).where(TestCase.id == UUID(item["test_case_id"]))
+            .with_for_update().execution_options(populate_existing=True)
         )
         if (
             test_case is None
             or test_case.deleted_at is not None
             or str(test_case.current_revision_id) != item["base_revision_id"]
         ):
-            _mark_change_set_conflict(db, change_set)
-            raise HTTPException(status_code=409, detail="revision_conflict")
+            write_conflict("revision_conflict")
         formal_cases[item["ref"]] = test_case
 
     candidate_cases: dict[str, WorkspaceCandidate] = {}
@@ -483,10 +507,10 @@ def apply_change_set(
                 WorkspaceCandidate.status == "candidate",
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if candidate is None or candidate.version != int(item.get("base_version", 1)):
-            _mark_change_set_conflict(db, change_set)
-            raise HTTPException(status_code=409, detail="candidate_changed")
+            write_conflict("candidate_changed")
         candidate_cases[item["ref"]] = candidate
 
     created_cases: list[TestCase] = []
@@ -748,11 +772,6 @@ def apply_change_set(
     if operation is not None and dict(bound_conversation.context).get("workbench_selection"):
         from casepilot_api.workbench_selection import refresh_selection_after_apply
 
-        affected = [
-            f"{'asset' if item['target_type'] == 'formal' else 'candidate'}:{item['ref']}"
-            for item in updated_items
-            if item.get("status") == "applied"
-        ]
         removed = [f"asset:{value}" for value in deleted_ids]
         removed += [f"candidate:{value}" for value in discarded_refs]
         db.flush()  # Preserve pending revision writes before authoritative source reload.

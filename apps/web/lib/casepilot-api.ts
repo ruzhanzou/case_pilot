@@ -939,6 +939,8 @@ const publicErrors: Record<string, string> = {
   workbench_selection_target_conflict: "本次操作的目标与当前选择不一致，请重新选择用例。",
   workbench_selection_changed: "用例选择已变化，请核对当前勾选范围后重试。",
   workbench_source_changed: "所选用例已更新或移除，请重新选择。",
+  workbench_run_source_changed: "本轮引用的用例已更新或移除。请刷新核对版本，可先提交未变更的用例，再重新生成有冲突的建议。",
+  base_revision_not_found: "改写依据的用例版本已更新或移除，请刷新后重新选择用例。",
   internal_project_unavailable: "项目已不可用，请重新选择项目或取消绑定。",
   coverage_scope_changed: "覆盖报告已失效，请重新分析覆盖缺口。",
   context_pack_changed: "集合上下文或参考资料已变化，请刷新后重新构建。",

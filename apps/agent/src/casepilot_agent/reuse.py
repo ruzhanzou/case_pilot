@@ -15,6 +15,7 @@ from casepilot_agent.contracts import (
     RewriteCaseDraft,
     SourceRef,
     TestCaseDraft,
+    is_vague_test_validation,
 )
 
 
@@ -150,6 +151,11 @@ def excel_case(values, mapping, row):
         return None
     actions = [line.strip() for line in value("steps").splitlines() if line.strip()]
     expected = [line.strip() for line in value("expected").splitlines() if line.strip()]
+    checks = [clean_excel_line(line) for line in expected]
+    if not any(clean_excel_line(line) for line in actions) or not any(checks):
+        return None
+    if any(is_vague_test_validation(line) for line in checks):
+        return None
     parsed = {
         "row": row,
         "original_id": value("id"),

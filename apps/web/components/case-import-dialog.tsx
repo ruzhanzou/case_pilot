@@ -82,10 +82,36 @@ export function CaseImportDialog({
   };
 
   const canImport = Boolean(
-    preview && preview.cases.length && !preview.errors.length && !saving && !parsing &&
+    preview && preview.cases.length && !preview.blocked && !saving && !parsing &&
     (targetId === "new" ? newName.trim() : collections.some(item => item.id === targetId)),
   );
   const withDefaults = (item: TestCaseInput) => withImportDefaults(item, defaults);
+  const downloadIssues = async (data: ExcelCaseImportPreview) => {
+    try {
+      const XLSX = await import("xlsx");
+      const workbook = XLSX.utils.book_new();
+      // Export displayed text only. Never copy formulas or include already valid cases.
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        data.headers, ...data.issues.map(issue => issue.values),
+      ]), pick("To complete", "待补齐"));
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        [pick("Original row", "原表行号"), pick("Issue", "待处理问题")],
+        ...data.issues.map(issue => [issue.row, issue.reason]),
+      ]), pick("Issues", "问题清单"));
+      XLSX.writeFile(workbook, data.fileName.replace(/\.xlsx?$/i, "") + pick("-pending.xlsx", "-待补齐.xlsx"));
+    } catch {
+      setError(pick("Could not export pending rows. Keep the original file.", "导出失败，请保留原表并核对待补齐行。"));
+    }
+  };
+  const prepareRepair = (data: ExcelCaseImportPreview) => {
+    const rows = data.issues.map(issue => issue.row);
+    const file = JSON.stringify(data.fileName);
+    onClose();
+    attachment?.onPrepareRepair?.(pick(
+      `Review only rows ${rows.join(", ")} of the first sheet of ${file}. Preserve existing facts. Use the supplied requirements to propose complete drafts for review. List unresolved questions by original row. Do not invent results, repeat complete rows or import anything.`,
+      `请只核对附件 ${file} 首个工作表的第 ${rows.join("、")} 行。保留原有事实，依据已提供的需求补齐为待审候选。缺少依据时按原行号列出待确认问题，不编造预期，不重复生成完整行，不直接入库。`,
+    ));
+  };
 
   return (
       <dialog
@@ -156,7 +182,7 @@ export function CaseImportDialog({
             onChange={(event) => void readFile(event.target.files?.[0])}
           />
 
-          {(!preview || !!preview.errors.length) && <div className="case-import__columns">
+          {(!preview || preview.blocked && !preview.issues.length) && <div className="case-import__columns">
             <strong>{pick("Required columns", "列要求")}</strong>
             <div>
               <span className="is-required">Title / Test_Case_Name / 用例标题 / 用例名称 {pick("required", "必填")}</span>
@@ -210,18 +236,28 @@ export function CaseImportDialog({
                 </button>}
               </div>
 
+              {preview.issues.length > 0 && <div className="case-import__pending">
+                <strong>{pick(`${preview.issues.length} rows need review`, `${preview.issues.length} 条待补齐`)}</strong>
+                <span>{pick(
+                  "These rows will be skipped. Correct the first sheet of the download and import it separately.",
+                  "本次跳过以下行。下载后补齐第一张表，单独导入即可。",
+                )}</span>
+                <button type="button" disabled={saving} onClick={() => void downloadIssues(preview)}>
+                  {pick("Download pending rows", "下载待补齐用例")}
+                </button>
+                {attachment?.onPrepareRepair && <button type="button" disabled={saving} onClick={() => prepareRepair(preview)}>
+                  {pick("Draft AI repair request", "填写 AI 补齐指令")}
+                </button>}
+              </div>}
               {!!preview.errors.length && (
                 <div className="case-import__errors">
-                  {preview.errors.slice(0, 8).map((item) => (
+                  {preview.errors.map((item) => (
                     <p key={item}>{item}</p>
                   ))}
-                  {preview.errors.length > 8 && (
-                    <p>{pick(`${preview.errors.length - 8} more errors. Fix the file and choose it again.`, `另有 ${preview.errors.length - 8} 项错误，请修正文件后重新选择。`)}</p>
-                  )}
                 </div>
               )}
 
-              {!preview.errors.length && (
+              {!preview.blocked && (
                 <div className="case-import__table-wrap">
                   <table className="case-import__table">
                     <thead>
@@ -293,7 +329,9 @@ export function CaseImportDialog({
             ) : (
               <Upload size={16} />
             )}
-            {pick(`Import ${preview?.cases.length || 0} test cases`, `导入 ${preview?.cases.length || 0} 条用例`)}
+            {preview && !preview.blocked && preview.issues.length
+              ? pick(`Import only ${preview.cases.length} complete cases`, `仅导入 ${preview.cases.length} 条完整用例`)
+              : pick(`Import ${preview?.cases.length || 0} test cases`, `导入 ${preview?.cases.length || 0} 条用例`)}
           </button>
         </footer>
       </dialog>

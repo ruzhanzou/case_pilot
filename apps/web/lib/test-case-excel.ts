@@ -23,6 +23,9 @@ export type ExcelCaseImportPreview = {
   hasCaseHeaders: boolean;
   totalRows: number;
   cases: TestCaseInput[];
+  blocked: boolean;
+  headers: string[];
+  issues: { row: number; values: string[]; reason: string }[];
   errors: string[];
 };
 
@@ -57,6 +60,13 @@ function splitStructuredLines(value: string) {
     )
     .filter(Boolean);
 }
+
+// Match casepilot_agent.contracts.is_vague_test_validation. A longer,
+// observable assertion can legitimately contain these words.
+const placeholderChecks = new Set([
+  "正常", "正确", "结果正常", "结果正确", "功能正常", "一切正常", "符合预期",
+  "结果符合预期", "符合要求", "验证通过", "测试通过", "asexpected", "worksasexpected", "workscorrectly",
+]);
 
 function parsePriority(value: string): TestCaseInput["priority"] | null {
   if (!value) return "P1";
@@ -99,24 +109,25 @@ export async function parseTestCaseExcel(
   const XLSX = await import("xlsx");
   const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
   const sheetName = workbook.SheetNames[0];
+  const blocked = (message: string, totalRows = 0, hasCaseHeaders = false): ExcelCaseImportPreview => ({
+    fileName: file.name, sheetName: sheetName ?? "", hasCaseHeaders, totalRows,
+    cases: [], headers: [], issues: [], errors: [message], blocked: true,
+  });
   if (!sheetName) {
-    return {
-      fileName: file.name,
-      sheetName: "",
-      hasCaseHeaders: false,
-      totalRows: 0,
-      cases: [],
-      errors: ["工作簿中没有可读取的工作表"],
-    };
+    return blocked("工作簿中没有可读取的工作表");
   }
 
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], {
-    header: 1,
+  // SheetJS exposes the real, zero-based worksheet row on object rows, even
+  // after skipping blank lines. Column letters keep duplicate headers intact.
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown> & { __rowNum__: number }>(workbook.Sheets[sheetName], {
+    header: "A",
     defval: "",
     raw: false,
     blankrows: false,
   });
-  const headers = (rows[0] ?? []).map(normalizeHeader);
+  const columns = Object.keys(rows[0] ?? {});
+  const originalHeaders = columns.map(key => String(rows[0][key] ?? ""));
+  const headers = originalHeaders.map(normalizeHeader);
   const indexesFor = (...names: string[]) => {
     const aliases = new Set(names.map(normalizeHeader));
     return headers.flatMap((header, i) => aliases.has(header) ? [i] : []);
@@ -135,28 +146,21 @@ export async function parseTestCaseExcel(
     .filter(({ indexes }) => !indexes.length)
     .map(({ headers }) => headers[0]);
   if (missingColumns.length) {
-    return {
-      fileName: file.name,
-      sheetName,
-      hasCaseHeaders: missingColumns.length === 1,
-      totalRows: Math.max(rows.length - 1, 0),
-      cases: [],
-      errors: [`缺少必填列：${missingColumns.join("、")}`],
-    };
+    return blocked(`缺少必填列：${missingColumns.join("、")}`, Math.max(rows.length - 1, 0), missingColumns.length === 1);
   }
 
-  const dataRows = rows
-    .slice(1)
-    .map((row, index) => ({ row, excelRow: index + 2 }))
-    .filter(({ row }) => row.some((value) => textValue(value)));
-  const errors: string[] = [];
+  const dataRows = rows.slice(1).filter(row => columns.some(key => textValue(row[key])));
+  const issues: ExcelCaseImportPreview["issues"] = [];
   const cases: TestCaseInput[] = [];
-  if (!dataRows.length) errors.push("工作表中没有可导入的数据行");
+  if (!dataRows.length) return blocked("工作表中没有可导入的数据行", 0, true);
   if (dataRows.length > MAX_EXCEL_IMPORT_ROWS) {
-    errors.push(`单次最多导入 ${MAX_EXCEL_IMPORT_ROWS} 条用例，当前有 ${dataRows.length} 条`);
+    return blocked(`单次最多导入 ${MAX_EXCEL_IMPORT_ROWS} 条用例，当前有 ${dataRows.length} 条`, dataRows.length, true);
   }
 
-  dataRows.slice(0, MAX_EXCEL_IMPORT_ROWS).forEach(({ row, excelRow }) => {
+  dataRows.forEach(record => {
+    const excelRow = record.__rowNum__ + 1;
+    const row = columns.map(key => String(record[key] ?? ""));
+    const invalid = (reason: string) => issues.push({ row: excelRow, values: row, reason });
     // Keep the first populated alias per row, including its original whitespace and numbering.
     const raw = (indexes: number[]) => {
       const index = indexes.find((i) => textValue(row[i]));
@@ -166,7 +170,7 @@ export async function parseTestCaseExcel(
     for (const { key, headers, indexes } of originalColumns) {
       const value = raw(indexes);
       if (value.includes("\0") || value.length > 32767) {
-        errors.push(`第 ${excelRow} 行 ${headers[0]} 含非法空字符或超过 32767 个字符`);
+        invalid(`第 ${excelRow} 行 ${headers[0]} 含非法空字符或超过 32767 个字符`);
         return;
       }
       if (value) importFields[key] = value;
@@ -175,57 +179,68 @@ export async function parseTestCaseExcel(
       .filter(({ key }) => !importFields[key])
       .map(({ headers }) => headers[0]);
     if (missingValues.length) {
-      errors.push(`第 ${excelRow} 行缺少：${missingValues.join("、")}`);
+      invalid(`第 ${excelRow} 行缺少：${missingValues.join("、")}`);
       return;
     }
     const title = importFields.title.trim();
     const description = importFields.description?.trim() ?? "";
     const procedure = importFields.test_procedure.trim();
     const validation = importFields.validation.trim();
+    const checks = splitStructuredLines(validation);
+    if (!splitStructuredLines(procedure).length) {
+      invalid(`第 ${excelRow} 行缺少操作步骤，请在编号后填写具体操作`);
+      return;
+    }
+    if (!checks.length || checks.some(line =>
+      placeholderChecks.has(line.replace(/\s/g, "").toLowerCase().replace(/[。.!！]+$/, ""))
+    )) {
+      invalid(`第 ${excelRow} 行预期结果不具体，请填写可观察的结果`);
+      return;
+    }
     const setup = raw(setupIndexes).trim();
     const level = raw(levelIndexes).trim();
     const explicitPriority = raw(priorityIndexes).trim();
     const tagValue = raw(tagIndexes).trim();
     const caseModule = raw(moduleIndexes).trim();
     if (title.length > 300) {
-      errors.push(`第 ${excelRow} 行 Test_Case_Name 超过 300 个字符`);
+      invalid(`第 ${excelRow} 行 Test_Case_Name 超过 300 个字符`);
       return;
     }
     if (description.length > 4000) {
-      errors.push(`第 ${excelRow} 行 Case Description 超过 4000 个字符`);
+      invalid(`第 ${excelRow} 行 Case Description 超过 4000 个字符`);
       return;
     }
     if (caseModule.length > 160) {
-      errors.push(`第 ${excelRow} 行 Module 超过 160 个字符`);
+      invalid(`第 ${excelRow} 行 Module 超过 160 个字符`);
       return;
     }
     if (procedure.length > 4000 || validation.length > 4000) {
-      errors.push(`第 ${excelRow} 行步骤或校验内容超过 4000 个字符`);
+      invalid(`第 ${excelRow} 行步骤或校验内容超过 4000 个字符`);
       return;
     }
     const priorityValue = explicitPriority || level;
     const priority = parsePriority(priorityValue);
     if (!priority) {
-      errors.push(`第 ${excelRow} 行 ${explicitPriority ? "Priority" : "Level"} 无法识别：${priorityValue}`);
+      invalid(`第 ${excelRow} 行 ${explicitPriority ? "Priority" : "Level"} 无法识别：${priorityValue}`);
       return;
     }
     const tags = parseTags(tagValue);
     if (tags.length > 20) {
-      errors.push(`第 ${excelRow} 行 Tag 超过 20 项`);
+      invalid(`第 ${excelRow} 行 Tag 超过 20 项`);
       return;
     }
     if (tags.some((tag) => tag.length > 32)) {
-      errors.push(`第 ${excelRow} 行 Tag 单项超过 32 个字符`);
+      invalid(`第 ${excelRow} 行 Tag 单项超过 32 个字符`);
       return;
     }
     const preconditions = splitStructuredLines(setup);
     if (preconditions.length > 50) {
-      errors.push(`第 ${excelRow} 行 Test Setup 超过 50 项`);
+      invalid(`第 ${excelRow} 行 Test Setup 超过 50 项`);
       return;
     }
     const steps = buildExcelSteps(procedure, validation);
     if (steps.length > 100) {
-      errors.push(`第 ${excelRow} 行步骤超过 100 项`);
+      invalid(`第 ${excelRow} 行步骤超过 100 项`);
       return;
     }
     cases.push({
@@ -248,6 +263,9 @@ export async function parseTestCaseExcel(
     hasCaseHeaders: true,
     totalRows: dataRows.length,
     cases,
-    errors,
+    blocked: cases.length === 0,
+    headers: originalHeaders,
+    issues,
+    errors: issues.map(issue => issue.reason),
   };
 }

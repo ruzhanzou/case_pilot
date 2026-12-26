@@ -130,7 +130,7 @@ def _empty_canonical_target_projection(conversation, run, request):
             and request.get("targets") == [empty])
 
 
-def validate_binding(db, run, conversation=None, *, allow_legacy=False):
+def validate_binding(db, run, conversation=None, *, allow_legacy=False, deferred_refs=()):
     conversation = conversation or db.get(Conversation, run.conversation_id)
     member = db.scalar(select(SpaceMembership.id).where(
         SpaceMembership.space_id == run.space_id, SpaceMembership.account_id == run.account_id))
@@ -154,7 +154,9 @@ def validate_binding(db, run, conversation=None, *, allow_legacy=False):
         if (collection is None or collection.deleted_at is not None
                 or collection.space_id != run.space_id):
             raise HTTPException(409, "workbench_run_binding_changed")
-    sources = run.binding.get("sources", [])
+    # Only an explicit human review can defer sibling rows. The complete original
+    # selection stays pinned for subsequent reviews and for every background claim.
+    sources = [s for s in run.binding.get("sources", []) if s["ref"] not in deferred_refs]
     assets = formal_sources_in_space(db, run.space_id, sources)
     for source in sources:
         kind, _, identifier = source["ref"].partition(":")
@@ -552,7 +554,8 @@ def _artifact_refs(db, run, source_kind, source_id, *, binding=None):
     )
 
 
-def capture_approval_binding(db, conversation, source_kind, source_id, source_version):
+def capture_approval_binding(db, conversation, source_kind, source_id, source_version, *,
+                             deferred_refs=()):
     """Must run after the conversation lock and BEFORE any approval domain write."""
     from casepilot_api.workbench_scope import validate_authorized_scope
 
@@ -566,7 +569,7 @@ def capture_approval_binding(db, conversation, source_kind, source_id, source_ve
             continue
         if run.status == "paused_question":
             raise HTTPException(409, "workbench_run_paused")
-        validate_binding(db, run, conversation, allow_legacy=True)
+        validate_binding(db, run, conversation, allow_legacy=True, deferred_refs=deferred_refs)
         if "authorized_scope_request" in run.checkpoint or "original_request" in run.checkpoint:
             validate_authorized_scope(db, run, conversation)
         proposal = (dict(conversation.context).get("workbench_collection_proposal") or {}
@@ -585,7 +588,8 @@ def capture_approval_binding(db, conversation, source_kind, source_id, source_ve
         return ApprovalBinding(
             run.id, run.epoch, run.cursor, conversation.id, source_kind, str(source_id),
             str(source_version), json.dumps(run.binding, sort_keys=True),
-            _artifact_refs(db, run, source_kind, source_id, binding=normalized),
+            _artifact_refs(db, run, source_kind, source_id, binding=normalized).difference(
+                deferred_refs),
             db.get_transaction(),
             _APPROVAL_ISSUER, waiting_job, proposal.get("action"), proposal.get("collection_id"),
             json.dumps(normalized, sort_keys=True) if normalized is not None else None,

@@ -962,7 +962,8 @@ def test_candidate_delete_is_reviewed_and_idempotent(monkeypatch, accept):
     assert db.add.call_count == calls
 
 
-def test_candidate_delete_conflict_prevents_any_write(monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_candidate_delete_conflict_prevents_any_write(monkeypatch, partial):
     from fastapi import HTTPException
 
     change = SimpleNamespace(
@@ -989,9 +990,16 @@ def test_candidate_delete_conflict_prevents_any_write(monkeypatch):
     account, conversation = _authorized_workspace(db, monkeypatch, change)
     conflict = Mock()
     monkeypatch.setattr(changes, "_mark_change_set_conflict", conflict)
+    request = ChangeSetApplyRequest()
+    if partial:
+        change.items.append({**change.items[0], "ref": "candidate-other"})
+        request = ChangeSetApplyRequest(review_refs=["candidate-delete"])
     with pytest.raises(HTTPException) as error:
-        changes.apply_change_set(change.id, ChangeSetApplyRequest(), account, db)
+        changes.apply_change_set(change.id, request, account, db)
     assert error.value.detail == "candidate_changed"
     assert candidate.status == "candidate"
     db.add.assert_not_called()
-    conflict.assert_called_once_with(db, change)
+    if partial:
+        conflict.assert_not_called()
+    else:
+        conflict.assert_called_once_with(db, change)

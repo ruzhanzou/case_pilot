@@ -3386,7 +3386,13 @@ export function CaseWorkbench({
               )}
             </div>
           )}
-          {pendingMessage === null && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={openFile} disabled={conversationRunning || uploading}
+          {pendingMessage === null && <ConversationAttachments pending onImportExcel={request => onImportExcel({
+            ...request,
+            onPrepareRepair: text => {
+              editPrompt([prompt, text].filter(Boolean).join("\n"));
+              focusComposer();
+            },
+          })} onOpenFile={openFile} disabled={conversationRunning || uploading}
             excelReference={codexEnabled && !effectivePendingOperationId ? {
               build: contextEnabled, disabled: workflowDisabled,
               onStart: () => runWorkflowAction("reference_excel", [

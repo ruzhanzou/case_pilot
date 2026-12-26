@@ -418,7 +418,13 @@ export function NewConversation({
   );
   const composer = (
     <form className="new-conversation__composer" onSubmit={submit}>
-      {!pendingMessage && <ConversationAttachments pending onImportExcel={onImportExcel} onOpenFile={setPreviewId} disabled={saving || sendingFiles}
+      {!pendingMessage && <ConversationAttachments pending onImportExcel={request => onImportExcel({
+        ...request,
+        onPrepareRepair: text => {
+          (quickDraft?.onChange ?? setPrompt)([prompt, text].filter(Boolean).join("\n"));
+          promptRef.current?.focus();
+        },
+      })} onOpenFile={setPreviewId} disabled={saving || sendingFiles}
         metadata={{ attachments: pendingFiles }} uploads={attachments} onRemove={id => void onRemoveAttachment(id)}
         onDismissUpload={id => setAttachments(current => current.filter(file => file.id !== id))} />}
       {fileError && <p role="alert">{fileError}</p>}

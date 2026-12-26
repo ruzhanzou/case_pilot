@@ -26,15 +26,17 @@ from casepilot_api.workbench_artifact_version import change_set_version
 from casepilot_api.workbench_continuation import TASK_NAME, create_run
 
 
-async def review_fixture(client):
+async def review_fixture(client, *, proposal_size=2, pin_selection=True):
     owner, collection, workspace = await setup(client)
     cases = [await create_case(client, collection["id"], f"Review {index}") for index in range(2)]
-    selected = await client.patch(f"/api/v1/workspaces/{workspace['id']}/selection", json={
-        "base_version": 0, "action": "replace", "active_collection_id": collection["id"],
-        "sources": [{"ref": f"asset:{case['id']}", "version": case["current_revision_id"]}
-                    for case in cases]})
-    assert selected.status_code == 200, selected.text
-    state = selected.json()["context"]["workbench_selection"]
+    payload = {"destination_collection_id": collection["id"]}
+    if pin_selection:
+        selected = await client.patch(f"/api/v1/workspaces/{workspace['id']}/selection", json={
+            "base_version": 0, "action": "replace", "active_collection_id": collection["id"],
+            "sources": [{"ref": f"asset:{case['id']}", "version": case["current_revision_id"]}
+                        for case in cases]})
+        assert selected.status_code == 200, selected.text
+        payload["selection_version"] = selected.json()["context"]["workbench_selection"]["version"]
     with get_session_factory()() as db:
         conversation = db.get(Conversation, UUID(workspace["id"]))
         user = ConversationMessage(conversation_id=conversation.id, role="user",
@@ -47,15 +49,14 @@ async def review_fixture(client):
                   "base_revision_id": case["current_revision_id"], "operation": "modify",
                   "base_snapshot": case, "proposed_snapshot": {**case, "priority": "P2"},
                   "field_diff": [{"field": "priority", "before": "P1", "after": "P2"}],
-                  "status": "ready"} for case in cases]
+                  "status": "ready"} for case in cases[:proposal_size]]
         change = CaseChangeSet(conversation_id=conversation.id, status="ready", instruction="P2",
                                items=items, created_by=UUID(owner["id"]))
         db.add(change)
         db.flush()
         operation = ConversationOperation(conversation_id=conversation.id, message_id=user.id,
             sequence=1, intent="CASE_MODIFY", status="awaiting_confirmation", target={},
-            payload={"selection_version": state["version"],
-                     "destination_collection_id": collection["id"]},
+            payload=payload,
             result={}, related_change_set_id=change.id)
         db.add(operation)
         db.flush()
@@ -101,6 +102,92 @@ async def test_partial_exact_review_rebases_then_final_enqueues_once():
                 "approval_completed", "approval_partial"]
             assert sum(event.status == "pending" for event in events) == 1
             assert db.get(WorkbenchRun, run_id).cursor == 0  # Executor, not approval, advances.
+
+
+@pytest.mark.asyncio
+async def test_partial_review_checks_only_writes_without_reauthorizing_stale_siblings():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        (run_id, change_id, _), (a, b) = await review_fixture(client)
+        url = f"/api/v1/case-change-sets/{change_id}/apply"
+        update = await client.patch(f"/api/v1/test-cases/{b['id']}", json={
+            "base_revision_id": b["current_revision_id"], "title": "New B", "steps": b["steps"],
+        })
+        assert update.status_code == 200, update.text
+        # A stale write must still reject the entire submitted batch.
+        assert (await client.post(url, json={"review_refs": [a["id"], b["id"]]})).status_code == 409
+        response = await client.post(url, json={"review_refs": [a["id"]]})
+        assert response.status_code == 200, response.text
+        assert response.json()["change_set"]["status"] == "ready"
+        assert (await client.post(url, json={"review_refs": [b["id"]]})).status_code == 409
+        with get_session_factory()() as db:
+            run = db.get(WorkbenchRun, run_id)
+            assert run.status == "waiting_approval"
+            assert run.binding["sources"][1]["version"] == b["current_revision_id"]
+            assert db.get(CaseRecord, UUID(b["id"])).current_revision_id == UUID(
+                update.json()["current_revision_id"])
+        saved = (await client.get(f"/api/v1/test-cases/{a['id']}")).json()
+        assert saved["priority"] == "P2" and saved["revision_number"] == 2
+        # Discarding B later must not silently accept another writer's revision of A.
+        edited = await client.patch(f"/api/v1/test-cases/{a['id']}", json={
+            "base_revision_id": saved["current_revision_id"], "title": "New A",
+            "steps": saved["steps"],
+        })
+        assert edited.is_success, edited.text
+        discard = await client.post(url, json={
+            "review_refs": [b["id"]], "accepted_fields": {b["id"]: []},
+        })
+        assert discard.status_code == 200, discard.text
+        with get_session_factory()() as db:
+            run = db.get(WorkbenchRun, run_id)
+            assert run.binding["sources"][0]["version"] == saved["current_revision_id"]
+            assert db.get(CaseRecord, UUID(a["id"])).current_revision_id == UUID(
+                edited.json()["current_revision_id"])
+            event = db.scalar(select(WorkbenchContinuation).where(
+                WorkbenchContinuation.run_id == run_id,
+                WorkbenchContinuation.event_kind == "approval_completed"))
+            # A partial review never lets a queued task process a changed scope.
+            assert event is not None and workbench_continuation.claim_event(db, event.id) is None
+            assert event.status == "invalidated"
+
+
+@pytest.mark.asyncio
+async def test_revision_conflict_at_write_lock_keeps_other_proposals_reviewable():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        (_, change_id, _), (a, b) = await review_fixture(client, pin_selection=False)
+        url = f"/api/v1/case-change-sets/{change_id}/apply"
+        update = await client.patch(f"/api/v1/test-cases/{b['id']}", json={
+            "base_revision_id": b["current_revision_id"], "title": "Edited", "steps": b["steps"],
+        })
+        assert update.is_success, update.text
+        conflict = await client.post(url, json={"review_refs": [a["id"], b["id"]]})
+        assert conflict.status_code == 409 and conflict.json()["detail"] == "revision_conflict"
+        with get_session_factory()() as db:
+            assert db.get(CaseRecord, UUID(a["id"])).current_revision_id == UUID(
+                a["current_revision_id"])
+        result = await client.post(url, json={"review_refs": [a["id"]]})
+        assert result.is_success, result.text
+        assert result.json()["test_cases"][0]["priority"] == "P2"
+        assert (await client.post(url, json={"review_refs": [b["id"]]})).status_code == 409
+        assert (await client.get(f"/api/v1/test-cases/{b['id']}")).json()["title"] == "Edited"
+
+
+@pytest.mark.asyncio
+async def test_partial_review_still_checks_reference_outside_the_proposal():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        (_, change_id, _), (a, reference) = await review_fixture(client, proposal_size=1)
+        edit = await client.patch(f"/api/v1/test-cases/{reference['id']}", json={
+            "base_revision_id": reference["current_revision_id"], "title": "New reference",
+            "steps": reference["steps"],
+        })
+        assert edit.is_success, edit.text
+        result = await client.post(f"/api/v1/case-change-sets/{change_id}/apply", json={
+            "review_refs": [a["id"]],
+        })
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"] == "workbench_run_source_changed"
+        with get_session_factory()() as db:
+            assert db.get(CaseRecord, UUID(a["id"])).current_revision_id == UUID(
+                a["current_revision_id"])
 
 
 @pytest.mark.asyncio

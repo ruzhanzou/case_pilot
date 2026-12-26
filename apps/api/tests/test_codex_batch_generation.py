@@ -35,7 +35,9 @@ def test_unclear_partitions_use_one_writer(text):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["valid", "unpaired", "format", "missing", "blocked", "duplicate"])
+@pytest.mark.parametrize("mode", [
+    "valid", "unpaired", "format", "missing", "resume", "blocked", "duplicate",
+])
 async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
     client, post, cid, _, wid = sandbox
     monkeypatch.setattr(get_settings(), "codex_voice_skill_root", "")
@@ -55,7 +57,8 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
 
         def run_turn(self, thread_id, text, *, on_event, output_schema):
             attempts.append(thread_id)
-            assert output_schema["properties"]["cases"]["maxItems"] == 5
+            repairing = self.called and mode in {"missing", "resume"}
+            assert output_schema["properties"]["cases"]["maxItems"] == (1 if repairing else 5)
             assert "gap_ids" not in output_schema["properties"]
             fields = output_schema["$defs"]["_Step"]["properties"]
             assert output_schema["$defs"]["_Case"]["properties"]["steps"]["maxItems"] == 100
@@ -87,9 +90,13 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
                 if mode == "format" and not self.called:
                     self.called = True
                     return SimpleNamespace(text="not json")
-                if mode == "missing":
+                if repairing:
+                    assert "T08" in text
+                    cases = [cases[2]] if mode == "resume" else []
+                elif mode in {"missing", "resume"}:
                     self.called = True
-                    cases.pop()
+                    cases.pop(2)
+                    cases[0]["priority"] = "P0"
                 if mode == "blocked":
                     return SimpleNamespace(
                         text=json.dumps({"cases": [], "review_notes": ["缺依据"]})
@@ -106,8 +113,8 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
     msg = turn["assistant_message"]
     assert (await client.get(f"/collections/{cid}/test-cases")).json() == []
     assert attempts.count("T01") == 1
-    assert attempts.count("T06") == (2 if mode in {"format", "missing"} else 1)
-    if mode in {"valid", "unpaired", "format"}:
+    assert attempts.count("T06") == (2 if mode in {"format", "missing", "resume"} else 1)
+    if mode in {"valid", "unpaired", "format", "resume"}:
         assert turn["action"]["candidate_count"] == 10
         assert [r["snapshot"]["title"] for r in state["candidates"]] == [
             f"T{i:02}" for i in range(1, 11)
@@ -115,6 +122,9 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
         completion = msg["metadata"]["workbench_agent"]["completion"]
         assert [g["count"] for g in completion["codex_batch_groups"]] == [5, 5]
         assert completion["codex_reported_usage"]["outputTokens"] == 10
+        if mode == "resume":
+            assert state["candidates"][5]["snapshot"]["priority"] == "P0"
+            assert completion["codex_batch_groups"][1]["repair_positions"] == [3]
         if mode == "unpaired":
             snapshot = state["candidates"][0]["snapshot"]
             assert snapshot["steps"] == [
@@ -135,6 +145,15 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
             assert "第1条与第2条" in msg["content"]
         if mode == "blocked":
             assert "缺依据" in msg["content"]
+
+
+@pytest.mark.parametrize("labels", [("T01", "T01"), ("T01", "T030"), ("T01", "无编号")])
+def test_short_batch_with_uncertain_positions_requires_full_group_retry(labels):
+    from casepilot_api.codex_batch_generation import _CountMismatch, _parse
+
+    raw = json.dumps({"cases": [draft(label) for label in labels]})
+    with pytest.raises(_CountMismatch):
+        _parse(raw, Assignment(3, ("T01", "T02", "T03")), repair_missing=True)
 
 
 def test_structured_reference_echo_is_not_a_visible_assertion():

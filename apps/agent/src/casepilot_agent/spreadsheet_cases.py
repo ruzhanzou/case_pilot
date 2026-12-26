@@ -232,7 +232,7 @@ def organize_spreadsheet_cases(blocks, provider, *, model_id="auto", concurrency
             )
             if parsed is None:
                 diagnostic["reason"] = (
-                    "原文件缺少用例名称、步骤或预期，或字段超出限制；未自动补写。"
+                    "请核对原文件中的用例名称、步骤、具体预期和字段限制。已保留原文。"
                 )
             else:
                 parsed["steps"] = numbered_excel_steps(values["steps"], values["expected"])
