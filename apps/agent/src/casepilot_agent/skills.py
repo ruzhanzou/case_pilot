@@ -2,6 +2,8 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
+
 _SKILL_ROOT = Path(__file__).resolve().parents[2] / "skills" / "test-case-generation"
 _VOICE_TOPIC = re.compile(
     r"语音|麦克风|唤醒词|插话|打断播报|音频路由|语者|声纹|首包音频|"
@@ -84,6 +86,18 @@ def voice_design_guidance(*texts: str) -> str:
         if isinstance(text, str) and _VOICE_TOPIC.search(text):
             return _voice_design()
     return ""
+
+
+def stage_language_guidance(stage: str) -> str:
+    """Keep the language of a new case independent of the surrounding conversation."""
+    if stage in {"test_case.generated", "enhancement.completed"}:
+        return NEW_CASE_WRITING_INSTRUCTION + "说明和提问跟随用户对话语言。"
+    if stage == "test_case.grounded":
+        return "核对和修复时保留各用例的原有语言。证据原文不翻译，说明跟随用户对话语言。"
+    return (
+        "面向用户的文本跟随当前用户请求的语言，中文请求用简体中文回答，"
+        "除非用户明确指定其他语言。界面、历史回复、资料和 Schema 的语言不影响此规则。"
+    )
 
 
 @lru_cache

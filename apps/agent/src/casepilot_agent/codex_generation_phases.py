@@ -19,6 +19,7 @@ from casepilot_agent.codex_voice_generation import (
     validate_generation_output,
 )
 from casepilot_agent.context_scope import rule_ids_schema, select_rule_scope, valid_rule_ids
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
 from casepilot_agent.skills import internal_project_guidance, voice_design_guidance
 
 
@@ -202,6 +203,8 @@ def generate_with_phases(
         )
         if skill != "context-builder":
             instruction += voice
+        if skill == "test-case-generator":
+            instruction += "\n" + NEW_CASE_WRITING_INSTRUCTION
         if reconcile:
             instruction += (
                 "\nApply the following Context Maintainer guidance only to this turn-local "
@@ -382,8 +385,7 @@ def generate_with_phases(
         payload = {
             "task": "Produce case drafts only for supported points. Link every case to point_ids. "
             "Cover each issued point or explain the gap in review_notes. Each nonempty "
-            "expected needs evidence_ids from its linked points. Do not invent outcomes. "
-            "Prefer 1–4 steps per case. Keep additional steps when the scenario requires them.",
+            "expected needs evidence_ids from its linked points. Do not invent outcomes.",
             "scope": source["requirement"], "points": target_points,
             "evidence": [item for item in source["evidence"] if item["id"] in relevant_ids],
             "max_cases": request.max_cases - reserved,

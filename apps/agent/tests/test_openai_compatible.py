@@ -3,7 +3,11 @@ import json
 import httpx
 import pytest
 
-from casepilot_agent.contracts import GenerationRequest, KnowledgeAnswer
+from casepilot_agent.contracts import (
+    NEW_CASE_WRITING_INSTRUCTION,
+    GenerationRequest,
+    KnowledgeAnswer,
+)
 from casepilot_agent.providers.embeddings import (
     OpenAICompatibleEmbeddingProvider,
 )
@@ -104,7 +108,9 @@ def test_provider_includes_conversation_memory_in_agent_prompt(
         )
     )
 
-    assert "测试对象是支付回调接口" in requests[0]["messages"][0]["content"]
+    prompt = requests[0]["messages"][0]["content"]
+    assert "测试对象是支付回调接口" in prompt
+    assert NEW_CASE_WRITING_INSTRUCTION in prompt
 
 
 def test_provider_retries_one_invalid_response(monkeypatch: pytest.MonkeyPatch) -> None:

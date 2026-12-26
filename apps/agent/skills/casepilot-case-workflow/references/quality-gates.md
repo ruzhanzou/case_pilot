@@ -1,5 +1,7 @@
 # Quality gates
 
+- For new cases, check English by default or the user's explicit case language. Preserve quoted inputs, literal outputs, identifiers and source wording. Keep existing content intact when reusing cases.
+- Check the same field order across cases. Remove redundant navigation and repeated setup. Keep concise, verb-led actions separate from observable results.
 - Cover the confirmed core flow plus material boundary, failure, recovery, permission, state, and concurrency risks supported by the request.
 - Keep each case independently executable and each expected result observable.
 - Require executable operations and observable assertions, with source-supported setup only when needed.

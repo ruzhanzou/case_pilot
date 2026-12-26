@@ -12,6 +12,17 @@ EMBEDDING_DIMENSIONS = 2048
 MAX_CASE_STEPS = 100
 MAX_CASE_PRECONDITIONS = 50
 STEP_COUNT_GUIDANCE = "步骤建议用 1–4 行，复杂流程可增加行数，保留必要操作和所有独立校验点。"
+NEW_CASE_WRITING_INSTRUCTION = (
+    "新生成的用例默认使用英文，仅当用户明确指定用例语言时才切换。"
+    "提问、界面、附件和示例的语言不算指定。标题、前置、操作和预期均使用目标语言，"
+    "包括状态名和功能描述。原样保留话术、必须逐字匹配的界面文案、测试数据、标识符和引用。"
+    "描述界面状态不等于指定显示文案，例如英文用例中进入待机状态写作 enters standby mode。"
+    "按给定结构分别写单一目标的短标题、必要前置条件、操作和预期。"
+    "操作用动词开头的短句，保留关键输入和触发时机，省略重复铺垫。预期直接写可观察的结果。"
+    "同一动作同时产生的结果尽量在一行写全。"
+    "直接复用、局部改写时不得翻译未授权修改的内容。"
+    + STEP_COUNT_GUIDANCE
+)
 
 
 def is_vague_test_validation(expected: str) -> bool:

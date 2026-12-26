@@ -45,7 +45,7 @@ CONTRACT = "case_batch_v2"
 BATCH_SIZE = 5
 BATCH_CONCURRENCY = 4
 MAX_REPAIR_ROUNDS = 2
-PROMPT_VERSION = "case-batch-v17-independent-checkpoints"
+PROMPT_VERSION = "case-batch-v18-english-default"
 
 
 class CaseContent(BaseModel):

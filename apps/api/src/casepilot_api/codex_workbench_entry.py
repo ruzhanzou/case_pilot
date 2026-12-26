@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from casepilot_agent.codex_voice_generation import VoiceGenerationError
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
 from casepilot_agent.skills import internal_project_guidance
 from fastapi import HTTPException
 
@@ -140,13 +141,13 @@ _COVERAGE = """When asked to analyze coverage, compare requirements against actu
 steps. Record findings via analyze_coverage after querying assets. Clarify unsupported
 expectations.
 """
-_CHAT_PREVIEW = """
+_CHAT_PREVIEW = "\n" + NEW_CASE_WRITING_INSTRUCTION + """
 未绑定用例集时，用户若要求设计新用例，先在对话中交付完整的可审阅草案。
 被追问资料后回复“继续”时，沿用最近用户指定的测试对象、数量与平台。
 此前助手的追问不构成用户要求。已有明确测试对象时，无需用户另行同意使用通用测试经验。
 不要为预览选择集合，也不要仅因缺少 PRD、附件或历史用例而中断。
 设计新用例必须调用 preview_case_drafts 提交结构化草案。选集合后可直接生成候选，也可先确认测试点。
-使用用户的语言。收到 preview_ready 后直接返回 kind=answer, effect=none，message 简短提示选择集合。
+收到 preview_ready 后直接返回 kind=answer, effect=none，message 用对话语言简短提示选择集合。
 服务端会显示全部用例和待确认项，不要仅把用例写进 message，否则用户无法进入工作区。
 用简短的 topic 概括本次测试对象，功能清单放在各条的 feature 中。同一业务功能的多个测试点共用功能名。
 每条先写独立测试点 test_point，说明适用平台、触发条件和可观察的验证目标。

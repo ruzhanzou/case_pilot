@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
 from test_codex_candidate_sync import keys, sandbox  # noqa: F401
 from test_codex_workbench_acceptance import ScriptedCodex
 
@@ -185,6 +186,7 @@ async def test_unbound_followup_keeps_goal_and_returns_chat_only(sandbox, turns)
         })
         instructions, history = turns[-1]
         assert entry._CHAT_PREVIEW in instructions
+        assert NEW_CASE_WRITING_INSTRUCTION in instructions
         assert entry._GENERATE not in instructions
         assert entry._EVIDENCE in instructions
         assert history[-1] == {"role": "user", "content": message}
@@ -213,6 +215,7 @@ async def test_internal_or_bound_chat_keeps_evidence_rules(
         instructions, _ = turns[-1]
         assert entry._CHAT_PREVIEW not in instructions
         assert entry._GENERATE in instructions
+        assert NEW_CASE_WRITING_INSTRUCTION in instructions
         assert ("public namesakes" in instructions) == (wid == unbound)
         assert "preview_case_drafts" not in instructions
 

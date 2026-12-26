@@ -1,12 +1,45 @@
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
 from casepilot_agent.skills import (
     internal_project_guidance,
     load_test_case_generation_skill,
+    stage_language_guidance,
     voice_design_guidance,
 )
+
+
+def test_case_output_language_is_scoped_to_new_content():
+    writing = stage_language_guidance("test_case.generated")
+    assert "默认使用英文" in writing and "明确指定用例语言" in writing
+    assert "1–4" in writing and "原样保留话术" in writing
+    assert stage_language_guidance("enhancement.completed") == writing
+    assert "保留各用例的原有语言" in stage_language_guidance("test_case.grounded")
+    for stage in ("feature.generated", "test_point.generated", "test_case.rewritten"):
+        assert "默认使用英文" not in stage_language_guidance(stage)
+
+
+def test_codex_download_matches_both_standalone_skills():
+    root = Path(__file__).resolve().parents[3]
+    expected = {"LICENSE": root / "LICENSE", "使用说明.md": root / "docs/codex-skills.md"}
+    with ZipFile(root / "docs/downloads/casepilot-codex-skills.zip") as archive:
+        for folder, name in (
+            ("test-case-generation", "casepilot-test-case-generation"),
+            ("casepilot-case-workflow", "casepilot-case-workflow"),
+        ):
+            base = root / "apps/agent/skills" / folder
+            references = (base / "references").glob("*.md")
+            for file in [base / "SKILL.md", base / "agents/openai.yaml", *references]:
+                expected[f"{name}/{file.relative_to(base).as_posix()}"] = file
+            assert "references/case-format.md" in archive.read(f"{name}/SKILL.md").decode()
+            template = archive.read(f"{name}/references/case-format.md").decode()
+            assert "| Step | Action | Expected Result |" in template
+            assert 'Say “停止” during playback.' in template
+        assert sorted(archive.namelist()) == sorted(expected)
+        for key, path in expected.items():
+            assert archive.read(key) == path.read_bytes(), key
 
 
 @pytest.mark.parametrize("project", [None, "untrusted project name"])

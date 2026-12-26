@@ -1,6 +1,7 @@
 """Opt-in synthetic model check of generation and two selected edits. No adoption."""
 
 import os
+import re
 from time import monotonic
 
 import pytest
@@ -15,7 +16,10 @@ from casepilot_api.config import get_settings
 @pytest.mark.skipif(
     os.getenv("CASEPILOT_RUN_REAL_VOICE_WORKFLOW") != "1", reason="opt-in real Codex workflow",
 )
-async def test_real_voice_generation_then_two_edits(sandbox, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("explicit_chinese", [False, True])
+async def test_real_voice_generation_then_two_edits(
+    sandbox, monkeypatch, explicit_chinese,  # noqa: F811
+):
     client, post, collection, _, conversation = sandbox
     monkeypatch.setattr(entry, "run_codex_workbench", runtime.run_codex_workbench)
     monkeypatch.setattr(get_settings(), "codex_voice_phases_enabled", False)
@@ -39,14 +43,23 @@ async def test_real_voice_generation_then_two_edits(sandbox, monkeypatch):  # no
     draft = await turn(
         "generate",
         "为 VoiceAI 语音助手设计恰好一条候选用例。正在播报天气时，用户插话说“停止”，"
-        "当前播报停止，界面切换为聆听。请保留两个可观察结果，不增加时延阈值。",
+        "当前播报停止，界面切换为聆听。请保留两个可观察结果，不增加时延阈值。"
+        + ("请用中文生成用例。" if explicit_chinese else ""),
     )
     body = draft["snapshot"]
     print(body["title"], body["steps"])
     assert draft["version"] == 1
-    assert any("停止" in s["action"] for s in body["steps"])
-    checks = "".join(s["expected"] for s in body["steps"])
-    assert "聆听" in checks and any(w in checks for w in ("停止", "中断", "终止"))
+    assert 1 <= len(body["steps"]) <= 4
+    actions = " ".join(s["action"] for s in body["steps"])
+    assert "停止" in actions
+    checks = " ".join(s["expected"] for s in body["steps"]).lower()
+    if explicit_chinese:
+        assert re.search("[一-鿿]", body["title"])
+        assert "聆听" in checks and any(w in checks for w in ("停止", "中断", "终止"))
+    else:
+        for text in (body["title"], *body["preconditions"], actions.replace("停止", ""), checks):
+            assert re.search("[a-zA-Z]", text)
+        assert "listen" in checks and any(w in checks for w in ("stop", "end", "cease", "halt"))
     for step, ids in zip(body["steps"], body["step_evidence_ids"], strict=True):
         assert ids == (["REQ-1"] if step["expected"] else [])
 

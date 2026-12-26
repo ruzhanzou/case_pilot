@@ -23,7 +23,7 @@ from casepilot_agent.contracts import (
     GENERATION_GROUNDING_INSTRUCTION,
     MAX_CASE_PRECONDITIONS,
     MAX_CASE_STEPS,
-    STEP_COUNT_GUIDANCE,
+    NEW_CASE_WRITING_INSTRUCTION,
     Priority,
     SourceRef,
     TestCaseDraft,
@@ -61,7 +61,7 @@ BASE_INSTRUCTIONS = (
     "若没有任何可确定场景，返回空 cases 并说明缺少的依据。"
     + GENERATION_GROUNDING_INSTRUCTION
     + CASE_DESIGN_INSTRUCTION
-    + STEP_COUNT_GUIDANCE
+    + NEW_CASE_WRITING_INSTRUCTION
 )
 
 VOICE_ADAPTATION = (

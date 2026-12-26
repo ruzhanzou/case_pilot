@@ -575,7 +575,7 @@ def test_batch_configuration_preserves_coverage(size, concurrency, count):
 
             return OutputQuantity()
         calls.append(payload)
-        assert payload["prompt_version"] == "case-batch-v17-independent-checkpoints"
+        assert payload["prompt_version"] == "case-batch-v18-english-default"
         assert payload["batch_count"] <= size
         return execute(stage, instruction, payload, result_type, model_id)
 

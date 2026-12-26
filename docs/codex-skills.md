@@ -9,6 +9,12 @@
 
 两个文件夹可独立安装，也可同时安装。每次直接点名所需 Skill。无需安装 CasePilot 服务即可根据提供的资料生成候选。
 
+## 输出规则
+
+两份 Skill 默认用英文生成新用例。中文提问、中文需求文档和中文界面都不会自动切换用例语言。要改用其他语言，请明确写出“用中文生成用例”或“用日语写用例”。说明、澄清和待确认项跟随对话语言。口令、精确文案、测试数据和来源编号保留原文，直接复用和局部改写不会翻译未改动的字段。
+
+对话中每条用例按编号、标题、前置条件、操作与预期表格、引用的顺序输出。步骤通常为 1–4 行，操作以动词开头，预期直接写可观察结果。复杂流程保留必要步骤和全部独立检查点。提供 JSON Schema 时沿用规定的字段和类型。
+
 ## 安装
 
 1. 解压后，选择名称以 `casepilot-` 开头的技能文件夹，整个复制到当前用户的 `~/.codex/skills/`。Windows 下默认是 `%USERPROFILE%\.codex\skills\`。自定义了 `CODEX_HOME` 时使用该目录下的 `skills`。遇到同名目录，先把原目录备份到技能目录之外。
@@ -21,7 +27,21 @@
 
 > 使用 $casepilot-test-case-generation。REQ-1 规定，天气播报过程中用户说“停止”，当前播报停止，界面回到聆听状态。请生成 1 条候选，列出前置条件、操作、可观察的预期和需求依据，不入库。
 
-核对两个结果是否都保留。需求没有指定停止耗时，不能自行添加时延门槛。
+示例中的 TC-01 和 TP-01 为本轮编号。
+
+### TC-01
+
+**Title** Stop weather playback by voice
+
+**Preconditions** The assistant is reading the weather forecast.
+
+| Step | Action | Expected Result |
+| --- | --- | --- |
+| 1 | Say “停止” during playback. | Playback stops. The assistant returns to listening mode. |
+
+**References** TP-01 · REQ-1
+
+核对英文步骤中是否原样保留“停止”，以及两个预期是否齐全。需求没有指定停止耗时，不能自行添加时延门槛。再加上“请用中文生成用例”重试，字段顺序应保持一致。
 
 **先比对，后补充**
 

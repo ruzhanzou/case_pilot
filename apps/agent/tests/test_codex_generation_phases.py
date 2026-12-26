@@ -10,6 +10,7 @@ from casepilot_agent.codex_voice_generation import (
     VoiceSkillBundle,
     build_generation_request,
 )
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
 
 CASE = {"point_ids": ["TP-1"], "title": "现场命中提醒", "module": "提醒", "case_type": "functional",
         "priority": "P1", "tags": [], "preconditions": [],
@@ -284,6 +285,9 @@ def test_one_bounded_rework_keeps_the_review_veto():
     assert [row.phase for row in result.usage][-2:] == ["cases_rework", "review_rework"]
     assert server.calls[5][0] != server.calls[3][0]
     assert server.calls[6][0] == server.calls[2][0]
+    writers = {server.calls[3][0], server.calls[5][0]}
+    for thread, instruction in enumerate(server.instructions, 1):
+        assert (NEW_CASE_WRITING_INSTRUCTION in instruction) == (str(thread) in writers)
 
 
 @pytest.mark.parametrize("found", [True, False])

@@ -3,7 +3,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from casepilot_agent.contracts import KnowledgeAnswer
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION, KnowledgeAnswer
 from casepilot_agent.providers.agents_sdk import AgentsSdkProvider
 
 
@@ -18,6 +18,7 @@ class FakeAPITimeoutError(TimeoutError):
     "stage,timeouts",
     [
         ("knowledge.answered", 0),
+        ("test_case.generated", 0),
         ("test_case.generated", 1),
         ("test_case.generated", 2),
         ("knowledge.answered", 1),
@@ -125,6 +126,13 @@ def test_agents_sdk_provider_uses_explicit_openai_compatible_client(
     assert captured["client"]["base_url"] == "https://ark.example/v1"
     assert captured["client"]["max_retries"] == 0
     assert captured["model"]["model"] == "doubao-test"
+    instructions = captured["agent"]["instructions"]
+    if stage == "test_case.generated":
+        assert NEW_CASE_WRITING_INSTRUCTION in instructions
+        assert "中文请求用简体中文回答" not in instructions
+    else:
+        assert NEW_CASE_WRITING_INSTRUCTION not in instructions
+        assert "中文请求用简体中文回答" in instructions
     output_schema = captured["agent"]["output_type"]
     assert output_schema.output_type is KnowledgeAnswer
     assert captured["agent"]["model_settings"].extra_body == (

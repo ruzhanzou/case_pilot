@@ -5,6 +5,7 @@ from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
+from casepilot_agent.contracts import NEW_CASE_WRITING_INSTRUCTION
 from test_codex_candidate_sync import sandbox  # noqa: F401
 from test_codex_workbench_acceptance import ScriptedCodex
 from test_codex_workflow import draft
@@ -47,6 +48,7 @@ async def test_direct_batch_atomicity(sandbox, monkeypatch, mode):  # noqa: F811
 
     class Writer(ScriptedCodex):
         def start_thread(self, **kw):
+            assert NEW_CASE_WRITING_INSTRUCTION in kw["developer_instructions"]
             assert kw["config"] == {"model_reasoning_effort": "low"}
             assert not kw["dynamic_tools"] and kw["disable_environment"] and kw["ephemeral"]
             self.labels = re.findall(r"T\d\d", kw["developer_instructions"])
