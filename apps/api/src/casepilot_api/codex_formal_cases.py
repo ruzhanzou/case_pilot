@@ -18,9 +18,17 @@ from casepilot_api.workbench_tools import (
 )
 
 FORMAL_CASE_GUIDANCE = """
-For a formal test-case edit or deletion, inspect the exact selected cases and revisions,
-then call prepare_rewrite or prepare_delete. If the selection is not the requested scope,
-query for the requested formal cases and select those observed versions before proposing.
+For a formal edit WITH chat references, call query_assets(scope="selection", limit=100).
+For a clear edit within those references, including filters like "only P1", pass the
+complete selection's source_batch as sources and selection_version as base_version to
+prepare_rewrite with an inline CASE_MODIFY plan in this same turn. These sources verify
+the pinned revisions. The server narrows them using the original user instruction.
+Do not send only the matching subset, change the selection or ask for adoption checkboxes.
+If the request conflicts with the references, clarify. Without references, query and
+select exact observed versions before proposing. For deletion inspect and select the
+exact requested versions and call prepare_delete.
+Reading cases alone does not prepare a review. Do not end with a promise of future work.
+After successful preparation report its prepare receipt and stop. Never claim it was applied.
 For rewriting or regenerating ALL existing formal cases in the current collection:
 1. Call query_assets(scope="current_collection", limit=100). Check has_more and truncation.
 2. If source_batch covers the exact requested cases, use that string as sources in
@@ -29,7 +37,7 @@ Skip selection if already exact. Never expand a subset or a conflicting selectio
 3. Call prepare_rewrite with the SAME sources string, the latest selection.version and
 an inline CASE_MODIFY plan. Stop after successful preparation. Do not copy UUIDs or
 read the cases individually. A rejected selection needs corrected inputs, not more details.
-For subsets, multiple pages or deletion pass explicit ref/version pairs instead.
+Without a complete token, or for deletion, pass all exact selected ref/version pairs.
 Never fall back to all cases or treat selection as approval. Include the complete
 typed goal plan, either inline or via plan_work. An inline plan maps parallel arrays of
 strings. For a single action: {"steps":["准备审阅"],"plan_actions":["CASE_MODIFY"]} (or
@@ -73,8 +81,10 @@ class RegenerationArguments(BaseModel):
     sources: str = Field(pattern="^batch-[0-9a-f]{12}$", description="Exact source_batch token.")
 
 
-def _regeneration_scope(args, result):
+def _rewrite_projection(args, result):
     """Routing needs the exact scope. The worker reads and reviews the pinned content."""
+    if (result.get("action") or {}).get("change_set_id"):
+        return {k: v for k, v in result.items() if k != "operation_plan"}
     if result.get("source_batch"):
         return {
             **result,
@@ -90,8 +100,6 @@ def _regeneration_scope(args, result):
             "status": "completed",
             "selection": {"version": state["version"], "count": len(state["items"])},
         }
-    if (result.get("action") or {}).get("change_set_id"):
-        return {k: v for k, v in result.items() if k != "operation_plan"}
     return result
 
 
@@ -100,10 +108,13 @@ def with_asset_batches(bridge, tools, *, regenerate=False):
     batches = {}
     assets = CodexCaseAssets(bridge.db, bridge.account, bridge.conversation)
     requested = {f"asset:{cid}" for cid in bridge.payload.target_case_ids}
+    can_rewrite = any(t.name == "prepare_rewrite" for t in tools)
 
     def wrap(tool):
-        if regenerate and tool.name in {"query_assets", "select_assets", "prepare_rewrite"}:
-            tool = replace(tool, project_result=_regeneration_scope)
+        if tool.name == "prepare_rewrite" or (
+            regenerate and tool.name in {"query_assets", "select_assets"}
+        ):
+            tool = replace(tool, project_result=_rewrite_projection)
         if tool.name == "query_assets":
             def query(args):
                 scope = args.get("scope", "current_collection")
@@ -133,7 +144,16 @@ def with_asset_batches(bridge, tools, *, regenerate=False):
                 version = state.get("version", 0)
                 key = (bridge.conversation.collection_id, scope, pairs, version)
                 batch = batches.setdefault(key, "batch-" + token_hex(6))
-                return {**result, "source_batch": batch, "selection_version": version}
+                result = {**result, "source_batch": batch, "selection_version": version}
+                if scope == "selection" and pinned and can_rewrite:
+                    result["if_rewrite_requested"] = {
+                        "tool": "prepare_rewrite",
+                        "arguments": {"sources": batch, "base_version": version},
+                        "instruction": "Read only so far. For an explicit edit, call this tool "
+                        "now with the full plan (CASE_MODIFY), even for a filtered subset. "
+                        "The server evaluates the original filters. For queries do not edit.",
+                    }
+                return result
 
             description = tool.description + (
                 " Full regeneration returns case keys and titles with a revision-pinned "
@@ -153,7 +173,23 @@ def with_asset_batches(bridge, tools, *, regenerate=False):
                 args["plan"] = {"steps": ["准备改写审阅"], "plan_actions": ["CASE_MODIFY"]}
             token = args.get("sources")
             if not isinstance(token, str):
-                return tool.handler(args)
+                result = tool.handler(args)
+                if (tool.name == "prepare_rewrite" and token
+                        and result.get("error_code") == "formal_case_exact_selection_required"):
+                    # Reject the partial call. Only suggest an already observed
+                    # selection; the retry rechecks membership and revisions below.
+                    sent = {(row["ref"], row["version"]) for row in token}
+                    for (collection, scope, pairs, version), batch in batches.items():
+                        if (scope == "selection" and collection == bridge.conversation.collection_id
+                                and version == args.get("base_version")
+                                and len(sent) == len(token) and sent < set(pairs)):
+                            return {
+                                **result, "source_batch": batch,
+                                "message": "Retry prepare_rewrite with source_batch as sources "
+                                "and the same base_version. The original instruction filters the "
+                                "pinned selection. Adoption checkboxes are unrelated.",
+                            }
+                return result
             match = next((key for key, value in batches.items() if value == token), None)
             if (not match or args.get("action", "replace") != "replace"
                     or args.get("active_collection_id") is not None):
@@ -241,8 +277,8 @@ def formal_case_tools(bridge, revisions):
         from_workbench_spec(plan),
         CodexTool(
             "prepare_rewrite",
-            "Prepare review-only changes to exactly selected formal test cases, not application. "
-            "Original user instruction drives the existing rewrite worker.",
+            "Prepare edits for review. Supply the entire pinned selection as sources, preferably "
+            "its source_batch, even for a subset. The server applies the user's filters.",
             schema, handler("CASE_MODIFY"), effect="prepare",
         ),
         CodexTool(

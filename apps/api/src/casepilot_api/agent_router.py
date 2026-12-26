@@ -759,7 +759,10 @@ def select_case_scope(
         Runner,
         set_tracing_disabled,
     )
+    from casepilot_agent.providers.responses import is_ark_turbo_responses
     from openai import AsyncOpenAI
+
+    from casepilot_api.config import get_settings
 
     if not api_key or len(cases) > 2000:
         raise ValueError("scope_model_unavailable_or_collection_too_large")
@@ -781,6 +784,18 @@ def select_case_scope(
     client = AsyncOpenAI(
         api_key=api_key, base_url=base_url.rstrip("/"), timeout=timeout_seconds, max_retries=0
     )
+    scope_settings = structured_model_settings()
+    # Selection is an upper bound, not permission to ignore predicates such as
+    # "only P1" or exclusions. Keep the full selector and all response checks.
+    if (
+        intent == "CASE_MODIFY"
+        and 0 < len(cases) <= 20
+        and set(context.get("selected_ids", ())) == set(aliases)
+        and not context.get("proposal")
+        and not context.get("validation_feedback")
+        and is_ark_turbo_responses(get_settings().agent_api_type, base_url, model_name)
+    ):
+        scope_settings.extra_body = {"thinking": {"type": "disabled"}}
     agent = Agent(
         name="Case scope selector",
         instructions=(
@@ -827,7 +842,7 @@ def select_case_scope(
             + json.dumps(CaseScopeDecision.model_json_schema(), ensure_ascii=False)
         ),
         model=compatible_model(model=model_name, openai_client=client),
-        model_settings=structured_model_settings(),
+        model_settings=scope_settings,
         output_type=AgentOutputSchema(CaseScopeDecision, strict_json_schema=False),
     )
     decision = _run_routing_agent(

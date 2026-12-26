@@ -117,6 +117,12 @@ async def test_exact_formal_proposal_requires_human_review(monkeypatch, operatio
             assert observed["stale"]["error_code"] == "workbench_selection_version_conflict"
             assert observed["expanded"]["error_code"] == "formal_case_exact_selection_required"
             assert observed["good"]["_receipt"]["effect"] == "prepare", observed
+            if operation == "CASE_MODIFY":
+                # The model can report the receipt without consuming a second
+                # copy of every case. The workspace still needs the full plan.
+                assert "operation_plan" not in observed["good"]
+                assert observed["good"]["action"] == turn["action"]
+                assert turn["operation_plan"]["operations"]
         agent = turn["assistant_message"]["metadata"]["workbench_agent"]
         assert any(row["tool"] == tool and row["effect"] == "prepare"
                    for row in agent["receipts"]), turn["assistant_message"]["content"]

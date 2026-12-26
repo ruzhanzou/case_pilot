@@ -238,6 +238,7 @@ def _interpret_generation_choice(
 ):
     """Interpret strategy and selection without interpreting numeric text locally."""
     from agents import Agent, Runner, set_tracing_disabled
+    from casepilot_agent.providers.responses import is_ark_turbo_responses
     from openai import AsyncOpenAI
 
     from casepilot_api.agent_router import _run_routing_agent
@@ -264,6 +265,15 @@ def _interpret_generation_choice(
     collection_only = (
         collection_catalog is not None and case_ids is None and not conversation_memory
     )
+    model_options = optional_model_settings(settings)
+    if (
+        collection_only and not retry_only and explicit_collection_only
+        and current_collection_id and 0 < len(collection_catalog) <= 20
+        and is_ark_turbo_responses(
+            settings.agent_api_type, settings.agent_base_url, settings.routing_model
+        )
+    ):
+        model_options["model_settings"].extra_body = {"thinking": {"type": "disabled"}}
     agent = Agent(
         name="Task retry"
         if retry_only
@@ -314,7 +324,7 @@ def _interpret_generation_choice(
             openai_client=client,
             settings=settings,
         ),
-        **optional_model_settings(settings),
+        **model_options,
         output_type=RetryChoice
         if retry_only
         else CollectionReference

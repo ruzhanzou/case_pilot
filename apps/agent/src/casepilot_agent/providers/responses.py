@@ -5,6 +5,17 @@ from urllib.parse import urlsplit, urlunsplit
 from agents.exceptions import ModelBehaviorError
 
 
+def is_ark_turbo_responses(api_type: str, base_url: str, model: str) -> bool:
+    """Only the configured native Responses endpoint supports this fast profile."""
+    host = urlsplit(base_url).hostname or ""
+    return (
+        api_type == "responses"
+        and host.startswith("ark.")
+        and host.endswith(".volces.com")
+        and model == "doubao-seed-2.1-turbo"
+    )
+
+
 class IncompleteResponseError(ModelBehaviorError, ValueError):
     """Use the worker's bounded schema retries while preserving the API ValueError contract."""
 

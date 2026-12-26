@@ -156,7 +156,8 @@ export function CaseCollectionChanges({ cases, changeSet, acceptedFields, busy, 
             `Selection includes ${hiddenSelection} cases outside these results.`,
             `已选范围包含筛选外的 ${hiddenSelection} 条用例。`,
           )}</p>}
-          {!filteredItems.length && <p>{pick("No matching changes. Adjust or clear the filters.", "没有匹配的变更，请调整或清空筛选条件。")}</p>}
+          {!filteredItems.length && (changeSet.status !== "generating" || filtered) &&
+            <p>{pick("No matching changes. Adjust or clear the filters.", "没有匹配的变更，请调整或清空筛选条件。")}</p>}
           <div id={review.listId} className="collection-changes__items">{filteredItems.map((item) => {
             const itemIsDelete = isDeletion(item);
             const itemIncomplete = item.quality?.passed === false;

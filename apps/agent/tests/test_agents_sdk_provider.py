@@ -832,3 +832,46 @@ def test_confirmed_text_batch_preserves_evidence_and_only_accelerates_explicit_i
         stage="test_case.generated", instruction="按已确认测试点生成用例", payload=data,
         result_type=ReviewContentBatch, model_id="auto",
     )
+
+
+@pytest.mark.parametrize("variant", ["plain", "evidence", "repair", "image", "large", "other"])
+def test_fast_local_rewrite_only_for_small_first_pass_text_edits(monkeypatch, variant):
+    from agents import Runner
+
+    from casepilot_agent.contracts import RewritePatchBatch
+
+    provider = AgentsSdkProvider(
+        base_url="https://ark.cn-beijing.volces.com/v1", api_key="test-only",
+        model="doubao-seed-2.1-turbo" if variant != "other" else "other",
+        pro_model="quality", local_model="local", timeout=60, api_type="responses",
+    )
+    data = {
+        "validation_mode": "human_review_basic",
+        "shared": [{"instruction": "每条追加刷新列表校验"}],
+        "items": [{"ref": "r1", "test_case": {"title": "查询"}}],
+    }
+    if variant == "evidence":
+        data["shared"][0]["context"] = {"evidence_ref_indexes": [0]}
+    if variant == "repair":
+        data["validation_feedback"] = {"r1": "缺少预期"}
+    if variant == "image":
+        from casepilot_agent.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "image_models", "doubao-seed-2.1-turbo")
+        provider.image_inputs = [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]
+    if variant == "large":
+        data["items"][0]["test_case"]["title"] = "长" * 15000
+
+    async def run(agent, *args, **kwargs):
+        fast = {"thinking": {"type": "disabled"}}
+        assert agent.model_settings.extra_body == (fast if variant == "plain" else {})
+        return SimpleNamespace(
+            final_output=RewritePatchBatch(items=[]),
+            context_wrapper=SimpleNamespace(usage=SimpleNamespace()),
+        )
+
+    monkeypatch.setattr(Runner, "run", run)
+    provider.complete(
+        stage="rewrite.batch", instruction="改写", payload=data,
+        result_type=RewritePatchBatch, model_id="auto",
+    )

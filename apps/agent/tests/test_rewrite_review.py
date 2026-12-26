@@ -345,3 +345,18 @@ def test_unconditional_regeneration_rejects_added_or_lost_assertion_rows(extra):
     assert result.proposed == request.test_case
     assert len(provider.generated) == 2 and not provider.reviewed
     assert "预期" in provider.generated[-1]["validation_feedback"]["case"]
+
+
+def test_ten_local_edits_overlap_and_publish_only_reviewed_changes_in_input_order():
+    provider = Provider(Barrier(2, timeout=2))
+    requests = {str(i): entry(instruction="将第二步操作改为点击提交")[1] for i in range(10)}
+    previews = []
+    result = GenerationPipeline(provider).rewrite_many(
+        requests, on_batch=lambda done, total: previews.append(list(done))
+    )
+    assert [len(part) for part in previews] == [5, 10]
+    assert [len(p["items"]) for p in provider.reviewed] == [5, 5]
+    assert all(part == sorted(part, key=int) for part in previews)
+    assert list(result) == list(requests)
+    assert all(c.quality.passed and c.proposed.steps[1].action == "点击提交"
+               for c in result.values())

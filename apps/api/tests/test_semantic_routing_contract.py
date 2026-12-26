@@ -459,3 +459,30 @@ def test_nonexecuting_clause_cannot_resume_a_mutation_task(monkeypatch, speech_a
     assert result.operations[1].intent == "KNOWLEDGE_QA"
     assert result.operations[1].resume_operation_id is None
     assert not result.operations[1].requires_confirmation
+
+
+def test_bound_collection_without_alternatives_needs_no_model(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from uuid import uuid4
+
+    from casepilot_api.conversation import collections, runtime
+
+    current, other = uuid4(), uuid4()
+    db = Mock()
+    db.execute.return_value = [(current, "主集合")]
+    conversation = SimpleNamespace(collection_id=current, space_id=uuid4())
+    monkeypatch.setattr(runtime.settings, "agent_provider", "openai_compatible")
+    interpret = Mock(return_value=SimpleNamespace(target_collection_id=str(other)))
+    monkeypatch.setattr(runtime, "interpret_generation_choice", interpret)
+    _, chosen = collections._collection_candidates(
+        db, conversation, "仅改写已选用例", explicit_only=True
+    )
+    interpret.assert_not_called()
+    assert chosen is None
+    db.execute.return_value = [(current, "主集合"), (other, "订单")]
+    _, chosen = collections._collection_candidates(
+        db, conversation, "请在订单集合里改写", explicit_only=True
+    )
+    interpret.assert_called_once()
+    assert chosen == other

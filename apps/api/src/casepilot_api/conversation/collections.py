@@ -70,6 +70,11 @@ def _collection_candidates(
     if settings.agent_provider != "mock":
         if not candidates:
             return candidates, None
+        # The only valid target is already bound. The evidence validator
+        # normalizes both that ID and an absent reference to no switch.
+        if (explicit_only and len(candidates) == 1
+                and candidates[0]["id"] == str(conversation.collection_id)):
+            return candidates, None
         from openai import APIConnectionError, APIStatusError
 
         from casepilot_api.model_client import model_failure_detail

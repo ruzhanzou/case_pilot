@@ -536,3 +536,44 @@ def test_compact_regeneration_requires_standalone_full_scope():
     ]:
         scoped = ConversationMessageCreate.model_validate({**payload.model_dump(), **change})
         assert not full_regeneration_requested(scoped, lifecycle, cid)
+
+
+@pytest.mark.asyncio
+async def test_subset_rewrite_retries_with_pinned_batch_and_narrows_scope(workspace, monkeypatch):
+    w = workspace
+    monkeypatch.setattr(conversation_runtime, "enqueue_task", lambda *a, **k: None)
+    other = await w.post(w.official, {
+        "case_key": "LOG-2", "title": "保护用例", "priority": "P0",
+        "steps": [{"action": "输入账号", "expected": "进入首页"}],
+    })
+    sources = [
+        {"ref": f"asset:{r['id']}", "version": r["current_revision_id"]}
+        for r in [w.asset, other]
+    ]
+    resp = await w.client.patch(
+        f"/workspaces/{w.wid}/selection", json={"base_version": 0, "sources": sources}
+    )
+    assert resp.is_success
+    seen = {}
+
+    def rewrite(call):
+        page = call("query_assets", scope="selection", limit=100)
+        plan = {"steps": ["修改所选 P1"], "plan_actions": ["CASE_MODIFY"]}
+        args = {"base_version": page["selection_version"], "plan": plan}
+        wrong = call("prepare_rewrite", sources=[{**sources[0], "version": str(uuid4())}], **args)
+        assert not wrong.get("source_batch") and not wrong["_receipt"]
+        rejected = call("prepare_rewrite", sources=sources[:1], **args)
+        seen.update(rejected)
+        assert not rejected["_receipt"] and not rejected["applied"]
+        assert rejected["source_batch"] == page["source_batch"]
+        hint = page["if_rewrite_requested"]
+        assert hint["arguments"]["sources"] == rejected["source_batch"]
+        retry = call(hint["tool"], **hint["arguments"], plan=plan)
+        assert retry["_receipt"]
+
+    turn = await w.send("仅修改选中用例中的P1用例，把标题改为已更新", rewrite, effect="prepare")
+    assert seen["error_code"] == "formal_case_exact_selection_required"
+    assert turn["action"]["change_set_id"]
+    operation, = turn["operation_plan"]["operations"]
+    assert operation["target"]["case_ids"] == [w.asset["id"]]
+    assert len((await w.state())["context"]["workbench_selection"]["items"]) == 2

@@ -14,11 +14,16 @@ from casepilot_agent.contracts import (
     GenerationRequest,
     GenerationResult,
     RewriteCandidate,
+    RewritePatchBatch,
     RewriteRequest,
     StructuredResultT,
     UsageMetadata,
 )
-from casepilot_agent.providers.responses import responses_base_url, responses_model
+from casepilot_agent.providers.responses import (
+    is_ark_turbo_responses,
+    responses_base_url,
+    responses_model,
+)
 from casepilot_agent.providers.structured_output import recovering_output_schema
 from casepilot_agent.rewrite_review import REVIEW_STAGE, RegenerationBatch
 from casepilot_agent.skills import load_test_case_generation_skill
@@ -190,15 +195,18 @@ class AgentsSdkProvider:
         )
         focused = rewrite or candidate_review
         compact = payload.get("output_contract") == "case_batch_v2" or rewrite
-        host = urlparse(self.base_url).hostname or ""
         batch_generation = stage == "test_case.generated" and compact
-        turbo = (
-            self.api_type == "responses"
-            and host.startswith("ark.")
-            and host.endswith(".volces.com")
-            and resolved_model == "doubao-seed-2.1-turbo"
+        turbo = is_ark_turbo_responses(self.api_type, self.base_url, resolved_model)
+        # Only speed up the first draft. Repairs and evidence-based changes keep
+        # the normal reasoning budget; every patch still goes through review.
+        small_edit = (
+            turbo and stage == "rewrite.batch" and basic_review
+            and issubclass(result_type, RewritePatchBatch)
+            and not evidence_review and not getattr(self, "image_inputs", None)
+            and not payload.get("validation_feedback")
+            and len(json.dumps(payload, ensure_ascii=False)) <= 12000
         )
-        fast_patch = turbo and (review or result_type is RegenerationBatch)
+        fast_patch = small_edit or (turbo and (review or result_type is RegenerationBatch))
         stage_timeout = (
             self.generation_timeout
             if stage.startswith(("test_case.", "enhancement.", "rewrite.batch"))

@@ -429,3 +429,22 @@ test("long FR lists cannot displace the active question and keep original eviden
   assert.match(notes!.textContent!, /First item.*Spec.*Page 9.*Second item/);
   assert.match(container.textContent!, /Which file\?.*First item/);
 });
+
+test("waiting for the first rewrite batch does not suggest removing filters", async () => {
+  const { CaseCollectionChanges } = await import("../components/case-collection-changes");
+  type ChangeSet = import("../lib/casepilot-api").CaseChangeSetDto;
+  const changes = (status: ChangeSet["status"]) => h(CaseCollectionChanges, {
+    cases: [], acceptedFields: {},
+    changeSet: {
+      id: "preview", conversation_id: "thread", generation_job_id: "job", instruction: "edit",
+      scope: "current", status, items: [], created_at: "2026-12-27T00:00:00Z", applied_at: null,
+    },
+    busy: false, onToggleField: () => {}, onApply: async () => {},
+    onAcceptUnchanged: async () => {}, onDiscardItem: async () => {}, onReject: async () => {},
+  });
+  await render(changes("generating"));
+  assert.ok(container.querySelector('[data-testid="rewrite-batch-preview"]'));
+  assert.doesNotMatch(container.textContent ?? "", /No matching changes/);
+  await render(changes("ready"));
+  assert.match(container.textContent ?? "", /No matching changes/);
+});

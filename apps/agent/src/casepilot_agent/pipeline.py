@@ -1609,7 +1609,6 @@ class GenerationPipeline:
                     ordered = {ref: results[ref] for ref in requests if ref in results}
                     on_batch(ordered, len(requests))
 
-        batches = [(group, {}) for group in rewrite_groups(pending)]
         repairs = []
         retries = []
         slow_recovery = False
@@ -1617,10 +1616,20 @@ class GenerationPipeline:
             self.provider.name != "mock"
             and not getattr(self.provider, "image_inputs", None)
         )
+        # A small selection can finish in one wave. Pair each generation call
+        # with its review instead of serializing all reviews behind one draft.
+        lanes = 3
+        groups = list(rewrite_groups(pending))
+        if (
+            parallel and len(groups) == 1 and REVIEW_SIZE < len(pending) <= lanes * REVIEW_SIZE
+            and len(json.dumps(rewrite_batch_payload(pending), ensure_ascii=False)) <= 12000
+        ):
+            groups = [pending[i:i + REVIEW_SIZE] for i in range(0, len(pending), REVIEW_SIZE)]
+        batches = [(group, {}) for group in groups]
         # Keep each draft and its review together. When the endpoint is throttled or
         # no batch succeeded, probe it serially. Isolated timeouts get two lanes.
         for attempt, work in ((0, batches), (1, repairs), (1, retries)):
-            concurrency = 3
+            concurrency = lanes
             if work is retries:
                 concurrency = 1 if slow_recovery or not results else 2
             if len(work) < 2 or not parallel or concurrency == 1:

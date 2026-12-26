@@ -803,3 +803,39 @@ def test_explicit_reference_labels_allow_spaces_after_colon(scope, content):
     )
     assert "QA-1-INVALID" in error
     selector.assert_not_called()
+
+
+@pytest.mark.parametrize("variant", ["selection", "delete", "other", "unselected", "retry"])
+def test_fast_scope_still_resolves_predicates_within_selected_cases(monkeypatch, variant):
+    import agents
+
+    from casepilot_api.agent_router import select_case_scope
+    from casepilot_api.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "agent_api_type", "responses")
+    ids = [str(uuid4()), str(uuid4())]
+    context = {"selected_ids": ids if variant != "unselected" else []}
+    if variant == "retry":
+        context["validation_feedback"] = {"unknown_references": ["ABC"]}
+
+    def run(agent, prompt, **kwargs):
+        assert "P1" in prompt and "P0" in prompt
+        assert agent.model_settings.store is False
+        assert (agent.model_settings.extra_body or {}) == (
+            {"thinking": {"type": "disabled"}} if variant == "selection" else {}
+        )
+        return SimpleNamespace(final_output=CaseScopeDecision(
+            ids=["c1"], ambiguous=False, clarification="", reference="selection",
+            referenced_case_keys=[], requested_count=1,
+        ))
+
+    monkeypatch.setattr(agents.Runner, "run_sync", run)
+    decision = select_case_scope(
+        "仅修改选中的 P1 用例",
+        [{"id": cid, "priority": f"P{i}"} for i, cid in enumerate(ids)],
+        context, intent="CASE_DELETE" if variant == "delete" else "CASE_MODIFY",
+        model_name="other" if variant == "other" else "doubao-seed-2.1-turbo",
+        base_url="https://ark.cn-beijing.volces.com/api/v3",
+        api_key="test-only", timeout_seconds=5, tracing_enabled=False,
+    )
+    assert decision.ids == [ids[1]]

@@ -299,3 +299,35 @@ def test_retry_interpretation_only_requests_retry_decisions(monkeypatch, request
     )
     assert result.retry_requested is requested
     assert result.retry_kind == kind
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_small_bound_collection_lookup_preserves_target_evidence(monkeypatch, explicit):
+    from types import SimpleNamespace
+
+    from agents import Runner
+
+    from casepilot_api.config import get_settings
+    from casepilot_api.generation_strategy import interpret_generation_choice
+
+    def run(agent, prompt, **kwargs):
+        assert (agent.model_settings.extra_body or {}) == (
+            {"thinking": {"type": "disabled"}} if explicit else {}
+        )
+        return SimpleNamespace(final_output=agent.output_type(
+            target_collection_id="other", collection_reference="named",
+            target_collection_evidence="在订单集合",
+        ))
+
+    monkeypatch.setattr(Runner, "run_sync", run)
+    settings = get_settings().model_copy(update={
+        "agent_provider": "openai_compatible", "agent_api_key": "test-only",
+        "agent_api_type": "responses", "agent_routing_model": "doubao-seed-2.1-turbo",
+        "agent_base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    })
+    choice = interpret_generation_choice(
+        "在订单集合中修改用例", settings,
+        collection_catalog=[{"id": "main", "name": "主集合"}, {"id": "other", "name": "订单"}],
+        explicit_collection_only=explicit, current_collection_id="main",
+    )
+    assert choice.target_collection_id == "other"
